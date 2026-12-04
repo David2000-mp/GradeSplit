@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Download,
-  GitBranch,
   History,
   Layers,
   Link2,
@@ -188,20 +187,12 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           <div className="dvr-split-btn">
             <button
               className="btn btn-primary btn-sm dvr-send-main"
-              onClick={() =>
-                onSend(
-                  status?.isModularGraph && lastSyncedHash ? 'update_modular' : 'send_modular'
-                )
-              }
+              onClick={() => onSend('send_modular')}
               disabled={isSending}
-              title="MODO B (Predeterminado): Envía los 13 nodos modulares separados a DaVinci Resolve protegiendo tu versión original"
+              title="Envía los 13 nodos a DaVinci Resolve en una versión nueva del clip (nunca sobrescribe tus versiones)"
             >
               <Send size={11} />
-              {isSending
-                ? 'Enviando…'
-                : status?.isModularGraph && lastSyncedHash && !isSynced
-                  ? 'UPDATE DAVINCI'
-                  : 'SEND MODULAR POWERGRADE'}
+              {isSending ? 'Enviando…' : 'SEND MODULAR POWERGRADE'}
             </button>
             <button
               className="btn btn-primary btn-sm dvr-send-caret"
@@ -266,35 +257,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
             <Layers size={12} />
             <div>
               <strong>SEND MODULAR POWERGRADE</strong>
-              <span>Aplica 13 nodos (01_INPUT_CST → 13_OUTPUT_CST) protegiendo versión original</span>
-            </div>
-          </button>
-
-          <button
-            className="dvr-pop-item"
-            onClick={() => {
-              setMenuOpen(false);
-              onSend('update_modular');
-            }}
-          >
-            <Send size={12} />
-            <div>
-              <strong>Update Grade (En sitio)</strong>
-              <span>Actualiza los 13 nodos de la versión GS activa sin duplicar nodos</span>
-            </div>
-          </button>
-
-          <button
-            className="dvr-pop-item"
-            onClick={() => {
-              setMenuOpen(false);
-              onSend('new_version_modular');
-            }}
-          >
-            <GitBranch size={12} />
-            <div>
-              <strong>Send as New Version</strong>
-              <span>Crea nueva versión local y aplica los 13 nodos separados</span>
+              <span>Aplica los 13 nodos en una versión nueva del clip</span>
             </div>
           </button>
 

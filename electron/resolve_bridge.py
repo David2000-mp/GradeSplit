@@ -607,10 +607,10 @@ def cmd_apply_grade(payload):
     has_template = tpl_state == "TEMPLATE_VALID"
     cur_nodes = int(graph.GetNumNodes() or 0) if graph else 0
 
-    will_create_new_version = (
-        mode == "new_version_modular"
-        or (mode in ("send_modular", "apply_powergrade") and protect_original and not is_already_gs_version)
-    )
+    # Every send from the app lands in a NEW version (GS_x, GS_x_2, ...): never overwrite an existing grade,
+    # not even a previous GS_* one (that silently destroyed a tuned version on 2026-12-04).
+    # update_modular remains only for tooling that updates its own temporary version.
+    will_create_new_version = mode in ("new_version_modular", "send_modular", "apply_powergrade")
     if (will_create_new_version or cur_nodes < needed) and not has_template:
         if not (mode == "update_modular" and cur_nodes >= needed):
             return {
