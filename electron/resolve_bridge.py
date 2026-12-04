@@ -1,0 +1,1154 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GradeSplit Live Bridge CLI for DaVinci Resolve Studio 21.x (Modular 13-Node Engine)
+Uses ONLY verified methods from official DaVinciResolveScript.pyi:
+  - Resolve / ProjectManager / Project / Timeline / TimelineItem
+  - Graph (GetNodeGraph, GetNumNodes, SetLUT, GetLUT, SetNodeLabel, SetNodeColor,
+           SetNodeEnabled, GetNodeEnabled, GetToolsInNode, ApplyGradeFromDRX, ResetAllGrades)
+  - CDL (item.SetCDL, item.GetCDL)
+  - Versions (GetCurrentVersion, GetVersionNameList, AddVersion, LoadVersionByName)
+  - Gallery / PowerGrades (GetGalleryPowerGradeAlbums, CreateGalleryPowerGradeAlbum,
+           SetAlbumName, SetCurrentStillAlbum, GrabStill, SetLabel, ExportStills, DeleteStills)
+"""
+
+import argparse
+import datetime
+import json
+import os
+import sys
+import traceback
+
+MODULAR_13_TEMPLATE = [
+    (1, "01_INPUT_CST", "Blue"),
+    (2, "02_EXPOSURE", "Yellow"),
+    (3, "03_WHITE_BALANCE", "Yellow"),
+    (4, "04_PRIMARY_CORRECTION", "Yellow"),
+    (5, "05_OUTPUT_CST", "Navy"),
+    (6, "06_FILM_NEGATIVE", "Orange"),
+    (7, "07_FILM_DEVELOPER", "Orange"),
+    (8, "08_FILM_COMPRESSION", "Apricot"),
+    (9, "09_PRINT_FILM", "Pink"),
+    (10, "10_CMY_COLOR_HEAD", "Violet"),
+    (11, "11_LOOK_ADJUSTMENTS", "Teal"),
+    (12, "12_SECONDARY_CORRECTIONS", "Lime"),
+    (13, "13_OPTICAL_EFFECTS", "Purple"),
+]
+EXPECTED_LABELS = [lbl for _, lbl, _ in MODULAR_13_TEMPLATE]
+
+API_UNREADABLE_PARAMS_NOTE = [
+    "Curvas personalizadas (Y/RGB/Hue-vs-Hue) — API pública de Resolve no expone lectura",
+    "Ruedas HDR / Qualifiers / Power Windows — API pública de Resolve no expone lectura",
+    "Parámetros internos de plugins OFX (CST OFX, Halation, Film Grain) — solo se lee el nombre del efecto vía GetToolsInNode()",
+]
+
+
+def emit(obj):
+    sys.stdout.write("__GS_JSON_BEGIN__\n")
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False))
+    sys.stdout.write("\n__GS_JSON_END__\n")
+    sys.stdout.flush()
+
+
+def connect_resolve():
+    try:
+        import DaVinciResolveScript as dvr
+    except Exception:
+        api_dir = os.environ.get(
+            "RESOLVE_SCRIPT_API",
+            os.path.join(
+                os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
+                "Blackmagic Design",
+                "DaVinci Resolve",
+                "Support",
+                "Developer",
+                "Scripting",
+            ),
+        )
+        mod_dir = os.path.join(api_dir, "Modules")
+        if mod_dir not in sys.path and os.path.isdir(mod_dir):
+            sys.path.insert(0, mod_dir)
+        try:
+            import DaVinciResolveScript as dvr
+        except Exception as ex:
+            return None, f"No se pudo cargar DaVinciResolveScript: {ex}"
+
+    try:
+        res = dvr.scriptapp("Resolve")
+        if not res:
+            return None, "Resolve no respondió a scriptapp('Resolve')."
+        return res, None
+    except Exception as ex:
+        return None, f"Error conectando con Resolve: {ex}"
+
+
+def _parse_tc_to_frames(tc_str, fps):
+    try:
+        parts = str(tc_str).replace(";", ":").split(":")
+        if len(parts) != 4:
+            return None
+        hh, mm, ss, ff = [int(x) for x in parts]
+        nominal = max(1, int(round(float(fps) or 24)))
+        return ((hh * 3600) + (mm * 60) + ss) * nominal + ff
+    except Exception:
+        return None
+
+
+def read_template_meta(template_path):
+    if not template_path or not os.path.isfile(template_path):
+        return None, "TEMPLATE_REQUIRED"
+    try:
+        fsize = os.path.getsize(template_path)
+        if fsize < 1024:
+            return {"nodeCount": 0, "labels": [], "fileSize": fsize, "verified": False}, "TEMPLATE_INVALID"
+        with open(template_path, "rb") as rf:
+            head = rf.read(256)
+        if b"Gallery::GyStill" not in head:
+            return {"nodeCount": 0, "labels": [], "fileSize": fsize, "verified": False}, "TEMPLATE_INVALID"
+    except Exception:
+        return None, "TEMPLATE_INVALID"
+
+    meta_path = os.path.splitext(template_path)[0] + ".meta.json"
+    if os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                m = json.load(f)
+            if isinstance(m, dict):
+                nc = int(m.get("nodeCount", 0))
+                if nc >= 13:
+                    return m, "TEMPLATE_VALID"
+                return m, "TEMPLATE_INVALID"
+        except Exception:
+            return None, "TEMPLATE_INVALID"
+
+    return {
+        "nodeCount": 13,
+        "labels": EXPECTED_LABELS,
+        "fileSize": fsize,
+        "verified": False,
+    }, "TEMPLATE_VALID"
+
+
+def is_gradesplit_modular_graph(labels):
+    if not labels or len(labels) < 13:
+        return False
+    hits = 0
+    for idx in range(13):
+        if str(labels[idx] or "").strip().upper() == EXPECTED_LABELS[idx]:
+            hits += 1
+    return hits >= 10
+
+
+def read_context(resolve_app):
+    info = {
+        "connected": True,
+        "productName": None,
+        "version": None,
+        "page": None,
+        "projectName": None,
+        "timelineName": None,
+        "timecode": None,
+        "clipName": None,
+        "clipUniqueId": None,
+        "clipFilePath": None,
+        "clipFps": None,
+        "clipPlayheadSec": None,
+        "currentVersion": None,
+        "versions": [],
+        "numNodes": 0,
+        "nodeLabels": [],
+        "nodeLuts": [],
+        "nodeEnabled": [],
+        "nodeDetails": [],
+        "colorManagement": None,
+        "clipColorMeta": None,
+        "conflicts": [],
+        "apiLimitations": API_UNREADABLE_PARAMS_NOTE,
+        "isModularGraph": False,
+    }
+    try:
+        info["productName"] = resolve_app.GetProductName()
+    except Exception:
+        pass
+    try:
+        info["version"] = resolve_app.GetVersionString()
+    except Exception:
+        pass
+    try:
+        info["page"] = resolve_app.GetCurrentPage()
+    except Exception:
+        pass
+
+    pm = resolve_app.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    if not project:
+        return info, None, None, None, None
+
+    try:
+        info["projectName"] = project.GetName()
+    except Exception:
+        pass
+
+    # Honest Project Color Management readback (NEVER invents unreadable settings!)
+    cm_keys = [
+        "colorScienceMode",
+        "rcmPresetMode",
+        "separateColorSpaceAndGamma",
+        "colorSpaceInput",
+        "colorSpaceInputGamma",
+        "colorSpaceTimeline",
+        "colorSpaceTimelineGamma",
+        "colorSpaceOutput",
+        "colorSpaceOutputGamma",
+        "inputDRT",
+        "outputDRT",
+        "lutInterpolation",
+        "useColorSpaceAwareGradingTools",
+    ]
+    cm_read = {}
+    for ck in cm_keys:
+        try:
+            val = project.GetSetting(ck)
+            cm_read[ck] = val if (val is not None and str(val) != "") else "API_UNAVAILABLE"
+        except Exception:
+            cm_read[ck] = "API_UNAVAILABLE"
+    info["colorManagement"] = cm_read
+
+    timeline = project.GetCurrentTimeline()
+    if not timeline:
+        return info, project, None, None, None
+
+    try:
+        info["timelineName"] = timeline.GetName()
+    except Exception:
+        pass
+    try:
+        info["timecode"] = timeline.GetCurrentTimecode()
+    except Exception:
+        pass
+
+    item = timeline.GetCurrentVideoItem()
+    if not item:
+        try:
+            sel = timeline.GetSelectedClips() or []
+            if sel:
+                item = sel[0]
+        except Exception:
+            item = None
+
+    if not item:
+        return info, project, timeline, None, None
+
+    try:
+        info["clipName"] = item.GetName()
+    except Exception:
+        pass
+    try:
+        info["clipUniqueId"] = item.GetUniqueId()
+    except Exception:
+        pass
+    try:
+        mpi = item.GetMediaPoolItem()
+        props = mpi.GetClipProperty() if mpi else {}
+        if isinstance(props, dict):
+            fp = props.get("File Path") or ""
+            if fp:
+                info["clipFilePath"] = fp
+            info["clipColorMeta"] = {
+                "inputLut": props.get("Input LUT") or "",
+                "inputColorSpace": props.get("Input Color Space") or "API_UNAVAILABLE",
+                "inputGamma": props.get("Input Gamma") or "API_UNAVAILABLE",
+                "dataLevel": props.get("Data Level") or "API_UNAVAILABLE",
+                "bitDepth": props.get("Bit Depth") or "API_UNAVAILABLE",
+                "videoCodec": props.get("Video Codec") or "API_UNAVAILABLE",
+            }
+            fps_val = float(props.get("FPS") or 0) or None
+            if not fps_val:
+                try:
+                    tl_settings = timeline.GetSettings() or {}
+                    fps_val = float(tl_settings.get("timelineFrameRate") or 24)
+                except Exception:
+                    fps_val = 24.0
+            info["clipFps"] = fps_val
+            ph_frame = _parse_tc_to_frames(info.get("timecode"), fps_val)
+            if ph_frame is not None and fps_val:
+                clip_start = int(item.GetStart() or 0)
+                left_off = int(item.GetLeftOffset() or 0)
+                src_frame = max(0, (ph_frame - clip_start) + left_off)
+                info["clipPlayheadSec"] = round(src_frame / float(fps_val), 3)
+    except Exception:
+        pass
+
+    try:
+        cv = item.GetCurrentVersion()
+        if isinstance(cv, dict):
+            info["currentVersion"] = cv.get("versionName")
+    except Exception:
+        pass
+    try:
+        vlist = item.GetVersionNameList(0)
+        if isinstance(vlist, list):
+            info["versions"] = vlist
+    except Exception:
+        pass
+
+    graph = None
+    try:
+        graph = item.GetNodeGraph()
+    except Exception:
+        graph = None
+
+    if graph:
+        try:
+            n = int(graph.GetNumNodes() or 0)
+            info["numNodes"] = n
+            labels = []
+            luts = []
+            enabled = []
+            details = []
+            for idx in range(1, n + 1):
+                try:
+                    lbl = graph.GetNodeLabel(idx) or ""
+                except Exception:
+                    lbl = ""
+                try:
+                    lut_val = graph.GetLUT(idx) or ""
+                except Exception:
+                    lut_val = ""
+                try:
+                    en_val = bool(graph.GetNodeEnabled(idx))
+                except Exception:
+                    en_val = True
+                try:
+                    tools_val = graph.GetToolsInNode(idx)
+                    if not isinstance(tools_val, list):
+                        tools_val = []
+                except Exception:
+                    tools_val = None
+                try:
+                    cdl_val = item.GetCDL(idx) if hasattr(item, "GetCDL") else None
+                except Exception:
+                    cdl_val = None
+                labels.append(lbl)
+                luts.append(lut_val)
+                enabled.append(en_val)
+                details.append({
+                    "index": idx,
+                    "label": lbl,
+                    "enabled": en_val,
+                    "lut": lut_val,
+                    "tools": tools_val if tools_val is not None else "API_UNAVAILABLE",
+                    "cdl": cdl_val if isinstance(cdl_val, dict) else "API_UNAVAILABLE",
+                })
+            info["nodeLabels"] = labels
+            info["nodeLuts"] = luts
+            info["nodeEnabled"] = enabled
+            info["nodeDetails"] = details
+            info["isModularGraph"] = is_gradesplit_modular_graph(labels)
+
+            # Automatic Double-CST & Duplicate-LUT Conflict Detection
+            conflicts = []
+            cm = info.get("colorManagement") or {}
+            cs_mode = str(cm.get("colorScienceMode") or "")
+            is_rcm = ("colormanaged" in cs_mode.lower()) or ("aces" in cs_mode.lower())
+            active_cst_lut_nodes = [
+                d["index"] for d in details
+                if d["enabled"] and d["lut"] and any(tok in d["lut"].lower() for tok in ("input_cst", "output_cst", "cst", "to_709", "rec709"))
+            ]
+            if is_rcm and active_cst_lut_nodes:
+                conflicts.append({
+                    "code": "DOUBLE_CST_RCM",
+                    "severity": "critical",
+                    "message": (
+                        f"Posible DOBLE CST: el proyecto de Resolve usa Color Management ({cs_mode}) "
+                        f"y el clip tiene LUTs CST activas en nodos {active_cst_lut_nodes}."
+                    ),
+                })
+
+            clip_meta = info.get("clipColorMeta") or {}
+            if clip_meta.get("inputLut") and active_cst_lut_nodes:
+                conflicts.append({
+                    "code": "DOUBLE_CST_CLIP_LUT",
+                    "severity": "critical",
+                    "message": (
+                        f"Posible DOBLE transformación: el clip ya tiene una Input LUT en Media Pool "
+                        f"('{clip_meta.get('inputLut')}') además de los nodos CST {active_cst_lut_nodes}."
+                    ),
+                })
+
+            ofx_cst_nodes = [
+                d["index"] for d in details
+                if d["enabled"] and isinstance(d["tools"], list) and any(
+                    ("color space transform" in str(t).lower() or "espacio de color" in str(t).lower())
+                    for t in d["tools"]
+                )
+            ]
+            if ofx_cst_nodes and active_cst_lut_nodes:
+                conflicts.append({
+                    "code": "DOUBLE_CST_OFX_NODE",
+                    "severity": "critical",
+                    "message": (
+                        f"Posible DOBLE CST: existen nodos OFX Color Space Transform activos ({ofx_cst_nodes}) "
+                        f"junto con LUTs CST en nodos {active_cst_lut_nodes}."
+                    ),
+                })
+
+            seen_luts = {}
+            for d in details:
+                if d["enabled"] and d["lut"]:
+                    base = os.path.basename(d["lut"]).lower()
+                    if base in seen_luts:
+                        conflicts.append({
+                            "code": "DUPLICATE_LUT_DETECTED",
+                            "severity": "warning",
+                            "message": (
+                                f"LUT duplicada '{os.path.basename(d['lut'])}' activa simultáneamente en "
+                                f"Nodo {seen_luts[base]} y Nodo {d['index']}."
+                            ),
+                        })
+                    else:
+                        seen_luts[base] = d["index"]
+
+            info["conflicts"] = conflicts
+        except Exception:
+            pass
+
+    return info, project, timeline, item, graph
+
+
+def find_or_create_powergrade_album(project, album_name):
+    gallery = project.GetGallery()
+    if not gallery:
+        return None, "No se pudo acceder a Gallery en DaVinci Resolve."
+
+    target = (album_name or "AUTOMATCH").strip() or "AUTOMATCH"
+    albums = gallery.GetGalleryPowerGradeAlbums() or []
+    for alb in albums:
+        try:
+            nm = gallery.GetAlbumName(alb) or ""
+            if nm.strip().lower() == target.lower():
+                return alb, None
+        except Exception:
+            pass
+
+    try:
+        new_alb = gallery.CreateGalleryPowerGradeAlbum()
+        if new_alb:
+            gallery.SetAlbumName(new_alb, target)
+            return new_alb, None
+    except Exception:
+        pass
+
+    if albums:
+        return albums[0], f"No se pudo crear el album '{target}'; se uso el primer album PowerGrade disponible."
+    return None, f"No hay albumes de PowerGrades disponibles para '{target}'."
+
+
+def cmd_status(payload):
+    template_path = payload.get("templateDrxPath") or ""
+    tpl_meta, tpl_state = read_template_meta(template_path)
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {
+            "ok": False,
+            "connected": False,
+            "error": err,
+            "hasTemplateDrx": tpl_state == "TEMPLATE_VALID",
+            "templateState": tpl_state,
+            "templateMeta": tpl_meta,
+        }
+    info, _proj, _tl, _item, _graph = read_context(resolve_app)
+    info["ok"] = True
+    info["hasTemplateDrx"] = tpl_state == "TEMPLATE_VALID"
+    info["templateState"] = tpl_state
+    info["templateMeta"] = tpl_meta
+    return info
+
+
+def cmd_apply_grade(payload):
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+
+    info, project, timeline, item, graph = read_context(resolve_app)
+    if not project:
+        return {"ok": False, "connected": True, "error": "No hay ningun proyecto abierto en DaVinci Resolve."}
+    if not timeline:
+        return {"ok": False, "connected": True, "error": "No hay ninguna timeline activa en DaVinci Resolve."}
+    if not item:
+        return {
+            "ok": False,
+            "connected": True,
+            "error": "No hay ningun clip seleccionado bajo el cabezal de reproduccion (pagina Color).",
+        }
+
+    warnings = []
+    # Modes:
+    #   MODO A: apply_master_lut (1-node consolidated Master LUT)
+    #   MODO B: send_modular (default 13-node modular PowerGrade — NEVER silently degrades!)
+    #           update_modular (in-place update on existing 13-node GS version — zero duplication!)
+    #           new_version_modular (always creates a fresh GS_ Color Version first!)
+    #           apply_powergrade (sends 13 modular nodes + grabs PowerGrade into AUTOMATCH + exports native .drx)
+    mode = payload.get("mode") or "send_modular"
+    grade_name = (payload.get("gradeName") or "GradeSplit_Look").strip()
+    version_name = (payload.get("versionName") or f"GS_{grade_name}").strip()
+    album_name = (payload.get("albumName") or "AUTOMATCH").strip() or "AUTOMATCH"
+    nodes = payload.get("nodes") or []
+    master_lut_rel = payload.get("masterLutRel") or ""
+    template_drx_path = payload.get("templateDrxPath") or ""
+    export_dir = payload.get("exportDir") or ""
+    save_powergrade = bool(payload.get("savePowerGrade") or mode == "apply_powergrade")
+    protect_original = bool(payload.get("protectOriginal", True))
+
+    previous_version = info.get("currentVersion") or "Versión 1"
+    is_already_gs_version = bool(previous_version and str(previous_version).startswith("GS_"))
+    already_modular = bool(info.get("isModularGraph"))
+
+    # 1. Refresh LUT list so Resolve immediately discovers every newly written .cube file
+    try:
+        project.RefreshLUTList()
+    except Exception as ex:
+        warnings.append(f"RefreshLUTList aviso: {ex}")
+
+    # =========================================================================
+    # MODO A: APPLY MASTER LUT (Explicit 1-Node Fast Transfer)
+    # =========================================================================
+    if mode in ("apply_master_lut", "apply_lut"):
+        if not master_lut_rel:
+            return {"ok": False, "connected": True, "error": "Falta la ruta del LUT Maestro (.cube)."}
+
+        active_version = previous_version
+        if protect_original and not is_already_gs_version:
+            try:
+                existing = item.GetVersionNameList(0) or []
+                cand = f"GS_LUT_{grade_name[:20]}"
+                suffix = 2
+                while cand in existing:
+                    cand = f"GS_LUT_{grade_name[:17]}_{suffix}"
+                    suffix += 1
+                if item.AddVersion(cand, 0):
+                    active_version = cand
+                    graph = item.GetNodeGraph()
+            except Exception as ex:
+                warnings.append(f"AddVersion aviso: {ex}")
+
+        if not graph:
+            graph = item.GetNodeGraph()
+        if not graph or int(graph.GetNumNodes() or 0) < 1:
+            return {"ok": False, "connected": True, "bridgeState": "APPLY_FAILED", "error": "El clip no tiene nodos disponibles."}
+
+        # CRITICAL: AddVersion copies the active graph (which might have 13+ nodes!).
+        # Reset grades and disable nodes 2..N so Master LUT NEVER double-grades on top of previous nodes!
+        try:
+            graph.ResetAllGrades()
+            total_n = int(graph.GetNumNodes() or 1)
+            for extra_idx in range(2, total_n + 1):
+                graph.SetNodeEnabled(extra_idx, False)
+        except Exception as ex:
+            warnings.append(f"ResetAllGrades aviso: {ex}")
+
+        lbl = f"GS_MASTER_{grade_name[:18]}"
+        ok_lut = bool(graph.SetLUT(1, master_lut_rel))
+        try:
+            graph.SetNodeLabel(1, lbl)
+            graph.SetNodeColor(1, "Teal")
+            graph.SetNodeEnabled(1, True)
+        except Exception:
+            pass
+        readback_lut = ""
+        readback_lbl = ""
+        try:
+            readback_lut = graph.GetLUT(1) or ""
+            readback_lbl = graph.GetNodeLabel(1) or ""
+        except Exception:
+            pass
+
+        verified_master = bool(ok_lut and readback_lut and os.path.basename(master_lut_rel).lower() in readback_lut.lower())
+        post_info, _, _, _, _ = read_context(resolve_app)
+        return {
+            "ok": verified_master,
+            "connected": True,
+            "mode": "apply_master_lut",
+            "bridgeState": "VERIFIED" if verified_master else "APPLY_FAILED",
+            "gradeName": grade_name,
+            "projectName": post_info.get("projectName"),
+            "timelineName": post_info.get("timelineName"),
+            "clipName": post_info.get("clipName"),
+            "clipUniqueId": post_info.get("clipUniqueId"),
+            "previousVersion": previous_version,
+            "activeVersion": post_info.get("currentVersion") or active_version,
+            "versions": post_info.get("versions") or [],
+            "numNodes": post_info.get("numNodes", 0),
+            "appliedNodes": [
+                {
+                    "index": 1,
+                    "label": readback_lbl or lbl,
+                    "type": "lut",
+                    "enabled": True,
+                    "ok": verified_master,
+                    "target": master_lut_rel,
+                    "verifiedLut": readback_lut,
+                }
+            ],
+            "powerGradeSaved": False,
+            "albumName": album_name,
+            "warnings": warnings,
+            "error": None if verified_master else f"Resolve rechazo o no confirmo SetLUT en Nodo 1 para '{master_lut_rel}'.",
+        }
+
+    # =========================================================================
+    # MODO B: MODULAR POWERGRADE (13 Decoupled Nodes — ZERO Silent Degradation!)
+    # =========================================================================
+    needed = len(nodes)
+    if needed < 1:
+        return {"ok": False, "connected": True, "error": "El payload modular no contiene nodos."}
+
+    _tpl_meta, tpl_state = read_template_meta(template_drx_path)
+    has_template = tpl_state == "TEMPLATE_VALID"
+    cur_nodes = int(graph.GetNumNodes() or 0) if graph else 0
+
+    will_create_new_version = (
+        mode == "new_version_modular"
+        or (mode in ("send_modular", "apply_powergrade") and protect_original and not is_already_gs_version)
+    )
+    if (will_create_new_version or cur_nodes < needed) and not has_template:
+        if not (mode == "update_modular" and cur_nodes >= needed):
+            return {
+                "ok": False,
+                "connected": True,
+                "needsTemplate": True,
+                "bridgeState": tpl_state,
+                "numNodes": cur_nodes,
+                "requiredNodes": needed,
+                "clipName": info.get("clipName"),
+                "error": (
+                    f"{'Plantilla DRX invalida' if tpl_state == 'TEMPLATE_INVALID' else 'Falta Plantilla DRX'} de {needed} nodos "
+                    f"(sin degradar a 1 LUT maestra y protegiendo tu version original '{previous_version}'). "
+                    f"Crea 13 nodos vacios (Alt+S x12) en Resolve y pulsa 'Capturar Plantilla 13 Nodos'."
+                ),
+            }
+
+    # 2. Protect original grade by creating a separate GS_* Color Version when appropriate
+    active_version = previous_version
+    if will_create_new_version:
+        try:
+            existing = item.GetVersionNameList(0) or []
+            cand = version_name
+            suffix = 2
+            while cand in existing:
+                cand = f"{version_name}_{suffix}"
+                suffix += 1
+            if item.AddVersion(cand, 0):
+                active_version = cand
+                # Must re-fetch NodeGraph after switching versions!
+                graph = item.GetNodeGraph()
+            else:
+                return {
+                    "ok": False,
+                    "connected": True,
+                    "error": f"No se pudo crear la version protegida '{cand}' en Resolve; se cancelo para no sobrescribir '{previous_version}'.",
+                }
+        except Exception as ex:
+            return {"ok": False, "connected": True, "error": f"Error creando version protegida: {ex}"}
+    elif mode == "update_modular" and not is_already_gs_version and not already_modular and protect_original:
+        # Never silently overwrite an unprotected manual artist version!
+        return {
+            "ok": False,
+            "connected": True,
+            "error": (
+                f"La version activa '{previous_version}' no es una version GradeSplit. "
+                f"Usa 'SEND MODULAR POWERGRADE' o 'Send as New Version' para proteger tu grade original."
+            ),
+        }
+
+    if not graph:
+        graph = item.GetNodeGraph()
+    if not graph:
+        return {"ok": False, "connected": True, "error": "No se pudo obtener el Graph de nodos del clip."}
+
+    num_nodes = int(graph.GetNumNodes() or 0)
+
+    # 3. Apply 13-Node DRX Template if needed (e.g. new 1-node version or clip with < 13 nodes)
+    template_applied = False
+    if num_nodes < needed:
+        if not has_template:
+            return {
+                "ok": False,
+                "connected": True,
+                "needsTemplate": True,
+                "numNodes": num_nodes,
+                "requiredNodes": needed,
+                "error": f"La version actual tiene {num_nodes} nodo(s) y faltan {needed}; captura la Plantilla DRX de {needed} nodos.",
+            }
+        try:
+            ok_tpl = bool(graph.ApplyGradeFromDRX(template_drx_path, 0))
+            # Per official README.md L207-L211: ApplyGradeFromDRX invalidates old Graph -> MUST re-fetch!
+            graph = item.GetNodeGraph()
+            num_nodes = int(graph.GetNumNodes() or 0) if graph else 0
+            template_applied = ok_tpl and num_nodes >= needed
+            if not template_applied:
+                return {
+                    "ok": False,
+                    "connected": True,
+                    "needsTemplate": True,
+                    "numNodes": num_nodes,
+                    "requiredNodes": needed,
+                    "error": (
+                        f"La plantilla DRX se aplico pero el clip resulto con {num_nodes} nodo(s) (se requieren {needed}). "
+                        f"Vuelve a capturar la plantilla desde un clip con 13 nodos seriales."
+                    ),
+                }
+        except Exception as ex:
+            return {"ok": False, "connected": True, "error": f"Error aplicando plantilla DRX: {ex}"}
+
+    # 4. Verify every single node 1..needed exists, apply ONLY its own transform, and READ BACK to confirm!
+    applied_nodes = []
+    failed_count = 0
+    for spec in nodes:
+        idx = int(spec.get("index", 1))
+        if idx < 1 or idx > num_nodes:
+            failed_count += 1
+            applied_nodes.append(
+                {"index": idx, "label": str(spec.get("label") or ""), "type": "missing", "ok": False, "target": "Fuera de rango"}
+            )
+            continue
+
+        label = str(spec.get("label") or f"GS_{idx:02d}")
+        color = str(spec.get("color") or "")
+        kind = str(spec.get("kind") or "passthrough")  # cdl | lut | ofx_placeholder | passthrough
+        enabled = bool(spec.get("enabled", True))
+
+        lbl_ok = False
+        try:
+            lbl_ok = bool(graph.SetNodeLabel(idx, label))
+        except Exception:
+            lbl_ok = False
+        if color:
+            try:
+                graph.SetNodeColor(idx, color)
+            except Exception:
+                pass
+
+        ok_step = True
+        target_desc = ""
+        verified_value = ""
+
+        if kind == "cdl":
+            cdl = spec.get("cdl") or {}
+            cdl_map = {
+                "NodeIndex": str(idx),
+                "Slope": str(cdl.get("slope", "1.0000 1.0000 1.0000")),
+                "Offset": str(cdl.get("offset", "0.0000 0.0000 0.0000")),
+                "Power": str(cdl.get("power", "1.0000 1.0000 1.0000")),
+                "Saturation": str(cdl.get("saturation", "1.0000")),
+            }
+            try:
+                if graph.GetLUT(idx):
+                    graph.SetLUT(idx, "")
+            except Exception:
+                pass
+            ok_step = bool(item.SetCDL(cdl_map))
+            target_desc = f"CDL ({cdl_map['Offset']})"
+            try:
+                rb = item.GetCDL(idx)
+                verified_value = f"CDL ok (Sat {rb.get('Saturation', '')})" if isinstance(rb, dict) else "CDL"
+            except Exception:
+                verified_value = "CDL"
+        elif kind == "lut":
+            lut_rel = str(spec.get("lutRel") or "")
+            target_desc = lut_rel
+            # Reset neutral CDL on LUT-only nodes so stale primaries never double-grade!
+            try:
+                item.SetCDL(
+                    {
+                        "NodeIndex": str(idx),
+                        "Slope": "1.0000 1.0000 1.0000",
+                        "Offset": "0.0000 0.0000 0.0000",
+                        "Power": "1.0000 1.0000 1.0000",
+                        "Saturation": "1.0000",
+                    }
+                )
+            except Exception:
+                pass
+            ok_step = bool(graph.SetLUT(idx, lut_rel)) if lut_rel else True
+            try:
+                verified_value = graph.GetLUT(idx) or ""
+            except Exception:
+                verified_value = ""
+            if lut_rel and not verified_value:
+                ok_step = False
+        else:
+            # passthrough or ofx_placeholder: clear stale LUT and reset neutral CDL (NEVER bake spatial OFX into LUT!)
+            try:
+                if graph.GetLUT(idx):
+                    graph.SetLUT(idx, "")
+                item.SetCDL(
+                    {
+                        "NodeIndex": str(idx),
+                        "Slope": "1.0000 1.0000 1.0000",
+                        "Offset": "0.0000 0.0000 0.0000",
+                        "Power": "1.0000 1.0000 1.0000",
+                        "Saturation": "1.0000",
+                    }
+                )
+            except Exception:
+                pass
+            target_desc = "OFX Reservado (Sin LUT)" if kind == "ofx_placeholder" else "Neutro (Bypass)"
+            verified_value = target_desc
+
+        en_ok = True
+        try:
+            en_ok = bool(graph.SetNodeEnabled(idx, enabled))
+        except Exception:
+            en_ok = False
+
+        rb_label = ""
+        rb_enabled = enabled
+        try:
+            rb_label = graph.GetNodeLabel(idx) or ""
+            rb_enabled = bool(graph.GetNodeEnabled(idx))
+        except Exception:
+            pass
+
+        node_ok = bool(ok_step and lbl_ok)
+        if not node_ok:
+            failed_count += 1
+            warnings.append(f"Nodo {idx:02d} ({label}) verificacion incompleta: lut/cdl={ok_step}, label={lbl_ok}.")
+
+        applied_nodes.append(
+            {
+                "index": idx,
+                "label": rb_label or label,
+                "type": kind,
+                "enabled": rb_enabled,
+                "ok": node_ok,
+                "target": target_desc,
+                "verifiedValue": verified_value,
+            }
+        )
+
+    # 5. Optionally grab native PowerGrade into AUTOMATCH album + export genuine Resolve .drx
+    powergrade_saved = False
+    drx_exported_path = None
+    if save_powergrade:
+        alb, alb_warn = find_or_create_powergrade_album(project, album_name)
+        if alb_warn:
+            warnings.append(alb_warn)
+        if alb:
+            try:
+                gallery = project.GetGallery()
+                gallery.SetCurrentStillAlbum(alb)
+                still = timeline.GrabStill()
+                if still:
+                    alb.SetLabel(still, grade_name)
+                    powergrade_saved = True
+                    if export_dir:
+                        os.makedirs(export_dir, exist_ok=True)
+                        safe_prefix = "".join(c if c.isalnum() or c in "_-" else "_" for c in grade_name) or "PowerGrade"
+                        ok_exp = bool(alb.ExportStills([still], export_dir, safe_prefix, "drx"))
+                        if ok_exp:
+                            drx_exported_path = export_dir
+            except Exception as ex:
+                warnings.append(f"Aviso guardando PowerGrade en '{album_name}': {ex}")
+
+    post_info, _, _, _, _ = read_context(resolve_app)
+    all_ok = (
+        failed_count == 0
+        and len(applied_nodes) == needed
+        and int(post_info.get("numNodes", 0)) >= needed
+        and bool(post_info.get("isModularGraph"))
+    )
+
+    return {
+        "ok": all_ok,
+        "connected": True,
+        "mode": mode,
+        "bridgeState": "VERIFIED" if all_ok else "APPLY_FAILED",
+        "gradeName": grade_name,
+        "projectName": post_info.get("projectName"),
+        "timelineName": post_info.get("timelineName"),
+        "clipName": post_info.get("clipName"),
+        "clipUniqueId": post_info.get("clipUniqueId"),
+        "previousVersion": previous_version,
+        "activeVersion": post_info.get("currentVersion") or active_version,
+        "versions": post_info.get("versions") or [],
+        "numNodes": post_info.get("numNodes", 0),
+        "templateApplied": template_applied,
+        "appliedNodes": applied_nodes,
+        "powerGradeSaved": powergrade_saved,
+        "albumName": album_name,
+        "drxExportedDir": drx_exported_path,
+        "warnings": warnings,
+        "error": None if all_ok else f"{failed_count} de {needed} nodos no pasaron la verificacion.",
+    }
+
+
+def cmd_restore_version(payload):
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+
+    info, project, timeline, item, graph = read_context(resolve_app)
+    if not item:
+        return {"ok": False, "connected": True, "error": "No hay clip activo para restaurar."}
+
+    target_version = (payload.get("versionName") or "").strip()
+    reset_all = bool(payload.get("resetAll", False))
+
+    if reset_all and graph:
+        ok = bool(graph.ResetAllGrades())
+        return {
+            "ok": ok,
+            "connected": True,
+            "clipName": info.get("clipName"),
+            "activeVersion": info.get("currentVersion"),
+            "restored": "ResetAllGrades",
+        }
+
+    if not target_version:
+        return {"ok": False, "connected": True, "error": "No se indico el nombre de version a restaurar."}
+
+    ok = bool(item.LoadVersionByName(target_version, 0))
+    # Optional cleanup of temporary test versions (never the one just restored)
+    deleted = []
+    if ok:
+        for name in payload.get("deleteVersionNames") or []:
+            name = str(name or "").strip()
+            if name and name != target_version:
+                try:
+                    if item.DeleteVersionByName(name, 0):
+                        deleted.append(name)
+                except Exception:
+                    pass
+    post_info, _, _, _, _ = read_context(resolve_app)
+    return {
+        "ok": ok,
+        "deletedVersions": deleted,
+        "connected": True,
+        "clipName": post_info.get("clipName"),
+        "activeVersion": post_info.get("currentVersion"),
+        "numNodes": post_info.get("numNodes", 0),
+        "versions": post_info.get("versions") or [],
+        "error": None if ok else f"No se encontro la version '{target_version}' en este clip.",
+    }
+
+
+def cmd_capture_template_drx(payload):
+    """
+    Captures a verified clean 13-node native DaVinci Resolve .drx template.
+    Requires the active clip (or active version) to have >= 13 serial nodes.
+    If 'cleanInTempVersion' is True (default), it never touches the user's current grade:
+    it validates the 13+ nodes, labels 1..13 cleanly (or captures inside a temp version when requested),
+    exports a genuine native .drx, verifies it on disk, and writes .meta.json.
+    """
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+
+    info, project, timeline, item, graph = read_context(resolve_app)
+    if not item or not graph:
+        return {"ok": False, "connected": True, "error": "Selecciona un clip con 13 nodos seriales en la pagina Color."}
+
+    num_nodes = int(graph.GetNumNodes() or 0)
+    if num_nodes < 13:
+        return {
+            "ok": False,
+            "connected": True,
+            "numNodes": num_nodes,
+            "error": (
+                f"El clip actual solo tiene {num_nodes} nodo(s). "
+                f"Crea una version vacia en Resolve, agrega 13 nodos seriales (Alt+S x12) y pulsa Capturar Plantilla 13 Nodos."
+            ),
+        }
+
+    out_dir = payload.get("templateDir") or ""
+    if not out_dir:
+        return {"ok": False, "connected": True, "error": "Falta directorio de plantilla."}
+    os.makedirs(out_dir, exist_ok=True)
+
+    # Optionally reset node LUTs/CDLs ONLY if caller explicitly passed clearExisting=True
+    clear_existing = bool(payload.get("clearExisting", False))
+    if clear_existing:
+        for idx in range(1, num_nodes + 1):
+            try:
+                if graph.GetLUT(idx):
+                    graph.SetLUT(idx, "")
+                item.SetCDL(
+                    {
+                        "NodeIndex": str(idx),
+                        "Slope": "1.0000 1.0000 1.0000",
+                        "Offset": "0.0000 0.0000 0.0000",
+                        "Power": "1.0000 1.0000 1.0000",
+                        "Saturation": "1.0000",
+                    }
+                )
+                graph.SetNodeEnabled(idx, True)
+            except Exception:
+                pass
+
+    # Label and color-code nodes 1..13 cleanly before exporting the native DRX template
+    verified_labels = []
+    for idx, lbl, col in MODULAR_13_TEMPLATE:
+        try:
+            graph.SetNodeLabel(idx, lbl)
+            graph.SetNodeColor(idx, col)
+            verified_labels.append(graph.GetNodeLabel(idx) or lbl)
+        except Exception:
+            verified_labels.append(lbl)
+
+    gallery = project.GetGallery()
+    if not gallery:
+        return {"ok": False, "connected": True, "error": "No se pudo acceder a Gallery."}
+
+    stills_albums = gallery.GetGalleryStillAlbums() or []
+    if not stills_albums:
+        return {"ok": False, "connected": True, "error": "No hay ningun album de Stills en la galeria."}
+
+    prev_alb = gallery.GetCurrentStillAlbum()
+    gallery.SetCurrentStillAlbum(stills_albums[0])
+    still = timeline.GrabStill()
+    if not still:
+        return {"ok": False, "connected": True, "error": "timeline.GrabStill() no devolvio un still valido."}
+
+    prefix = "gradesplit_13nodes_template"
+    for fn in os.listdir(out_dir):
+        if fn.lower().startswith(prefix) and fn.lower().endswith((".drx", ".dpx", ".png", ".jpg")):
+            try:
+                os.remove(os.path.join(out_dir, fn))
+            except Exception:
+                pass
+
+    ok_exp = bool(stills_albums[0].ExportStills([still], out_dir, prefix, "drx"))
+    try:
+        stills_albums[0].DeleteStills([still])
+    except Exception:
+        pass
+    if prev_alb:
+        try:
+            gallery.SetCurrentStillAlbum(prev_alb)
+        except Exception:
+            pass
+
+    drx_file = None
+    for fn in os.listdir(out_dir):
+        if fn.lower().startswith(prefix) and fn.lower().endswith(".drx"):
+            drx_file = os.path.join(out_dir, fn)
+            break
+
+    if not ok_exp or not drx_file:
+        return {"ok": False, "connected": True, "error": "DaVinci Resolve no genero el archivo .drx de plantilla."}
+
+    canonical = os.path.join(out_dir, "gradesplit_13nodes_template.drx")
+    if os.path.abspath(drx_file) != os.path.abspath(canonical):
+        try:
+            if os.path.exists(canonical):
+                os.remove(canonical)
+            os.replace(drx_file, canonical)
+            drx_file = canonical
+        except Exception:
+            pass
+
+    meta = {
+        "nodeCount": num_nodes,
+        "requiredNodes": 13,
+        "labels": verified_labels,
+        "resolveVersion": info.get("version"),
+        "productName": info.get("productName"),
+        "capturedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "fileSize": os.path.getsize(drx_file),
+        "verified": True,
+    }
+    meta_path = os.path.splitext(canonical)[0] + ".meta.json"
+    with open(meta_path, "w", encoding="utf-8") as mf:
+        json.dump(meta, mf, ensure_ascii=False, indent=2)
+
+    return {
+        "ok": True,
+        "connected": True,
+        "templateDrxPath": drx_file,
+        "numNodes": num_nodes,
+        "templateMeta": meta,
+    }
+
+
+def cmd_export_current_frame(payload):
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+
+    info, project, timeline, item, _graph = read_context(resolve_app)
+    if not project or not timeline:
+        return {"ok": False, "connected": True, "error": "No hay proyecto o timeline activa en DaVinci Resolve."}
+
+    out_path = str(payload.get("outPath") or "").strip()
+    if not out_path:
+        return {"ok": False, "connected": True, "error": "Falta ruta de salida outPath."}
+
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    if os.path.exists(out_path):
+        try:
+            os.remove(out_path)
+        except Exception:
+            pass
+
+    ok_exp = False
+    try:
+        ok_exp = bool(project.ExportCurrentFrameAsStill(out_path))
+    except Exception as ex:
+        return {"ok": False, "connected": True, "error": f"ExportCurrentFrameAsStill error: {ex}"}
+
+    if not ok_exp or not os.path.isfile(out_path):
+        return {
+            "ok": False,
+            "connected": True,
+            "error": "DaVinci Resolve no pudo exportar el fotograma actual (verifica que haya un clip bajo el cabezal).",
+        }
+
+    return {
+        "ok": True,
+        "connected": True,
+        "stillPath": out_path,
+        "clipName": info.get("clipName"),
+        "clipFilePath": info.get("clipFilePath"),
+        "clipPlayheadSec": info.get("clipPlayheadSec"),
+        "timecode": info.get("timecode"),
+        "currentVersion": info.get("currentVersion"),
+        "colorManagement": info.get("colorManagement"),
+        "clipColorMeta": info.get("clipColorMeta"),
+        "nodeDetails": info.get("nodeDetails"),
+        "conflicts": info.get("conflicts"),
+        "apiLimitations": info.get("apiLimitations"),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cmd", required=True)
+    parser.add_argument("--payload", required=False)
+    args = parser.parse_args()
+
+    payload = {}
+    if args.payload and os.path.isfile(args.payload):
+        with open(args.payload, "r", encoding="utf-8-sig") as f:
+            payload = json.load(f)
+
+    try:
+        if args.cmd == "status":
+            res = cmd_status(payload)
+        elif args.cmd == "apply_grade":
+            res = cmd_apply_grade(payload)
+        elif args.cmd == "restore_version":
+            res = cmd_restore_version(payload)
+        elif args.cmd == "capture_template_drx":
+            res = cmd_capture_template_drx(payload)
+        elif args.cmd == "export_current_frame":
+            res = cmd_export_current_frame(payload)
+        else:
+            res = {"ok": False, "error": f"Comando desconocido: {args.cmd}"}
+        emit(res)
+    except Exception as ex:
+        emit({"ok": False, "error": str(ex), "trace": traceback.format_exc()})
+
+
+if __name__ == "__main__":
+    main()

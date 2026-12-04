@@ -1,0 +1,562 @@
+import { app } from 'electron';
+import { execFile } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+
+export type DaVinciSendMode =
+  | 'send_modular'
+  | 'update_modular'
+  | 'new_version_modular'
+  | 'apply_master_lut'
+  | 'apply_powergrade';
+
+export interface DaVinciBridgeNodePayload {
+  index: number;
+  id: string;
+  label: string;
+  color: string;
+  kind: 'cdl' | 'lut' | 'ofx_placeholder' | 'passthrough';
+  enabled: boolean;
+  lutRel?: string;
+  cdl?: {
+    slope: string;
+    offset: string;
+    power: string;
+    saturation: string;
+  };
+}
+
+export type DaVinciBridgeState =
+  | 'VERIFIED'
+  | 'TEMPLATE_REQUIRED'
+  | 'TEMPLATE_INVALID'
+  | 'APPLY_FAILED';
+
+export interface DaVinciTemplateMeta {
+  nodeCount: number;
+  requiredNodes?: number;
+  labels: string[];
+  resolveVersion?: string | null;
+  capturedAt?: string;
+  fileSize?: number;
+  verified?: boolean;
+}
+
+export interface DaVinciBridgeSendRequest {
+  mode: DaVinciSendMode;
+  gradeName: string;
+  versionName?: string;
+  albumName?: string;
+  masterLutRel: string;
+  nodes: DaVinciBridgeNodePayload[];
+  filesToWrite: Array<{ fileName: string; text: string }>;
+  savePowerGrade?: boolean;
+  ofxEffectsNote?: string[];
+  gradeHash?: string;
+}
+
+export interface DaVinciBridgeStatus {
+  ok: boolean;
+  connected: boolean;
+  processRunning: boolean;
+  pythonRuntime: string | null;
+  productName?: string | null;
+  version?: string | null;
+  page?: string | null;
+  projectName?: string | null;
+  timelineName?: string | null;
+  timecode?: string | null;
+  clipName?: string | null;
+  clipUniqueId?: string | null;
+  clipFilePath?: string | null;
+  clipFps?: number | null;
+  clipPlayheadSec?: number | null;
+  currentVersion?: string | null;
+  versions?: string[];
+  numNodes?: number;
+  nodeLabels?: string[];
+  nodeLuts?: string[];
+  nodeEnabled?: boolean[];
+  nodeDetails?: Array<{
+    index: number;
+    label: string;
+    enabled: boolean;
+    lut: string;
+    tools: string[] | 'API_UNAVAILABLE';
+    cdl: Record<string, unknown> | 'API_UNAVAILABLE';
+  }>;
+  colorManagement?: Record<string, string> | null;
+  clipColorMeta?: {
+    inputLut: string;
+    inputColorSpace: string;
+    inputGamma: string;
+    dataLevel: string;
+    bitDepth: string;
+    videoCodec: string;
+  } | null;
+  conflicts?: Array<{ code: string; severity: 'critical' | 'warning'; message: string }>;
+  apiLimitations?: string[];
+  isModularGraph?: boolean;
+  hasTemplateDrx?: boolean;
+  templateState?: 'TEMPLATE_VALID' | 'TEMPLATE_REQUIRED' | 'TEMPLATE_INVALID';
+  templateMeta?: DaVinciTemplateMeta | null;
+  diagnostic?: string;
+  error?: string;
+}
+
+export interface DaVinciSyncRecord {
+  id: string;
+  timestamp: string;
+  mode: DaVinciSendMode;
+  gradeName: string;
+  albumName: string;
+  projectName?: string | null;
+  timelineName?: string | null;
+  clipName?: string | null;
+  clipUniqueId?: string | null;
+  previousVersion?: string | null;
+  activeVersion?: string | null;
+  appliedNodeCount: number;
+  powerGradeSaved: boolean;
+  exportDir: string;
+  gradeHash?: string;
+  warnings: string[];
+}
+
+export interface DaVinciBridgeApplyResult {
+  ok: boolean;
+  connected: boolean;
+  mode?: DaVinciSendMode;
+  bridgeState?: DaVinciBridgeState;
+  gradeName?: string;
+  projectName?: string | null;
+  timelineName?: string | null;
+  clipName?: string | null;
+  clipUniqueId?: string | null;
+  previousVersion?: string | null;
+  activeVersion?: string | null;
+  versions?: string[];
+  numNodes?: number;
+  requiredNodes?: number;
+  needsTemplate?: boolean;
+  templateApplied?: boolean;
+  appliedNodes?: Array<{
+    index: number;
+    label: string;
+    type: string;
+    enabled?: boolean;
+    ok: boolean;
+    target: string;
+    verifiedValue?: string;
+    verifiedLut?: string;
+  }>;
+  powerGradeSaved?: boolean;
+  albumName?: string;
+  drxExportedDir?: string | null;
+  exportDir?: string;
+  record?: DaVinciSyncRecord;
+  warnings?: string[];
+  error?: string;
+}
+
+function getBridgeDataDir(): string {
+  const dir = path.join(app.getPath('userData'), 'davinci_bridge');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function getTemplateDir(): string {
+  const dir = path.join(getBridgeDataDir(), 'templates');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function getTemplateDrxPath(): string {
+  return path.join(getTemplateDir(), 'gradesplit_13nodes_template.drx');
+}
+
+function getHistoryPath(): string {
+  return path.join(getBridgeDataDir(), 'sync_history.json');
+}
+
+export function readSyncHistory(): DaVinciSyncRecord[] {
+  const hp = getHistoryPath();
+  if (!fs.existsSync(hp)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(hp, 'utf-8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendSyncHistory(rec: DaVinciSyncRecord): void {
+  const list = readSyncHistory();
+  list.unshift(rec);
+  try {
+    fs.writeFileSync(getHistoryPath(), JSON.stringify(list.slice(0, 40), null, 2), 'utf-8');
+  } catch {
+    // non-fatal
+  }
+}
+
+function findResolvePython(): string | null {
+  const candidates = [
+    'C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\ResolvePython\\ResolvePython.exe',
+    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Blackmagic Design', 'DaVinci Resolve', 'ResolvePython', 'ResolvePython.exe'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return 'python';
+}
+
+function findBridgeScriptPath(): string {
+  // Always prefer live workspace dist-electron\resolve_bridge.py when present so hot-reloaded UI
+  // NEVER talks to a stale resolve_bridge.py inside an older installed app.asar.unpacked!
+  const liveWorkspaceScript = path.join(
+    'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit',
+    'dist-electron',
+    'resolve_bridge.py'
+  );
+  const candidates = [
+    liveWorkspaceScript,
+    path.join(__dirname.replace(/app\.asar/i, 'app.asar.unpacked'), 'resolve_bridge.py'),
+    path.join(__dirname, 'resolve_bridge.py'),
+    path.join(__dirname, '..', 'electron', 'resolve_bridge.py'),
+    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'dist-electron', 'resolve_bridge.py'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return path.join(__dirname, 'resolve_bridge.py');
+}
+
+function isResolveProcessRunning(): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      'tasklist',
+      ['/FI', 'IMAGENAME eq Resolve.exe', '/FO', 'CSV', '/NH'],
+      { timeout: 3000, windowsHide: true },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(false);
+          return;
+        }
+        resolve(/resolve\.exe/i.test(stdout));
+      }
+    );
+  });
+}
+
+function detectDaVinciLutRoot(): string | null {
+  const candidates = [
+    path.join(process.env.ProgramData || 'C:\\ProgramData', 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
+    path.join(app.getPath('appData'), 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
+  ];
+  for (const dir of candidates) {
+    if (dir && fs.existsSync(dir)) return dir;
+  }
+  return null;
+}
+
+function runBridgeCli(cmd: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<any> {
+  return new Promise((resolve) => {
+    const pyExe = findResolvePython();
+    const scriptPath = findBridgeScriptPath();
+    if (!pyExe) {
+      resolve({ ok: false, connected: false, error: 'No se encontró ResolvePython.exe ni Python en el sistema.' });
+      return;
+    }
+    if (!fs.existsSync(scriptPath)) {
+      resolve({ ok: false, connected: false, error: `No se encontró el script puente: ${scriptPath}` });
+      return;
+    }
+
+    const payloadPath = path.join(
+      getBridgeDataDir(),
+      `req_${cmd}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.json`
+    );
+    try {
+      fs.writeFileSync(payloadPath, JSON.stringify(payload), 'utf-8');
+    } catch (err) {
+      resolve({ ok: false, connected: false, error: `Error escribiendo payload: ${String(err)}` });
+      return;
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      RESOLVE_SCRIPT_API:
+        process.env.RESOLVE_SCRIPT_API ||
+        'C:\\ProgramData\\Blackmagic Design\\DaVinci Resolve\\Support\\Developer\\Scripting',
+      RESOLVE_SCRIPT_LIB:
+        process.env.RESOLVE_SCRIPT_LIB ||
+        'C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\fusionscript.dll',
+    };
+
+    execFile(
+      pyExe,
+      [scriptPath, '--cmd', cmd, '--payload', payloadPath],
+      { timeout: timeoutMs, windowsHide: true, env, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        try {
+          if (fs.existsSync(payloadPath)) fs.unlinkSync(payloadPath);
+        } catch {
+          // ignore
+        }
+
+        const out = String(stdout || '');
+        const match = out.match(/__GS_JSON_BEGIN__\s*([\s\S]*?)\s*__GS_JSON_END__/);
+        if (match && match[1]) {
+          try {
+            resolve(JSON.parse(match[1]));
+            return;
+          } catch (parseErr) {
+            resolve({
+              ok: false,
+              connected: false,
+              error: `Error parseando JSON del bridge: ${String(parseErr)}`,
+            });
+            return;
+          }
+        }
+
+        resolve({
+          ok: false,
+          connected: false,
+          error:
+            (stderr && stderr.trim().slice(0, 300)) ||
+            (err ? err.message : 'Sin respuesta del intérprete ResolvePython.'),
+        });
+      }
+    );
+  });
+}
+
+export async function getDaVinciBridgeStatus(): Promise<DaVinciBridgeStatus> {
+  const pyExe = findResolvePython();
+  const processRunning = await isResolveProcessRunning();
+  const templateDrxPath = getTemplateDrxPath();
+  const hasTemplateDrx = fs.existsSync(templateDrxPath);
+
+  if (!processRunning) {
+    return {
+      ok: false,
+      connected: false,
+      processRunning: false,
+      pythonRuntime: pyExe,
+      hasTemplateDrx,
+      diagnostic: 'DaVinci Resolve no está abierto. Abre Resolve y selecciona un clip en la página Color.',
+    };
+  }
+
+  const res = await runBridgeCli('status', { templateDrxPath }, 8000);
+  if (!res || !res.connected) {
+    return {
+      ok: false,
+      connected: false,
+      processRunning: true,
+      pythonRuntime: pyExe,
+      hasTemplateDrx,
+      diagnostic:
+        'DaVinci Resolve está abierto pero no respondió al scripting externo. En Resolve Studio activa: Preferences → System → General → External scripting using = Local y reinicia Resolve.',
+      error: res?.error,
+    };
+  }
+
+  return {
+    ...res,
+    processRunning: true,
+    pythonRuntime: pyExe,
+    hasTemplateDrx,
+  };
+}
+
+export async function sendGradeToDaVinci(req: DaVinciBridgeSendRequest): Promise<DaVinciBridgeApplyResult> {
+  const lutRoot = detectDaVinciLutRoot();
+  if (!lutRoot) {
+    return {
+      ok: false,
+      connected: false,
+      error: 'No se encontró la carpeta de LUTs de DaVinci Resolve (Support\\LUT).',
+    };
+  }
+
+  const albumName = (req.albumName || 'AUTOMATCH').trim() || 'AUTOMATCH';
+  const safeAlbum = albumName.replace(/[^a-zA-Z0-9_\-]+/g, '_') || 'AUTOMATCH';
+  const safeFolder =
+    req.gradeName.replace(/[^a-zA-Z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '') || 'GradeSplit_Look';
+  const exportDir = path.join(lutRoot, safeAlbum, safeFolder);
+
+  // 1. Write all modular node LUTs, Master LUT, CDL, and manifest.json to DaVinci LUT root
+  try {
+    fs.mkdirSync(exportDir, { recursive: true });
+    for (const f of req.filesToWrite) {
+      fs.writeFileSync(path.join(exportDir, f.fileName), f.text, 'utf-8');
+    }
+    fs.writeFileSync(
+      path.join(exportDir, 'gradesplit_manifest.json'),
+      JSON.stringify(
+        {
+          gradeName: req.gradeName,
+          albumName,
+          mode: req.mode,
+          timestamp: new Date().toISOString(),
+          gradeHash: req.gradeHash,
+          masterLutRel: req.masterLutRel,
+          nodes: req.nodes,
+          ofxEffectsNote: req.ofxEffectsNote || [],
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      connected: false,
+      error: `No se pudieron escribir los archivos LUT en ${exportDir}: ${String(err)}`,
+    };
+  }
+
+  // 2. Invoke live DaVinci Resolve bridge via ResolvePython.exe
+  const templateDrxPath = getTemplateDrxPath();
+  const res = await runBridgeCli(
+    'apply_grade',
+    {
+      mode: req.mode,
+      gradeName: req.gradeName,
+      versionName: req.versionName || req.gradeName,
+      albumName,
+      masterLutRel: req.masterLutRel,
+      nodes: req.nodes,
+      templateDrxPath,
+      exportDir,
+      savePowerGrade: Boolean(req.savePowerGrade || req.mode === 'apply_powergrade'),
+    },
+    22000
+  );
+
+  if (!res || !res.ok) {
+    return {
+      ok: false,
+      connected: Boolean(res?.connected),
+      bridgeState: res?.bridgeState || (res?.needsTemplate ? 'TEMPLATE_REQUIRED' : 'APPLY_FAILED'),
+      needsTemplate: Boolean(res?.needsTemplate),
+      numNodes: res?.numNodes,
+      requiredNodes: res?.requiredNodes,
+      clipName: res?.clipName,
+      exportDir,
+      warnings: res?.warnings || [],
+      error: res?.error || 'DaVinci Resolve no pudo aplicar el grade.',
+    };
+  }
+
+  const record: DaVinciSyncRecord = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    mode: req.mode,
+    gradeName: req.gradeName,
+    albumName,
+    projectName: res.projectName,
+    timelineName: res.timelineName,
+    clipName: res.clipName,
+    clipUniqueId: res.clipUniqueId,
+    previousVersion: res.previousVersion,
+    activeVersion: res.activeVersion,
+    appliedNodeCount: Array.isArray(res.appliedNodes) ? res.appliedNodes.filter((n: any) => n.ok).length : 0,
+    powerGradeSaved: Boolean(res.powerGradeSaved),
+    exportDir,
+    gradeHash: req.gradeHash,
+    warnings: res.warnings || [],
+  };
+  appendSyncHistory(record);
+
+  return {
+    ...res,
+    exportDir,
+    record,
+  };
+}
+
+export async function restoreDaVinciVersion(options: {
+  versionName?: string;
+  resetAll?: boolean;
+}): Promise<{ ok: boolean; connected: boolean; clipName?: string; activeVersion?: string; error?: string }> {
+  return runBridgeCli('restore_version', options, 12000);
+}
+
+export async function captureDaVinci10NodeTemplate(clearExisting = false): Promise<{
+  ok: boolean;
+  connected: boolean;
+  templateDrxPath?: string;
+  numNodes?: number;
+  templateMeta?: DaVinciTemplateMeta;
+  error?: string;
+}> {
+  return runBridgeCli(
+    'capture_template_drx',
+    { templateDir: getTemplateDir(), clearExisting },
+    15000
+  );
+}
+
+/**
+ * Exports the live rendered frame from DaVinci Resolve (ExportCurrentFrameAsStill)
+ * and returns its PNG bytes + live Color Management / NodeGraph readback for parity validation!
+ */
+export async function exportDaVinciCurrentFrameForParity(): Promise<{
+  ok: boolean;
+  connected: boolean;
+  bytes?: Uint8Array;
+  clipName?: string | null;
+  clipFilePath?: string | null;
+  clipPlayheadSec?: number | null;
+  timecode?: string | null;
+  currentVersion?: string | null;
+  colorManagement?: Record<string, string> | null;
+  clipColorMeta?: DaVinciBridgeStatus['clipColorMeta'];
+  nodeDetails?: DaVinciBridgeStatus['nodeDetails'];
+  conflicts?: DaVinciBridgeStatus['conflicts'];
+  apiLimitations?: string[];
+  error?: string;
+}> {
+  const outDir = path.join(getBridgeDataDir(), 'parity_captures');
+  if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+  const outPath = path.join(outDir, `resolve_live_${Date.now()}.png`);
+  const res = await runBridgeCli('export_current_frame', { outPath }, 15000);
+  if (!res || !res.ok || !res.stillPath || !fs.existsSync(res.stillPath)) {
+    return {
+      ok: false,
+      connected: Boolean(res?.connected),
+      error: res?.error || 'No se pudo exportar el cuadro actual desde DaVinci Resolve.',
+    };
+  }
+  try {
+    const raw = fs.readFileSync(res.stillPath);
+    try { fs.unlinkSync(res.stillPath); } catch { /* ignore */ }
+    return {
+      ok: true,
+      connected: true,
+      bytes: new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength),
+      clipName: res.clipName,
+      clipFilePath: res.clipFilePath,
+      clipPlayheadSec: res.clipPlayheadSec,
+      timecode: res.timecode,
+      currentVersion: res.currentVersion,
+      colorManagement: res.colorManagement,
+      clipColorMeta: res.clipColorMeta,
+      nodeDetails: res.nodeDetails,
+      conflicts: res.conflicts,
+      apiLimitations: res.apiLimitations,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      connected: true,
+      error: `Error leyendo captura de Resolve: ${String(err)}`,
+    };
+  }
+}

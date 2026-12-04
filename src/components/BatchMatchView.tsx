@@ -1,0 +1,461 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Download,
+  Eye,
+  FileText,
+  FolderOutput,
+  FolderPlus,
+  LayoutGrid,
+  Layers,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { LoadedStill } from '../types';
+import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
+
+interface BatchMatchViewProps {
+  clientRefs: LoadedStill[];
+  clips: LoadedStill[];
+  summary: BatchMatchSummary;
+  progress?: number | null; // 0..1 while pairing runs in the background
+  activeRefId?: string;
+  activeFinalId?: string;
+  isBatchExporting?: boolean;
+  onAddClientRefs: (files: File[]) => void;
+  onAddClips: (files: File[]) => void;
+  onRemoveClientRef: (id: string) => void;
+  onRemoveClip: (id: string) => void;
+  onClearClientRefs: () => void;
+  onClearClips: () => void;
+  onInspectPair: (match: BatchClipMatch, enableLutPreview: boolean) => void;
+  onExportClipLut: (match: BatchClipMatch) => void;
+  onExportAllLutsToDaVinci: (onlyPriority: boolean) => void;
+  onExportMasterLut: () => void;
+  onExportBatchReport: () => void;
+  onExportContactSheet: () => void;
+  onExportBatchComparisons: () => void;
+}
+
+type SortMode = 'worst-first' | 'best-first' | 'original';
+
+function scoreColor(score: number): string {
+  if (score >= 80) return '#5cb874';
+  if (score >= 65) return '#e0a458';
+  return '#d9534f';
+}
+
+export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
+  clientRefs,
+  clips,
+  summary,
+  progress = null,
+  activeRefId,
+  activeFinalId,
+  isBatchExporting,
+  onAddClientRefs,
+  onAddClips,
+  onRemoveClientRef,
+  onRemoveClip,
+  onClearClientRefs,
+  onClearClips,
+  onInspectPair,
+  onExportClipLut,
+  onExportAllLutsToDaVinci,
+  onExportMasterLut,
+  onExportBatchReport,
+  onExportContactSheet,
+  onExportBatchComparisons,
+}) => {
+  const [sortMode, setSortMode] = useState<SortMode>('worst-first');
+  const [dragRefOver, setDragRefOver] = useState(false);
+  const [dragClipOver, setDragClipOver] = useState(false);
+
+  const refsInputRef = useRef<HTMLInputElement>(null);
+  const clipsInputRef = useRef<HTMLInputElement>(null);
+
+  const sortedItems = useMemo(() => {
+    const arr = [...summary.items];
+    if (sortMode === 'worst-first') {
+      arr.sort((a, b) => a.bestReport.overall - b.bestReport.overall);
+    } else if (sortMode === 'best-first') {
+      arr.sort((a, b) => b.bestReport.overall - a.bestReport.overall);
+    }
+    return arr;
+  }, [summary.items, sortMode]);
+
+  return (
+    <div className="batch-stage">
+      {/* Hidden unlimited multi-file pickers */}
+      <input
+        ref={refsInputRef}
+        type="file"
+        accept="image/*,.tif,.tiff"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length) onAddClientRefs(files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={clipsInputRef}
+        type="file"
+        accept="image/*,.tif,.tiff"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length) onAddClips(files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Top Dual Batch Dropzones */}
+      <div className="batch-loaders-grid">
+        {/* Bucket 1: Client References */}
+        <div
+          className={`batch-bucket ${dragRefOver ? 'drag-over' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragRefOver(true);
+          }}
+          onDragLeave={() => setDragRefOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragRefOver(false);
+            const files = Array.from(e.dataTransfer.files);
+            if (files.length) onAddClientRefs(files);
+          }}
+        >
+          <div className="batch-bucket-head">
+            <div className="batch-bucket-title">
+              <span className="still-dot ref" />
+              <span>1. Referencias del Cliente</span>
+              <span className="badge-format">{clientRefs.length}</span>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                className="btn btn-sm"
+                onClick={() => refsInputRef.current?.click()}
+              >
+                <FolderPlus size={12} />
+                Cargar refs
+              </button>
+              {clientRefs.length > 0 && (
+                <button
+                  className="btn btn-ghost btn-icon"
+                  onClick={onClearClientRefs}
+                  title="Vaciar referencias del cliente"
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {clientRefs.length === 0 ? (
+            <div
+              className="batch-bucket-empty"
+              onClick={() => refsInputRef.current?.click()}
+            >
+              <Upload size={18} />
+              <span>Arrastra o selecciona las referencias del cliente (1 o varias)</span>
+            </div>
+          ) : (
+            <div className="batch-strip">
+              {clientRefs.map((ref) => (
+                <div className="batch-mini-card" key={ref.id} title={ref.name}>
+                  <img src={ref.thumbUrl} alt={ref.name} />
+                  <span className="batch-mini-label">{ref.name.replace(/\.[^.]+$/, '')}</span>
+                  <button
+                    className="batch-mini-del"
+                    onClick={() => onRemoveClientRef(ref.id)}
+                    title="Quitar"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Bucket 2: User's Graded Clips / Stills */}
+        <div
+          className={`batch-bucket ${dragClipOver ? 'drag-over' : ''}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragClipOver(true);
+          }}
+          onDragLeave={() => setDragClipOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragClipOver(false);
+            const files = Array.from(e.dataTransfer.files);
+            if (files.length) onAddClips(files);
+          }}
+        >
+          <div className="batch-bucket-head">
+            <div className="batch-bucket-title">
+              <span className="still-dot final" />
+              <span>2. Mis Stills / Versiones de Clips</span>
+              <span className="badge-format">{clips.length}</span>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => clipsInputRef.current?.click()}
+              >
+                <FolderPlus size={12} />
+                Cargar clips
+              </button>
+              {clips.length > 0 && (
+                <button
+                  className="btn btn-ghost btn-icon"
+                  onClick={onClearClips}
+                  title="Vaciar mis clips"
+                >
+                  <Trash2 size={12} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {clips.length === 0 ? (
+            <div
+              className="batch-bucket-empty"
+              onClick={() => clipsInputRef.current?.click()}
+            >
+              <Upload size={18} />
+              <span>Arrastra o selecciona todos tus stills de etalonaje (sin límite)</span>
+            </div>
+          ) : (
+            <div className="batch-strip">
+              {clips.map((cl) => (
+                <div className="batch-mini-card" key={cl.id} title={cl.name}>
+                  <img src={cl.thumbUrl} alt={cl.name} />
+                  <span className="batch-mini-label">{cl.name.replace(/\.[^.]+$/, '')}</span>
+                  <button
+                    className="batch-mini-del"
+                    onClick={() => onRemoveClip(cl.id)}
+                    title="Quitar"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Summary KPI Bar & Batch Exports */}
+      {summary.items.length > 0 ? (
+        <>
+          <div className="batch-kpi-bar">
+            <div className="batch-kpis">
+              <div className="batch-kpi">
+                <span className="batch-kpi-label">Match Promedio</span>
+                <strong
+                  className="batch-kpi-val"
+                  style={{ color: scoreColor(summary.avgBestMatch) }}
+                >
+                  {summary.avgBestMatch}%
+                </strong>
+              </div>
+              <div className="batch-kpi">
+                <span className="batch-kpi-label">Listos (≥80%)</span>
+                <strong className="batch-kpi-val" style={{ color: '#5cb874' }}>
+                  {summary.readyCount}
+                </strong>
+              </div>
+              <div className="batch-kpi">
+                <span className="batch-kpi-label">Por afinar (65–79%)</span>
+                <strong className="batch-kpi-val" style={{ color: '#e0a458' }}>
+                  {summary.refineCount}
+                </strong>
+              </div>
+              <div className="batch-kpi">
+                <span className="batch-kpi-label">Prioritarios (&lt;65%)</span>
+                <strong className="batch-kpi-val" style={{ color: '#d9534f' }}>
+                  {summary.priorityCount}
+                </strong>
+              </div>
+            </div>
+
+            <div className="batch-actions">
+              <select
+                className="select-input"
+                style={{ width: 'auto', fontSize: 11.5, padding: '5px 8px' }}
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortMode)}
+              >
+                <option value="worst-first">Prioritarios primero (menor %)</option>
+                <option value="best-first">Mejor parecido primero</option>
+                <option value="original">Orden de carga</option>
+              </select>
+
+              <button
+                className="btn btn-sm"
+                onClick={onExportContactSheet}
+                disabled={isBatchExporting}
+                title="Genera una lámina Lookbook / Contact Sheet (.png) con todas las tomas y sus % de Match"
+              >
+                <LayoutGrid size={13} />
+                Lookbook
+              </button>
+
+              <button
+                className="btn btn-sm"
+                onClick={onExportBatchComparisons}
+                disabled={isBatchExporting}
+                title="Exporta en una carpeta todas las comparativas emparejadas junto a sus tarjetas *_Coincidencia.png"
+              >
+                <FolderOutput size={13} />
+                {isBatchExporting ? 'Exportando...' : 'Exportar Lote'}
+              </button>
+
+              <button
+                className="btn btn-sm"
+                onClick={onExportBatchReport}
+                title="Exporta una tabla completa (.txt) con todos los clips y receta para DaVinci"
+              >
+                <FileText size={13} />
+                .txt
+              </button>
+
+              <button
+                className="btn btn-sm"
+                onClick={() => onExportAllLutsToDaVinci(false)}
+                disabled={isBatchExporting}
+                title="Guarda de una sola vez las LUTs .cube de todos los clips directo en tu carpeta IGUALAR de DaVinci"
+              >
+                <Download size={13} />
+                Todas LUTs → IGUALAR
+              </button>
+
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={onExportMasterLut}
+                disabled={isBatchExporting}
+                title="Genera una LUT 3D Maestra (.cube) fusionando todos tus clips hacia todas las referencias del cliente"
+              >
+                <Layers size={13} />
+                LUT Maestra
+              </button>
+            </div>
+          </div>
+
+          {/* Auto-Matched Results List */}
+          <div className="batch-results-list">
+            {sortedItems.map((item) => {
+              const score = item.bestReport.overall;
+              const isSelected =
+                activeFinalId === item.clip.id && activeRefId === item.bestRef.id;
+              return (
+                <div
+                  key={item.clip.id}
+                  className={`batch-match-row ${isSelected ? 'selected' : ''}`}
+                >
+                  {/* Pair Preview: Clip -> Best Matching Ref */}
+                  <div className="batch-pair-thumbs">
+                    <div className="batch-pair-item">
+                      <img src={item.clip.thumbUrl} alt={item.clip.name} />
+                      <span className="batch-pair-tag fin">CLIP</span>
+                    </div>
+                    <ArrowRight size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                    <div className="batch-pair-item">
+                      <img src={item.bestRef.thumbUrl} alt={item.bestRef.name} />
+                      <span className="batch-pair-tag ref">MEJOR REF</span>
+                    </div>
+                  </div>
+
+                  {/* Names + Colorist Guidance */}
+                  <div className="batch-row-info">
+                    <div className="batch-row-titles">
+                      <strong className="batch-clip-name" title={item.clip.name}>
+                        {item.clip.name}
+                      </strong>
+                      <span className="batch-ref-link">
+                        emparejado con <strong>{item.bestRef.name}</strong>
+                      </span>
+                    </div>
+                    <div className="batch-row-sub">
+                      ADN Look: {item.bestReport.gradingDnaScore}% · Split {item.bestReport.splitToneScore}% · Balance{' '}
+                      {item.bestReport.colorBalanceScore}% · Sat {item.bestReport.saturationScore}% · ΔE{' '}
+                      {item.bestReport.meanDeltaE}
+                    </div>
+                    <div className="batch-row-tip">
+                      <Sparkles size={11} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }} />
+                      <span>{item.bestReport.suggestions[0]}</span>
+                    </div>
+                  </div>
+
+                  {/* Match Score Badge */}
+                  <div className="batch-row-score">
+                    <div
+                      className="batch-score-num"
+                      style={{ color: scoreColor(score) }}
+                    >
+                      {score}%
+                    </div>
+                    <div className="batch-score-verdict">{item.bestReport.verdict}</div>
+                  </div>
+
+                  {/* Quick Actions */}
+                  <div className="batch-row-btns">
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => onInspectPair(item, false)}
+                      title="Abrir en el Visor Wipe y Scopes con esta referencia emparejada"
+                    >
+                      <Eye size={12} />
+                      Comparar
+                    </button>
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={() => onInspectPair(item, true)}
+                      title="Abrir en el Visor con la LUT 3D de igualación previsualizada en vivo"
+                    >
+                      <Layers size={12} />
+                      Ver + LUT
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => onExportClipLut(item)}
+                      title={`Exportar LUT 3D (.cube) exacta para igualar ${item.clip.name} hacia ${item.bestRef.name}`}
+                    >
+                      <Download size={12} />
+                      .cube
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ) : progress != null ? (
+        <div className="batch-empty-hint" role="status" aria-live="polite">
+          <h3>Emparejando tomas… {Math.round(progress * 100)}%</h3>
+          <div className="batch-progress">
+            <div className="batch-progress-fill" style={{ transform: `scaleX(${progress})` }} />
+          </div>
+        </div>
+      ) : (
+        <div className="batch-empty-hint">
+          <Sparkles size={24} style={{ color: 'var(--accent)' }} />
+          <h3>Auto-Emparejamiento Inteligente por Lote</h3>
+          <p>
+            Carga tus <strong>Referencias del Cliente</strong> arriba a la izquierda y tus{' '}
+            <strong>Stills / Versiones de Clips</strong> a la derecha. GradeSplit analizará cada
+            clip automáticamente contra todas las referencias, encontrará el par más parecido,
+            ordenará qué tomas necesitan más ajuste en DaVinci y dejará lista la LUT 3D para cada una.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};

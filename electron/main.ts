@@ -1,0 +1,1334 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
+import { execFile, spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  captureDaVinci10NodeTemplate,
+  DaVinciBridgeSendRequest,
+  exportDaVinciCurrentFrameForParity,
+  getDaVinciBridgeStatus,
+  readSyncHistory,
+  restoreDaVinciVersion,
+  sendGradeToDaVinci,
+} from './davinciBridge';
+
+// Register streaming-capable local media protocol for direct MP4/MOV video preview & frame scrubbing
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'gradesplit-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      stream: true,
+      supportFetchAPI: true,
+      bypassCSP: true,
+    },
+  },
+]);
+
+let activeWatcher: fs.FSWatcher | null = null;
+const watchKnownFiles = new Set<string>();
+const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
+
+const UPDATE_RELEASE_DIR = 'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\release';
+const LIVE_DIST_INDEX = 'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\dist\\index.html';
+let loadedDistMtime = 0;
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function findLatestLocalUpdate(): { version: string; installerPath: string } | null {
+  if (!fs.existsSync(UPDATE_RELEASE_DIR)) return null;
+  const current = app.getVersion();
+  const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+  const files = fs.readdirSync(UPDATE_RELEASE_DIR);
+
+  let best: { version: string; installerPath: string } | null = null;
+  const pattern = isPortable
+    ? /^GradeSplit (\d+\.\d+\.\d+)\.exe$/i
+    : /^GradeSplit Setup (\d+\.\d+\.\d+)\.exe$/i;
+
+  for (const name of files) {
+    const m = name.match(pattern);
+    if (!m) continue;
+    const ver = m[1];
+    if (compareSemver(ver, current) > 0) {
+      if (!best || compareSemver(ver, best.version) > 0) {
+        best = { version: ver, installerPath: path.join(UPDATE_RELEASE_DIR, name) };
+      }
+    }
+  }
+  return best;
+}
+
+let mainWindow: BrowserWindow | null = null;
+let lastOpenDir: string | undefined;
+let lastExportDir: string | undefined;
+let lastLutDir: string | undefined;
+
+function detectDaVinciLutDir(): string | null {
+  const candidates = [
+    path.join(process.env.ProgramData || 'C:\\ProgramData', 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
+    path.join(app.getPath('appData'), 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
+    path.join(app.getPath('documents'), 'Blackmagic Design', 'DaVinci Resolve', 'LUT'),
+  ];
+  for (const dir of candidates) {
+    if (dir && fs.existsSync(dir)) return dir;
+  }
+  return null;
+}
+
+function createWindow() {
+  const iconCandidates = [
+    path.join(process.resourcesPath || '', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.png'),
+  ];
+  const appIconPath = iconCandidates.find((p) => p && fs.existsSync(p));
+
+  mainWindow = new BrowserWindow({
+    width: 1460,
+    height: 920,
+    minWidth: 1024,
+    minHeight: 680,
+    backgroundColor: '#111111',
+    title: 'GradeSplit — Comparador de Corrección de Color',
+    icon: appIconPath,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  const isDev = process.argv.includes('--dev');
+  if (isDev) {
+    mainWindow.loadURL('http://localhost:5173');
+  } else if (fs.existsSync(LIVE_DIST_INDEX)) {
+    // Live-update path: automatically loads latest compiled UI without reinstalling
+    loadedDistMtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
+    mainWindow.loadFile(LIVE_DIST_INDEX);
+  } else {
+    const prodIndex = path.join(__dirname, '..', 'dist', 'index.html');
+    if (fs.existsSync(prodIndex)) {
+      loadedDistMtime = fs.statSync(prodIndex).mtimeMs;
+      mainWindow.loadFile(prodIndex);
+    } else {
+      mainWindow.loadURL('http://localhost:5173');
+    }
+  }
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[GradeSplit] Renderer crashed:', details.reason);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (fs.existsSync(LIVE_DIST_INDEX)) {
+        mainWindow.loadFile(LIVE_DIST_INDEX);
+      } else {
+        mainWindow.reload();
+      }
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    if (activeWatcher) {
+      activeWatcher.close();
+      activeWatcher = null;
+    }
+    mainWindow = null;
+  });
+}
+
+process.on('uncaughtException', (err) => {
+  console.error('[GradeSplit] Uncaught exception:', err);
+});
+
+app.whenReady().then(() => {
+  // Handle gradesplit-media://local?path=... with HTTP Range support for instant video scrubbing
+  protocol.handle('gradesplit-media', async (request) => {
+    try {
+      const url = new URL(request.url);
+      const filePath = url.searchParams.get('path');
+      if (!filePath || !fs.existsSync(filePath)) {
+        return new Response('Not found', { status: 404 });
+      }
+      const stat = fs.statSync(filePath);
+      const fileSize = stat.size;
+      const ext = path.extname(filePath).toLowerCase();
+      const mime =
+        ext === '.mov'
+          ? 'video/quicktime'
+          : ext === '.webm'
+            ? 'video/webm'
+            : ext === '.mkv'
+              ? 'video/x-matroska'
+              : 'video/mp4';
+
+      const rangeHeader = request.headers.get('range');
+      if (rangeHeader) {
+        const m = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        const start = m ? parseInt(m[1], 10) : 0;
+        const end = m && m[2] ? Math.min(fileSize - 1, parseInt(m[2], 10)) : Math.min(fileSize - 1, start + 2 * 1024 * 1024 - 1);
+        const chunkSize = Math.max(0, end - start + 1);
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(chunkSize);
+        fs.readSync(fd, buf, 0, chunkSize, start);
+        fs.closeSync(fd);
+        return new Response(buf, {
+          status: 206,
+          headers: {
+            'Content-Type': mime,
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(chunkSize),
+          },
+        });
+      }
+
+      const data = fs.readFileSync(filePath);
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(fileSize),
+        },
+      });
+    } catch {
+      return new Response('Error reading media', { status: 500 });
+    }
+  });
+
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+// Native IPC handlers
+ipcMain.handle('dialog:openStill', async (_event, title: string) => {
+  if (!mainWindow) return [];
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: title || 'Seleccionar still',
+    defaultPath: lastOpenDir,
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      {
+        name: 'Stills de imagen (PNG, JPG, WebP, TIFF)',
+        extensions: ['png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff'],
+      },
+      { name: 'Todos los archivos', extensions: ['*'] },
+    ],
+  });
+
+  if (res.canceled || res.filePaths.length === 0) return [];
+  lastOpenDir = path.dirname(res.filePaths[0]);
+
+  const files = [];
+  for (const fp of res.filePaths.slice(0, 40)) {
+    try {
+      const stat = fs.statSync(fp);
+      const data = fs.readFileSync(fp);
+      files.push({
+        filePath: fp,
+        name: path.basename(fp),
+        buffer: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        size: stat.size,
+      });
+    } catch {
+      // Skip unreadable file instead of aborting the batch
+    }
+  }
+  return files;
+});
+
+ipcMain.handle('dialog:openImageFolder', async (_event, title?: string) => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: title || 'Seleccionar carpeta de referencias de color',
+    defaultPath: lastOpenDir,
+    properties: ['openDirectory'],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  const dir = res.filePaths[0];
+  lastOpenDir = dir;
+
+  try {
+    const entries = fs
+      .readdirSync(dir)
+      .filter((f) => /\.(jpe?g|png|webp|tiff?)$/i.test(f))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+      .slice(0, 120);
+
+    const files = [];
+    for (const name of entries) {
+      const fp = path.join(dir, name);
+      try {
+        const stat = fs.statSync(fp);
+        if (!stat.isFile()) continue;
+        const data = fs.readFileSync(fp);
+        files.push({
+          filePath: fp,
+          name,
+          buffer: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+          size: stat.size,
+        });
+      } catch {
+        // Skip unreadable image
+      }
+    }
+    return { folderPath: dir, files };
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('dialog:openLogo', async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Seleccionar logo o marca de agua',
+    defaultPath: lastOpenDir,
+    properties: ['openFile'],
+    filters: [
+      {
+        name: 'Imágenes de logo (PNG, SVG, WebP, JPG)',
+        extensions: ['png', 'svg', 'webp', 'jpg', 'jpeg'],
+      },
+    ],
+  });
+
+  if (res.canceled || res.filePaths.length === 0) return null;
+  const fp = res.filePaths[0];
+  const data = fs.readFileSync(fp);
+  return {
+    filePath: fp,
+    name: path.basename(fp),
+    buffer: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+  };
+});
+
+ipcMain.handle('fs:readFile', async (_event, filePath: string) => {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  const stat = fs.statSync(filePath);
+  const data = fs.readFileSync(filePath);
+  return {
+    filePath,
+    name: path.basename(filePath),
+    buffer: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+    size: stat.size,
+  };
+});
+
+ipcMain.handle(
+  'dialog:saveExport',
+  async (
+    _event,
+    options: {
+      defaultName: string;
+      format: 'png' | 'jpeg';
+      bytes: Uint8Array;
+      sidecars?: Array<{ suffix: string; bytes?: Uint8Array; text?: string }>;
+    }
+  ) => {
+    if (!mainWindow) return { canceled: true };
+    const ext = options.format === 'jpeg' ? 'jpg' : 'png';
+    const baseDir = lastExportDir || lastOpenDir || app.getPath('pictures');
+    const defaultPath = path.join(baseDir, `${options.defaultName}.${ext}`);
+
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Exportar comparación',
+      defaultPath,
+      filters:
+        options.format === 'jpeg'
+          ? [{ name: 'Imagen JPEG (*.jpg)', extensions: ['jpg', 'jpeg'] }]
+          : [{ name: 'Imagen PNG sin pérdida (*.png)', extensions: ['png'] }],
+    });
+
+    if (res.canceled || !res.filePath) {
+      return { canceled: true };
+    }
+
+    try {
+      lastExportDir = path.dirname(res.filePath);
+      fs.writeFileSync(res.filePath, Buffer.from(options.bytes));
+
+      const sidecarPaths: string[] = [];
+      if (options.sidecars && options.sidecars.length > 0) {
+        const parsed = path.parse(res.filePath);
+        for (const sc of options.sidecars) {
+          const scPath = path.join(parsed.dir, `${parsed.name}${sc.suffix}`);
+          if (sc.bytes) {
+            fs.writeFileSync(scPath, Buffer.from(sc.bytes));
+            sidecarPaths.push(scPath);
+          } else if (sc.text !== undefined) {
+            fs.writeFileSync(scPath, sc.text, 'utf-8');
+            sidecarPaths.push(scPath);
+          }
+        }
+      }
+
+      return { canceled: false, filePath: res.filePath, sidecarPaths };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Error al guardar el archivo.',
+      };
+    }
+  }
+);
+
+ipcMain.handle('davinci:detectLutDir', async () => {
+  return detectDaVinciLutDir();
+});
+
+ipcMain.handle('dialog:pickFolder', async (_event, title?: string, defaultPath?: string) => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: title || 'Seleccionar carpeta de LUTs de DaVinci Resolve',
+    defaultPath: defaultPath || detectDaVinciLutDir() || app.getPath('documents'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  lastLutDir = res.filePaths[0];
+  return res.filePaths[0];
+});
+
+ipcMain.handle(
+  'davinci:saveLutDirect',
+  async (
+    _event,
+    options: { folderPath: string; fileName: string; content: string; createSubfolder?: boolean }
+  ) => {
+    try {
+      const targetDir = options.createSubfolder
+        ? path.join(options.folderPath, 'GradeSplit')
+        : options.folderPath;
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+      const cleanName = options.fileName.replace(/\.cube$/i, '');
+      const fullPath = path.join(targetDir, `${cleanName}.cube`);
+      fs.writeFileSync(fullPath, options.content, 'utf-8');
+      lastLutDir = targetDir;
+      return { ok: true, filePath: fullPath };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Sin permisos para escribir en la carpeta de LUTs.',
+      };
+    }
+  }
+);
+
+ipcMain.handle(
+  'dialog:saveLut',
+  async (
+    _event,
+    options: { defaultName: string; content: string; preferredDir?: string }
+  ) => {
+    if (!mainWindow) return { canceled: true };
+    const baseDir =
+      (options.preferredDir && fs.existsSync(options.preferredDir) ? options.preferredDir : undefined) ||
+      lastLutDir ||
+      detectDaVinciLutDir() ||
+      lastExportDir ||
+      lastOpenDir ||
+      app.getPath('documents');
+    const defaultPath = path.join(baseDir, `${options.defaultName}.cube`);
+
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Exportar LUT 3D para DaVinci Resolve (.cube)',
+      defaultPath,
+      filters: [{ name: 'DaVinci Resolve 3D LUT (*.cube)', extensions: ['cube'] }],
+    });
+
+    if (res.canceled || !res.filePath) {
+      return { canceled: true };
+    }
+
+    try {
+      lastLutDir = path.dirname(res.filePath);
+      fs.writeFileSync(res.filePath, options.content, 'utf-8');
+      return { canceled: false, filePath: res.filePath };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Error al guardar la LUT .cube.',
+      };
+    }
+  }
+);
+
+ipcMain.handle('shell:showInFolder', async (_event, filePath: string) => {
+  if (filePath && fs.existsSync(filePath)) {
+    shell.showItemInFolder(filePath);
+  }
+});
+
+ipcMain.handle('session:getPreloadedStills', async () => {
+  const candidates = [
+    path.join('C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit', 'session_stills'),
+    path.join(__dirname, '..', 'session_stills'),
+    path.join(process.resourcesPath || '', 'session_stills'),
+  ];
+  const baseDir = candidates.find((p) => p && fs.existsSync(p));
+  if (!baseDir) return { refs: [], shots: [] };
+
+  const readFolder = (sub: string) => {
+    const dir = path.join(baseDir, sub);
+    if (!fs.existsSync(dir)) return [];
+    const entries = fs
+      .readdirSync(dir)
+      .filter((f) => /\.(jpe?g|png|webp|tiff?)$/i.test(f))
+      .sort();
+    return entries.map((name) => {
+      const fp = path.join(dir, name);
+      const stat = fs.statSync(fp);
+      const data = fs.readFileSync(fp);
+      return {
+        filePath: fp,
+        name,
+        buffer: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        size: stat.size,
+      };
+    });
+  };
+
+  return {
+    refs: readFolder('referencias'),
+    shots: readFolder('tomas'),
+  };
+});
+
+ipcMain.handle('app:getUpdateInfo', async () => {
+  const currentVersion = app.getVersion();
+  let hotUpdateAvailable = false;
+  if (fs.existsSync(LIVE_DIST_INDEX) && loadedDistMtime > 0) {
+    const mtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
+    if (mtime > loadedDistMtime + 500) {
+      hotUpdateAvailable = true;
+    }
+  }
+  const update = findLatestLocalUpdate();
+  return {
+    currentVersion,
+    hotUpdateAvailable,
+    updateAvailable: Boolean(update),
+    latestVersion: update?.version ?? currentVersion,
+    installerPath: update?.installerPath ?? null,
+    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+  };
+});
+
+ipcMain.handle('app:reloadLiveUpdate', async () => {
+  if (!mainWindow || !fs.existsSync(LIVE_DIST_INDEX)) {
+    return { ok: false };
+  }
+  loadedDistMtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
+  await mainWindow.loadFile(LIVE_DIST_INDEX);
+  return { ok: true };
+});
+
+ipcMain.handle('app:applyUpdate', async (_event, installerPath: string) => {
+  if (!installerPath || !fs.existsSync(installerPath)) {
+    return { ok: false, error: 'No se encontró el archivo de actualización.' };
+  }
+  try {
+    const child = spawn(installerPath, [], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    setTimeout(() => {
+      app.quit();
+    }, 350);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo iniciar la actualización.',
+    };
+  }
+});
+
+// Copy PNG image directly to Windows clipboard (Ctrl + C)
+ipcMain.handle('clipboard:writePng', async (_event, bytes: Uint8Array) => {
+  try {
+    const img = nativeImage.createFromBuffer(Buffer.from(bytes));
+    if (img.isEmpty()) return { ok: false, error: 'Imagen vacía.' };
+    clipboard.writeImage(img);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo copiar al portapapeles.',
+    };
+  }
+});
+
+// Open external DaVinci .cube LUT file
+ipcMain.handle('dialog:openCubeLut', async (_event, preferredDir?: string) => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Cargar LUT 3D externa (.cube)',
+    defaultPath:
+      (preferredDir && fs.existsSync(preferredDir) ? preferredDir : undefined) ||
+      detectDaVinciLutDir() ||
+      app.getPath('documents'),
+    properties: ['openFile'],
+    filters: [{ name: 'LUT 3D (.cube)', extensions: ['cube'] }],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  const fp = res.filePaths[0];
+  try {
+    const content = fs.readFileSync(fp, 'utf-8');
+    return { filePath: fp, name: path.basename(fp), content };
+  } catch {
+    return null;
+  }
+});
+
+// Save generic binary file (Contact Sheet PNG, Animated Wipe WebM)
+ipcMain.handle(
+  'dialog:saveBinary',
+  async (
+    _event,
+    options: {
+      title: string;
+      defaultName: string;
+      ext: string;
+      filterName: string;
+      bytes: Uint8Array;
+    }
+  ) => {
+    if (!mainWindow) return { canceled: true };
+    const baseDir = lastExportDir || lastOpenDir || app.getPath('pictures');
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: options.title,
+      defaultPath: path.join(baseDir, `${options.defaultName}.${options.ext}`),
+      filters: [{ name: options.filterName, extensions: [options.ext] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    try {
+      lastExportDir = path.dirname(res.filePath);
+      fs.writeFileSync(res.filePath, Buffer.from(options.bytes));
+      return { canceled: false, filePath: res.filePath };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Error al guardar el archivo.',
+      };
+    }
+  }
+);
+
+// Batch write multiple files into a single folder (for Batch LUTs or Batch Comparisons)
+ipcMain.handle(
+  'batch:writeFiles',
+  async (
+    _event,
+    options: {
+      folderPath?: string;
+      dialogTitle?: string;
+      files: Array<{ fileName: string; bytes?: Uint8Array; text?: string }>;
+    }
+  ) => {
+    if (!mainWindow) return { canceled: true, savedCount: 0 };
+    let targetDir = options.folderPath;
+    if (!targetDir) {
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: options.dialogTitle || 'Seleccionar carpeta de destino',
+        defaultPath: lastExportDir || app.getPath('pictures'),
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return { canceled: true, savedCount: 0 };
+      }
+      targetDir = picked.filePaths[0];
+    }
+
+    try {
+      if (!fs.existsSync(targetDir)) {
+        fs.mkdirSync(targetDir, { recursive: true });
+      }
+      let savedCount = 0;
+      let firstPath: string | undefined;
+      for (const f of options.files) {
+        const dest = path.join(targetDir, f.fileName);
+        if (f.bytes) {
+          fs.writeFileSync(dest, Buffer.from(f.bytes));
+          savedCount++;
+          if (!firstPath) firstPath = dest;
+        } else if (f.text !== undefined) {
+          fs.writeFileSync(dest, f.text, 'utf-8');
+          savedCount++;
+          if (!firstPath) firstPath = dest;
+        }
+      }
+      return { canceled: false, savedCount, folderPath: targetDir, firstPath };
+    } catch (err) {
+      return {
+        canceled: false,
+        savedCount: 0,
+        error: err instanceof Error ? err.message : 'Error escribiendo archivos en lote.',
+      };
+    }
+  }
+);
+
+// DaVinci Resolve Watch Folder (auto-imports new exported stills)
+ipcMain.handle('watch:start', async (_event, folderPath: string) => {
+  if (activeWatcher) {
+    activeWatcher.close();
+    activeWatcher = null;
+  }
+  watchKnownFiles.clear();
+  for (const t of watchDebounceTimers.values()) clearTimeout(t);
+  watchDebounceTimers.clear();
+
+  if (!folderPath || !fs.existsSync(folderPath)) {
+    return { ok: false, error: 'Carpeta no encontrada.' };
+  }
+
+  try {
+    for (const existing of fs.readdirSync(folderPath)) {
+      watchKnownFiles.add(existing.toLowerCase());
+    }
+
+    activeWatcher = fs.watch(folderPath, (_eventType, filename) => {
+      if (!filename || !/\.(png|jpe?g|webp|tiff?)$/i.test(filename)) return;
+      const key = filename.toLowerCase();
+      if (watchKnownFiles.has(key)) return;
+
+      const prevTimer = watchDebounceTimers.get(key);
+      if (prevTimer) clearTimeout(prevTimer);
+
+      const timer = setTimeout(() => {
+        watchDebounceTimers.delete(key);
+        const fullPath = path.join(folderPath, filename);
+        if (!fs.existsSync(fullPath) || !mainWindow || mainWindow.isDestroyed()) return;
+        try {
+          const stat = fs.statSync(fullPath);
+          if (stat.size < 64) return;
+          const data = fs.readFileSync(fullPath);
+          watchKnownFiles.add(key);
+          mainWindow.webContents.send('watch:newStill', {
+            filePath: fullPath,
+            name: path.basename(fullPath),
+            buffer: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+            size: stat.size,
+          });
+        } catch {
+          // File may still be writing; ignore transient lock
+        }
+      }, 450);
+
+      watchDebounceTimers.set(key, timer);
+    });
+
+    return { ok: true, folderPath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo vigilar la carpeta.',
+    };
+  }
+});
+
+ipcMain.handle('watch:stop', async () => {
+  if (activeWatcher) {
+    activeWatcher.close();
+    activeWatcher = null;
+  }
+  for (const t of watchDebounceTimers.values()) clearTimeout(t);
+  watchDebounceTimers.clear();
+  return { ok: true };
+});
+
+// Save & Open `.gradesplit` project session files
+ipcMain.handle(
+  'project:save',
+  async (_event, options: { defaultName: string; json: string }) => {
+    if (!mainWindow) return { canceled: true };
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Guardar proyecto GradeSplit',
+      defaultPath: path.join(
+        lastExportDir || app.getPath('documents'),
+        `${options.defaultName}.gradesplit`
+      ),
+      filters: [{ name: 'Proyecto GradeSplit (*.gradesplit)', extensions: ['gradesplit'] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    try {
+      fs.writeFileSync(res.filePath, options.json, 'utf-8');
+      return { canceled: false, filePath: res.filePath };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Error guardando proyecto.',
+      };
+    }
+  }
+);
+
+ipcMain.handle('project:open', async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Abrir proyecto GradeSplit',
+    defaultPath: lastExportDir || app.getPath('documents'),
+    properties: ['openFile'],
+    filters: [{ name: 'Proyecto GradeSplit (*.gradesplit)', extensions: ['gradesplit'] }],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  try {
+    const fp = res.filePaths[0];
+    const json = fs.readFileSync(fp, 'utf-8');
+    return { filePath: fp, name: path.basename(fp), json };
+  } catch {
+    return null;
+  }
+});
+
+// Scan installed .cube LUT library on this PC (DaVinci Resolve LUT root + optional extra dirs)
+type LutCategory = 'film' | 'creative' | 'conversion' | 'camera' | 'igualar';
+type LutSpaceTag = 'Rec.709' | 'Log' | 'Log → Rec.709' | 'Universal';
+
+function classifyLocalLut(relPath: string, fileName: string): {
+  pack: string;
+  category: LutCategory;
+  spaceTag: LutSpaceTag;
+} {
+  const norm = relPath.replace(/\\/g, '/');
+  const parts = norm.split('/').filter(Boolean);
+  const lowerFull = norm.toLowerCase();
+  const lowerName = fileName.toLowerCase();
+
+  // Clean pack name
+  let pack = parts.length > 1 ? parts[0] : 'Raíz LUTs';
+  if (parts.length >= 2 && /^film emulation pack$/i.test(parts[0])) {
+    pack = parts[1];
+  } else if (parts.length >= 2 && /^luts \(log & rec709\)$/i.test(parts[0])) {
+    pack = parts[1];
+  } else if (parts.length >= 2 && /^conversions luts/i.test(parts[0])) {
+    pack = 'Conversiones Log → Rec.709';
+  }
+
+  let category: LutCategory = 'creative';
+  if (
+    /^igualar\//i.test(norm) ||
+    parts[0]?.toLowerCase() === 'igualar' ||
+    /^automatch\//i.test(norm) ||
+    parts[0]?.toLowerCase() === 'automatch'
+  ) {
+    category = 'igualar';
+    pack = parts[0]?.toLowerCase() === 'automatch' ? 'AUTOMATCH (Exportados)' : 'IGUALAR (Tus LUTs)';
+  } else if (
+    /(conversion|to overlay rec|to rec\.?709|to video|to extended video|log to|log-c to|c-log to|s-log\d? to|v-log to|d-log to|redlog|vfx io|hdr st|hdr hybrid|aces)/i.test(
+      lowerFull
+    )
+  ) {
+    category = 'conversion';
+  } else if (
+    /(kodak|fuji|film|16mm|super16|analogica|filmy|cinematic|2383|eterna|classic film)/i.test(lowerFull)
+  ) {
+    category = 'film';
+  } else if (
+    /^(blackmagic|sony|red|dji|panasonic|leica|olympus|samsung|arri|canon|astrodesign|dci|monitoring)/i.test(
+      parts[0] || ''
+    )
+  ) {
+    category = 'camera';
+  }
+
+  let spaceTag: LutSpaceTag = 'Universal';
+  if (
+    /(to rec\.?709|to overlay rec|log.*to.*rec|to video|to extended|log-c to|s-log\d? to|c-log to|v-log to|d-log to|bmdfilm.*to)/i.test(
+      lowerFull
+    )
+  ) {
+    spaceTag = 'Log → Rec.709';
+  } else if (/(rec\.?709|r709|rec709)/i.test(lowerName) && !/log/i.test(lowerName)) {
+    spaceTag = 'Rec.709';
+  } else if (/(slog|s-log|clog|c-log|vlog|v-log|dlog|d-log|logc|log-c|redlog|bmdfilm|\blog\b)/i.test(lowerName)) {
+    spaceTag = 'Log';
+  } else if (/(rec\.?709|r709)/i.test(lowerFull) && !/log/i.test(lowerFull)) {
+    spaceTag = 'Rec.709';
+  }
+
+  return { pack, category, spaceTag };
+}
+
+ipcMain.handle('lut:scanLibrary', async (_event, extraDirs?: string[]) => {
+  const davinciRoot = detectDaVinciLutDir();
+  const roots: Array<{ dir: string; isDaVinciRoot: boolean }> = [];
+  if (davinciRoot && fs.existsSync(davinciRoot)) {
+    roots.push({ dir: davinciRoot, isDaVinciRoot: true });
+  }
+  const appDataLut = path.join(app.getPath('appData'), 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT');
+  if (appDataLut && appDataLut !== davinciRoot && fs.existsSync(appDataLut)) {
+    roots.push({ dir: appDataLut, isDaVinciRoot: true });
+  }
+  if (Array.isArray(extraDirs)) {
+    for (const d of extraDirs) {
+      if (d && fs.existsSync(d) && !roots.some((r) => r.dir.toLowerCase() === d.toLowerCase())) {
+        roots.push({ dir: d, isDaVinciRoot: false });
+      }
+    }
+  }
+
+  let totalFiles = 0;
+  const dedup = new Map<string, {
+    id: string;
+    name: string;
+    fileName: string;
+    filePath: string;
+    relPath: string;
+    pack: string;
+    category: LutCategory;
+    spaceTag: LutSpaceTag;
+    size: number;
+    depth: number;
+  }>();
+
+  const walk = (rootDir: string, currentDir: string, isDaVinciRoot: boolean, depth: number) => {
+    if (depth > 6) return;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(rootDir, fullPath, isDaVinciRoot, depth + 1);
+      } else if (entry.isFile() && /\.cube$/i.test(entry.name)) {
+        totalFiles++;
+        try {
+          const stat = fs.statSync(fullPath);
+          if (stat.size < 128 || stat.size > 40 * 1024 * 1024) continue;
+          const relPath = isDaVinciRoot
+            ? path.relative(rootDir, fullPath).replace(/\\/g, '/')
+            : `${path.basename(rootDir)}/${path.relative(rootDir, fullPath).replace(/\\/g, '/')}`;
+          const { pack, category, spaceTag } = classifyLocalLut(relPath, entry.name);
+          const cleanName = entry.name.replace(/\.cube$/i, '').replace(/[_]+/g, ' ').trim();
+          const dedupKey = `${entry.name.toLowerCase()}::${stat.size}`;
+          const existing = dedup.get(dedupKey);
+          // Prefer shallower path (cleaner pack location in DaVinci root)
+          if (!existing || depth < existing.depth) {
+            dedup.set(dedupKey, {
+              id: relPath,
+              name: cleanName,
+              fileName: entry.name,
+              filePath: fullPath,
+              relPath,
+              pack,
+              category,
+              spaceTag,
+              size: stat.size,
+              depth,
+            });
+          }
+        } catch {
+          // skip unreadable file
+        }
+      }
+    }
+  };
+
+  for (const r of roots) {
+    walk(r.dir, r.dir, r.isDaVinciRoot, 0);
+  }
+
+  const items = Array.from(dedup.values())
+    .map(({ depth: _d, ...item }) => item)
+    .sort((a, b) => a.pack.localeCompare(b.pack) || a.name.localeCompare(b.name));
+
+  const packMap = new Map<string, { name: string; category: LutCategory; count: number }>();
+  for (const it of items) {
+    const cur = packMap.get(it.pack);
+    if (cur) cur.count++;
+    else packMap.set(it.pack, { name: it.pack, category: it.category, count: 1 });
+  }
+
+  const catOrder: Record<LutCategory, number> = {
+    film: 0,
+    creative: 1,
+    igualar: 2,
+    conversion: 3,
+    camera: 4,
+  };
+  const packs = Array.from(packMap.values()).sort(
+    (a, b) => catOrder[a.category] - catOrder[b.category] || b.count - a.count
+  );
+
+  return {
+    rootDir: davinciRoot,
+    totalFiles,
+    uniqueCount: items.length,
+    packs,
+    items,
+  };
+});
+
+ipcMain.handle('lut:readText', async (_event, filePath: string) => {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const content = fs.readFileSync(filePath, 'utf-8');
+    return { filePath, name: path.basename(filePath), content };
+  } catch {
+    return null;
+  }
+});
+
+// Helper: Detect camera brand/model & exact Log color space from ffprobe metadata + filename
+function detectCameraFromProbe(
+  filePath: string,
+  parsed: any
+): { detectedCamera?: string; detectedInputSpace?: string; cameraLutHint?: string } {
+  const fmtTags = parsed?.format?.tags ?? {};
+  const stream = parsed?.streams?.[0] ?? {};
+  const stTags = stream?.tags ?? {};
+  const blob = [
+    path.basename(filePath),
+    fmtTags.make,
+    fmtTags.model,
+    fmtTags['com.apple.quicktime.make'],
+    fmtTags['com.apple.quicktime.model'],
+    fmtTags.encoder,
+    fmtTags.comment,
+    fmtTags.title,
+    stTags.handler_name,
+    stTags.encoder,
+    stream.color_primaries,
+    stream.color_transfer,
+    stream.pix_fmt,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const is10Bit = /10le|10be|12le|422|prores/i.test(String(stream.pix_fmt || ''));
+  const isFlatTransfer = /log|arib-std-b67|smpte2084|bt2020/i.test(String(stream.color_transfer || ''));
+
+  if (/\bdji\b|dji_|mavic|osmo|pocket|air\s?3|mini\s?4|inspire|ronin/i.test(blob)) {
+    // Modern DJI consumer/prosumer (Pocket 3, Action, Mini 4, Air 3, Mavic 3) uses gentle D-Log M;
+    // only Inspire / Ronin 4D explicitly use full 10-stop D-Log D-Gamut!
+    const isFullCineDlog = /inspire|ronin|d-gamut|dgamut/i.test(blob);
+    return {
+      detectedCamera: isFullCineDlog ? 'DJI Cine (D-Log)' : 'DJI (D-Log M)',
+      detectedInputSpace: isFullCineDlog ? 'dlog' : 'dlog_m',
+      cameraLutHint: 'dji',
+    };
+  }
+  if (/sony|ilce|ilme|fx3|fx6|fx30|a7s|a7iv|venice|xavc|s-log|slog/i.test(blob)) {
+    return {
+      detectedCamera: 'Sony Cinema / Alpha (S-Log3)',
+      detectedInputSpace: is10Bit || isFlatTransfer || /slog/i.test(blob) ? 'slog3' : 'slog3',
+      cameraLutHint: 'sony',
+    };
+  }
+  if (/blackmagic|bmd|bmpcc|ursa|pyxis|pocket\s?[46]k|braw/i.test(blob)) {
+    return {
+      detectedCamera: 'Blackmagic Design (Film Gen 5)',
+      detectedInputSpace: 'bmdfilm5',
+      cameraLutHint: 'blackmagic',
+    };
+  }
+  if (/arri|alexa|amira|logc/i.test(blob)) {
+    const isLog4 = /alexa\s?35|logc4/i.test(blob);
+    return {
+      detectedCamera: isLog4 ? 'ARRI Alexa 35 (LogC4)' : 'ARRI Alexa (LogC3)',
+      detectedInputSpace: isLog4 ? 'logc4' : 'logc3',
+      cameraLutHint: 'alexa',
+    };
+  }
+  if (/canon|eos|c70|c300|c500|r5\s?c|clog|c-log/i.test(blob)) {
+    return {
+      detectedCamera: 'Canon Cinema / EOS (C-Log3)',
+      detectedInputSpace: 'clog3',
+      cameraLutHint: 'canon',
+    };
+  }
+  if (/panasonic|lumix|gh[567]|s5|s1h|varicam|v-log|vlog/i.test(blob)) {
+    return {
+      detectedCamera: 'Panasonic Lumix (V-Log)',
+      detectedInputSpace: 'vlog',
+      cameraLutHint: 'panasonic',
+    };
+  }
+  if (/\bred\b|komodo|v-raptor|r3d|redlog/i.test(blob)) {
+    return {
+      detectedCamera: 'RED Cinema (Log3G10)',
+      detectedInputSpace: 'redlog3g10',
+      cameraLutHint: 'red',
+    };
+  }
+  if (/apple|iphone|prores/i.test(blob) && (is10Bit || isFlatTransfer || /apple\s?log/i.test(blob))) {
+    return {
+      detectedCamera: 'Apple iPhone Pro (Apple Log)',
+      detectedInputSpace: 'applelog',
+      cameraLutHint: 'rec.709',
+    };
+  }
+  return {};
+}
+
+// Helper: Probe cinema video via ffprobe (supports ProRes, MXF, 10-bit H.265/XAVC, MOV, MP4)
+function probeVideoWithFfprobe(filePath: string): Promise<{
+  ok: boolean;
+  duration?: number;
+  width?: number;
+  height?: number;
+  codec?: string;
+  pixFmt?: string;
+  isProFormat?: boolean;
+  detectedCamera?: string;
+  detectedInputSpace?: string;
+  cameraLutHint?: string;
+}> {
+  return new Promise((resolve) => {
+    execFile(
+      'ffprobe',
+      [
+        '-v', 'quiet',
+        '-print_format', 'json',
+        '-show_format',
+        '-show_streams',
+        '-select_streams', 'v:0',
+        filePath,
+      ],
+      { timeout: 8000, windowsHide: true },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve({ ok: false });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout);
+          const stream = parsed.streams?.[0] ?? {};
+          const format = parsed.format ?? {};
+          const codec = String(stream.codec_name || '').toLowerCase();
+          const pixFmt = String(stream.pix_fmt || '').toLowerCase();
+          const ext = path.extname(filePath).toLowerCase();
+          const duration = parseFloat(stream.duration || format.duration || '0') || 0;
+          const is10BitOrPro =
+            /prores|dnxhd|dnxhr|hevc|h265|mxf|raw|cfhd|v210|r210/i.test(codec) ||
+            /10le|10be|12le|422|444/i.test(pixFmt) ||
+            ext === '.mxf' ||
+            ext === '.mkv' ||
+            ext === '.avi' ||
+            ext === '.mts';
+          const cam = detectCameraFromProbe(filePath, parsed);
+          resolve({
+            ok: true,
+            duration,
+            width: Number(stream.width) || undefined,
+            height: Number(stream.height) || undefined,
+            codec: codec || undefined,
+            pixFmt: pixFmt || undefined,
+            isProFormat: is10BitOrPro,
+            ...cam,
+          });
+        } catch {
+          resolve({ ok: false });
+        }
+      }
+    );
+  });
+}
+
+// Direct video file picker (MP4, MOV, ProRes, MXF, 10-bit XAVC/HEVC, MKV, WebM)
+ipcMain.handle('dialog:openVideo', async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Abrir clip de video (MP4, MOV, ProRes, MXF, 10-bit)',
+    defaultPath: lastOpenDir || app.getPath('videos'),
+    properties: ['openFile'],
+    filters: [
+      {
+        name: 'Videos Pro y Estándar (MP4, MOV, MXF, MKV, WebM)',
+        extensions: ['mp4', 'mov', 'mxf', 'mkv', 'webm', 'm4v', 'avi', 'mts'],
+      },
+      { name: 'Todos los archivos', extensions: ['*'] },
+    ],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  const fp = res.filePaths[0];
+  lastOpenDir = path.dirname(fp);
+  try {
+    const stat = fs.statSync(fp);
+    const probe = await probeVideoWithFfprobe(fp);
+    return {
+      filePath: fp,
+      name: path.basename(fp),
+      mediaUrl: `gradesplit-media://local?path=${encodeURIComponent(fp)}`,
+      size: stat.size,
+      duration: probe.duration,
+      codec: probe.codec,
+      pixFmt: probe.pixFmt,
+      isProFormat: probe.isProFormat,
+      detectedCamera: probe.detectedCamera,
+      detectedInputSpace: probe.detectedInputSpace,
+      cameraLutHint: probe.cameraLutHint,
+    };
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('video:probeFfmpeg', async (_event, filePath: string) => {
+  if (!filePath || !fs.existsSync(filePath)) return { ok: false };
+  return probeVideoWithFfprobe(filePath);
+});
+
+// Direct video loader by exact disk path (used by GradeSplit Live Bridge to auto-load the active DaVinci clip!)
+ipcMain.handle('video:openByPath', async (_event, filePath: string) => {
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const stat = fs.statSync(filePath);
+    const probe = await probeVideoWithFfprobe(filePath);
+    return {
+      filePath,
+      name: path.basename(filePath),
+      mediaUrl: `gradesplit-media://local?path=${encodeURIComponent(filePath)}`,
+      size: stat.size,
+      duration: probe.duration,
+      codec: probe.codec,
+      pixFmt: probe.pixFmt,
+      isProFormat: probe.isProFormat,
+      detectedCamera: probe.detectedCamera,
+      detectedInputSpace: probe.detectedInputSpace,
+      cameraLutHint: probe.cameraLutHint,
+    };
+  } catch {
+    return null;
+  }
+});
+
+// Extract lossless PNG frame from ANY ProRes / MXF / 10-bit H.265 / MOV clip via FFmpeg pipe
+ipcMain.handle(
+  'video:extractFrameFfmpeg',
+  async (_event, options: { filePath: string; timeSec: number; maxWidth?: number }) => {
+    const { filePath, timeSec, maxWidth = 1600 } = options;
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { ok: false, error: 'Archivo de video no encontrado.' };
+    }
+    return new Promise((resolve) => {
+      const t = Math.max(0, Number(timeSec) || 0).toFixed(3);
+      const args = [
+        '-ss', t,
+        '-i', filePath,
+        '-frames:v', '1',
+        // accurate_rnd + full-res chroma: swscale's fast YUV->RGB path adds a ~+2cv green bias vs Resolve (ΔE 1.69 -> 0.51 measured live)
+        '-vf', `scale='min(${maxWidth},iw)':-2:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp`,
+        '-f', 'image2pipe',
+        '-vcodec', 'png',
+        'pipe:1',
+      ];
+      const proc = spawn('ffmpeg', args, { windowsHide: true });
+      const chunks: Buffer[] = [];
+      let errMsg = '';
+      const timer = setTimeout(() => {
+        try { proc.kill(); } catch { /* ignore */ }
+        resolve({ ok: false, error: 'Tiempo de espera agotado extrayendo cuadro.' });
+      }, 15000);
+
+      proc.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      proc.stderr.on('data', (d: Buffer) => {
+        if (errMsg.length < 400) errMsg += d.toString();
+      });
+      proc.on('error', () => {
+        clearTimeout(timer);
+        resolve({ ok: false, error: 'FFmpeg no disponible en este equipo.' });
+      });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        const buf = Buffer.concat(chunks);
+        if (code === 0 && buf.length > 64) {
+          resolve({
+            ok: true,
+            bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+          });
+        } else {
+          resolve({ ok: false, error: 'No se pudo decodificar este cuadro con FFmpeg.' });
+        }
+      });
+    });
+  }
+);
+
+// 1-Click Auto-Install PowerGrade script into DaVinci Resolve's native Workspace -> Scripts -> Utility menu!
+ipcMain.handle(
+  'davinci:installScript',
+  async (_event, options: { fileName: string; scriptContent: string }) => {
+    try {
+      const scriptsDir = path.join(
+        app.getPath('appData'),
+        'Blackmagic Design',
+        'DaVinci Resolve',
+        'Support',
+        'Fusion',
+        'Scripts',
+        'Utility'
+      );
+      if (!fs.existsSync(scriptsDir)) {
+        fs.mkdirSync(scriptsDir, { recursive: true });
+      }
+      const safeName = options.fileName.replace(/[<>:"/\\|?*]+/g, '_');
+      const finalName = safeName.toLowerCase().endsWith('.py') ? safeName : `${safeName}.py`;
+      const fullPath = path.join(scriptsDir, finalName);
+      fs.writeFileSync(fullPath, options.scriptContent, 'utf-8');
+      return { ok: true, scriptPath: fullPath };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo instalar el script en DaVinci Resolve.',
+      };
+    }
+  }
+);
+
+// GradeSplit Live Bridge IPC (bidirectional DaVinci Resolve 21.x integration)
+ipcMain.handle('davinci:bridgeStatus', async () => {
+  return getDaVinciBridgeStatus();
+});
+
+ipcMain.handle('davinci:bridgeSendGrade', async (_event, req: DaVinciBridgeSendRequest) => {
+  return sendGradeToDaVinci(req);
+});
+
+ipcMain.handle(
+  'davinci:bridgeRestoreVersion',
+  async (_event, options: { versionName?: string; resetAll?: boolean }) => {
+    return restoreDaVinciVersion(options);
+  }
+);
+
+ipcMain.handle('davinci:bridgeCaptureTemplate', async () => {
+  return captureDaVinci10NodeTemplate();
+});
+
+ipcMain.handle('davinci:bridgeExportCurrentFrame', async () => {
+  return exportDaVinciCurrentFrameForParity();
+});
+
+ipcMain.handle('davinci:bridgeHistory', async () => {
+  return readSyncHistory();
+});

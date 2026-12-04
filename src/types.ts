@@ -1,0 +1,522 @@
+export type ComparisonMode =
+  | 'wipe-vertical'
+  | 'wipe-horizontal'
+  | 'wipe-diagonal'
+  | 'side-by-side-h'
+  | 'side-by-side-v';
+
+export type AspectPreset = 'original' | '16:9' | '9:16' | '4:5' | '1:1' | '2.39:1';
+export type FitMode = 'cover' | 'contain';
+export type BackgroundMode = 'solid' | 'blur';
+export type LabelStyle = 'pill' | 'minimal' | 'tech' | 'bar';
+export type LabelPosition = 'top' | 'bottom';
+export type MetadataPosition = 'bottom-bar' | 'top-bar' | 'overlay-bottom';
+export type MetadataTheme = 'dark' | 'neutral' | 'light';
+export type WatermarkPosition =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'center'
+  | 'metadata-bar';
+export type ExportFormat = 'png' | 'jpeg';
+export type ResolutionPreset = 'original' | '4k' | '2k' | '1080';
+export type MatchReportExportFormat = 'png+txt' | 'png' | 'txt' | 'json';
+
+export interface NormalizedROI {
+  x: number; // 0..1
+  y: number; // 0..1
+  w: number; // 0..1
+  h: number; // 0..1
+}
+
+export interface ProjectFileData {
+  version: number;
+  savedAt: string;
+  config: ComparisonConfig;
+  davinciLutDir: string | null;
+  refPath?: string;
+  finalPath?: string;
+  batchRefPaths: string[];
+  batchClipPaths: string[];
+  watermarkDataUrl?: string;
+  watermarkName?: string;
+}
+
+export interface LoadedStill {
+  id: string;
+  name: string;
+  filePath?: string;
+  width: number;
+  height: number;
+  format: string;
+  bitDepth?: number;
+  fileSize?: number;
+  source: HTMLCanvasElement | HTMLImageElement;
+  thumbUrl: string;
+}
+
+export interface LoadedWatermark {
+  name: string;
+  source: HTMLImageElement;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface ComparisonConfig {
+  mode: ComparisonMode;
+  splitPosition: number; // 0 to 1
+  diagonalAngle: number; // -65 to 65 degrees
+  sideBySideGap: number; // px at reference 1080p scale
+
+  // Framing & Aspect
+  aspectPreset: AspectPreset;
+  fitMode: FitMode;
+  bgMode: BackgroundMode;
+  bgColor: string;
+  panX: number; // -1 to 1 (used in cover mode)
+  panY: number; // -1 to 1 (used in cover mode)
+
+  // Divider line
+  showDivider: boolean;
+  dividerColor: string;
+  dividerWidth: number; // 1 to 10
+  dividerOpacity: number; // 0 to 1
+  dividerShadow: boolean;
+  exportHandleInImage: boolean;
+
+  // Labels
+  showLabels: boolean;
+  refLabel: string;
+  finalLabel: string;
+  labelStyle: LabelStyle;
+  labelPosition: LabelPosition;
+  labelScale: number; // 0.6 to 1.8
+  labelOpacity: number; // 0.2 to 1
+  labelMargin: number; // 0.5 to 2.0 multiplier
+
+  // Metadata bar
+  showMetadata: boolean;
+  metadataPosition: MetadataPosition;
+  metadataTheme: MetadataTheme;
+  metadataScale: number; // 0.7 to 1.5
+  metaProject: string;
+  metaScene: string;
+  metaCamera: string;
+  metaLut: string;
+  metaNotes: string;
+
+  // Watermark / Logo
+  showWatermark: boolean;
+  watermarkPosition: WatermarkPosition;
+  watermarkScale: number; // 0.04 to 0.35 of canvas width
+  watermarkOpacity: number; // 0.1 to 1
+  watermarkMargin: number; // 0.5 to 2.0
+
+  // Export
+  exportFormat: ExportFormat;
+  jpegQuality: number; // 0.7 to 1.0
+  resolutionPreset: ResolutionPreset;
+  showSimilarityInExport: boolean;
+  exportMatchReportSeparately: boolean;
+  matchReportFormat: MatchReportExportFormat;
+}
+
+export const DEFAULT_CONFIG: ComparisonConfig = {
+  mode: 'wipe-vertical',
+  splitPosition: 0.5,
+  diagonalAngle: 25,
+  sideBySideGap: 8,
+
+  aspectPreset: 'original',
+  fitMode: 'cover',
+  bgMode: 'solid',
+  bgColor: '#0e0e0e',
+  panX: 0,
+  panY: 0,
+
+  showDivider: true,
+  dividerColor: '#ffffff',
+  dividerWidth: 2,
+  dividerOpacity: 0.92,
+  dividerShadow: true,
+  exportHandleInImage: false,
+
+  showLabels: true,
+  refLabel: 'REFERENCIA',
+  finalLabel: 'FINAL',
+  labelStyle: 'pill',
+  labelPosition: 'top',
+  labelScale: 1.0,
+  labelOpacity: 0.92,
+  labelMargin: 1.0,
+
+  showMetadata: true,
+  metadataPosition: 'bottom-bar',
+  metadataTheme: 'dark',
+  metadataScale: 1.0,
+  metaProject: '',
+  metaScene: '',
+  metaCamera: '',
+  metaLut: '',
+  metaNotes: '',
+
+  showWatermark: true,
+  watermarkPosition: 'bottom-right',
+  watermarkScale: 0.12,
+  watermarkOpacity: 0.85,
+  watermarkMargin: 1.0,
+
+  exportFormat: 'png',
+  jpegQuality: 0.95,
+  resolutionPreset: 'original',
+  showSimilarityInExport: false,
+  exportMatchReportSeparately: true,
+  matchReportFormat: 'png+txt',
+};
+
+export interface SavedPreset {
+  id: string;
+  name: string;
+  config: ComparisonConfig;
+  watermarkDataUrl?: string;
+  watermarkName?: string;
+}
+
+export interface LocalLutItem {
+  id: string;
+  name: string;
+  fileName: string;
+  filePath: string;
+  relPath: string; // relative path inside DaVinci Resolve LUT dir (for native SetLUT)
+  pack: string;
+  category: 'film' | 'creative' | 'conversion' | 'camera' | 'igualar';
+  spaceTag: 'Rec.709' | 'Log' | 'Log → Rec.709' | 'Universal';
+  size: number;
+}
+
+export interface LocalLutLibrary {
+  rootDir: string | null;
+  totalFiles: number;
+  uniqueCount: number;
+  packs: Array<{ name: string; category: LocalLutItem['category']; count: number }>;
+  items: LocalLutItem[];
+}
+
+export interface ElectronAPI {
+  openStillDialog: (title: string) => Promise<Array<{ filePath: string; name: string; buffer: Uint8Array; size: number }>>;
+  openRefFolderDialog?: (title?: string) => Promise<{
+    folderPath: string;
+    files: Array<{ filePath: string; name: string; buffer: Uint8Array; size: number }>;
+  } | null>;
+  openLogoDialog: () => Promise<{ filePath: string; name: string; buffer: Uint8Array } | null>;
+  readFileByPath: (filePath: string) => Promise<{ filePath: string; name: string; buffer: Uint8Array; size: number } | null>;
+  saveExportDialog: (options: {
+    defaultName: string;
+    format: ExportFormat;
+    bytes: Uint8Array;
+    sidecars?: Array<{ suffix: string; bytes?: Uint8Array; text?: string }>;
+  }) => Promise<{ canceled: boolean; filePath?: string; sidecarPaths?: string[]; error?: string }>;
+  saveLutDialog: (options: {
+    defaultName: string;
+    content: string;
+    preferredDir?: string;
+  }) => Promise<{ canceled: boolean; filePath?: string; error?: string }>;
+  detectDaVinciLutDir: () => Promise<string | null>;
+  pickFolder: (title?: string, defaultPath?: string) => Promise<string | null>;
+  saveLutDirect: (options: {
+    folderPath: string;
+    fileName: string;
+    content: string;
+    createSubfolder?: boolean;
+  }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  showInFolder: (filePath: string) => Promise<void>;
+  getPreloadedStills: () => Promise<{
+    refs: Array<{ filePath: string; name: string; buffer: Uint8Array; size: number }>;
+    shots: Array<{ filePath: string; name: string; buffer: Uint8Array; size: number }>;
+  }>;
+  getUpdateInfo: () => Promise<{
+    currentVersion: string;
+    hotUpdateAvailable: boolean;
+    updateAvailable: boolean;
+    latestVersion: string;
+    installerPath: string | null;
+    isPortable: boolean;
+  }>;
+  reloadLiveUpdate: () => Promise<{ ok: boolean }>;
+  applyUpdate: (installerPath: string) => Promise<{ ok: boolean; error?: string }>;
+  writeClipboardPng: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
+  openCubeLutDialog: (
+    preferredDir?: string
+  ) => Promise<{ filePath: string; name: string; content: string } | null>;
+  saveBinaryDialog: (options: {
+    title: string;
+    defaultName: string;
+    ext: string;
+    filterName: string;
+    bytes: Uint8Array;
+  }) => Promise<{ canceled: boolean; filePath?: string; error?: string }>;
+  batchWriteFiles: (options: {
+    folderPath?: string;
+    dialogTitle?: string;
+    files: Array<{ fileName: string; bytes?: Uint8Array; text?: string }>;
+  }) => Promise<{
+    canceled: boolean;
+    savedCount: number;
+    folderPath?: string;
+    firstPath?: string;
+    error?: string;
+  }>;
+  startWatchFolder: (folderPath: string) => Promise<{ ok: boolean; folderPath?: string; error?: string }>;
+  stopWatchFolder: () => Promise<{ ok: boolean }>;
+  onWatchNewStill: (
+    callback: (file: { filePath: string; name: string; buffer: Uint8Array; size: number }) => void
+  ) => () => void;
+  saveProjectDialog: (options: {
+    defaultName: string;
+    json: string;
+  }) => Promise<{ canceled: boolean; filePath?: string; error?: string }>;
+  openProjectDialog: () => Promise<{ filePath: string; name: string; json: string } | null>;
+  scanLocalLuts: (extraDirs?: string[]) => Promise<LocalLutLibrary>;
+  readLutTextByPath: (filePath: string) => Promise<{ filePath: string; name: string; content: string } | null>;
+  openVideoDialog: () => Promise<{
+    filePath: string;
+    name: string;
+    mediaUrl: string;
+    size: number;
+    duration?: number;
+    codec?: string;
+    pixFmt?: string;
+    isProFormat?: boolean;
+    detectedCamera?: string;
+    detectedInputSpace?: string;
+    cameraLutHint?: string;
+  } | null>;
+  openVideoByPath: (filePath: string) => Promise<{
+    filePath: string;
+    name: string;
+    mediaUrl: string;
+    size: number;
+    duration?: number;
+    codec?: string;
+    pixFmt?: string;
+    isProFormat?: boolean;
+    detectedCamera?: string;
+    detectedInputSpace?: string;
+    cameraLutHint?: string;
+  } | null>;
+  extractVideoFrameFfmpeg: (options: {
+    filePath: string;
+    timeSec: number;
+    maxWidth?: number;
+  }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string }>;
+  probeVideoFfmpeg: (filePath: string) => Promise<{
+    ok: boolean;
+    duration?: number;
+    width?: number;
+    height?: number;
+    codec?: string;
+    pixFmt?: string;
+    isProFormat?: boolean;
+    detectedCamera?: string;
+    detectedInputSpace?: string;
+    cameraLutHint?: string;
+  }>;
+  installDaVinciScript: (options: {
+    fileName: string;
+    scriptContent: string;
+  }) => Promise<{ ok: boolean; scriptPath?: string; error?: string }>;
+  getDaVinciBridgeStatus: () => Promise<DaVinciBridgeStatus>;
+  sendGradeToDaVinci: (req: DaVinciBridgeSendRequest) => Promise<DaVinciBridgeApplyResult>;
+  restoreDaVinciVersion: (options: {
+    versionName?: string;
+    resetAll?: boolean;
+  }) => Promise<{ ok: boolean; connected: boolean; clipName?: string; activeVersion?: string; error?: string }>;
+  captureDaVinciTemplate: () => Promise<{
+    ok: boolean;
+    connected: boolean;
+    templateDrxPath?: string;
+    numNodes?: number;
+    error?: string;
+  }>;
+  exportDaVinciCurrentFrame: () => Promise<{
+    ok: boolean;
+    connected: boolean;
+    bytes?: Uint8Array;
+    clipName?: string | null;
+    clipFilePath?: string | null;
+    clipPlayheadSec?: number | null;
+    timecode?: string | null;
+    currentVersion?: string | null;
+    colorManagement?: Record<string, string> | null;
+    clipColorMeta?: DaVinciBridgeStatus['clipColorMeta'];
+    nodeDetails?: DaVinciBridgeStatus['nodeDetails'];
+    conflicts?: DaVinciBridgeStatus['conflicts'];
+    apiLimitations?: string[];
+    error?: string;
+  }>;
+  getDaVinciSyncHistory: () => Promise<DaVinciSyncRecord[]>;
+}
+
+export type DaVinciSendMode =
+  | 'send_modular'
+  | 'update_modular'
+  | 'new_version_modular'
+  | 'apply_master_lut'
+  | 'apply_powergrade';
+
+export type DaVinciBridgeState =
+  | 'VERIFIED'
+  | 'TEMPLATE_REQUIRED'
+  | 'TEMPLATE_INVALID'
+  | 'APPLY_FAILED';
+
+export interface DaVinciTemplateMeta {
+  nodeCount: number;
+  requiredNodes?: number;
+  labels: string[];
+  resolveVersion?: string | null;
+  capturedAt?: string;
+  fileSize?: number;
+  verified?: boolean;
+}
+
+export interface DaVinciBridgeNodePayload {
+  index: number;
+  id: string;
+  label: string;
+  color: string;
+  kind: 'cdl' | 'lut' | 'ofx_placeholder' | 'passthrough';
+  enabled: boolean;
+  lutRel?: string;
+  cdl?: {
+    slope: string;
+    offset: string;
+    power: string;
+    saturation: string;
+  };
+}
+
+export interface DaVinciBridgeSendRequest {
+  mode: DaVinciSendMode;
+  gradeName: string;
+  versionName?: string;
+  albumName?: string;
+  masterLutRel: string;
+  nodes: DaVinciBridgeNodePayload[];
+  filesToWrite: Array<{ fileName: string; text: string }>;
+  savePowerGrade?: boolean;
+  ofxEffectsNote?: string[];
+  gradeHash?: string;
+}
+
+export interface DaVinciBridgeStatus {
+  ok: boolean;
+  connected: boolean;
+  processRunning: boolean;
+  pythonRuntime: string | null;
+  productName?: string | null;
+  version?: string | null;
+  page?: string | null;
+  projectName?: string | null;
+  timelineName?: string | null;
+  timecode?: string | null;
+  clipName?: string | null;
+  clipUniqueId?: string | null;
+  clipFilePath?: string | null;
+  clipFps?: number | null;
+  clipPlayheadSec?: number | null;
+  currentVersion?: string | null;
+  versions?: string[];
+  numNodes?: number;
+  nodeLabels?: string[];
+  nodeLuts?: string[];
+  nodeEnabled?: boolean[];
+  nodeDetails?: Array<{
+    index: number;
+    label: string;
+    enabled: boolean;
+    lut: string;
+    tools: string[] | 'API_UNAVAILABLE';
+    cdl: Record<string, unknown> | 'API_UNAVAILABLE';
+  }>;
+  colorManagement?: Record<string, string> | null;
+  clipColorMeta?: {
+    inputLut: string;
+    inputColorSpace: string;
+    inputGamma: string;
+    dataLevel: string;
+    bitDepth: string;
+    videoCodec: string;
+  } | null;
+  conflicts?: Array<{ code: string; severity: 'critical' | 'warning'; message: string }>;
+  apiLimitations?: string[];
+  isModularGraph?: boolean;
+  hasTemplateDrx?: boolean;
+  templateState?: 'TEMPLATE_VALID' | 'TEMPLATE_REQUIRED' | 'TEMPLATE_INVALID';
+  templateMeta?: DaVinciTemplateMeta | null;
+  diagnostic?: string;
+  error?: string;
+}
+
+export interface DaVinciSyncRecord {
+  id: string;
+  timestamp: string;
+  mode: DaVinciSendMode;
+  gradeName: string;
+  albumName: string;
+  projectName?: string | null;
+  timelineName?: string | null;
+  clipName?: string | null;
+  clipUniqueId?: string | null;
+  previousVersion?: string | null;
+  activeVersion?: string | null;
+  appliedNodeCount: number;
+  powerGradeSaved: boolean;
+  exportDir: string;
+  gradeHash?: string;
+  warnings: string[];
+}
+
+export interface DaVinciBridgeApplyResult {
+  ok: boolean;
+  connected: boolean;
+  mode?: DaVinciSendMode;
+  bridgeState?: DaVinciBridgeState;
+  gradeName?: string;
+  projectName?: string | null;
+  timelineName?: string | null;
+  clipName?: string | null;
+  clipUniqueId?: string | null;
+  previousVersion?: string | null;
+  activeVersion?: string | null;
+  versions?: string[];
+  numNodes?: number;
+  requiredNodes?: number;
+  needsTemplate?: boolean;
+  templateApplied?: boolean;
+  appliedNodes?: Array<{
+    index: number;
+    label: string;
+    type: string;
+    enabled?: boolean;
+    ok: boolean;
+    target: string;
+    verifiedValue?: string;
+    verifiedLut?: string;
+  }>;
+  powerGradeSaved?: boolean;
+  albumName?: string;
+  drxExportedDir?: string | null;
+  exportDir?: string;
+  record?: DaVinciSyncRecord;
+  warnings?: string[];
+  error?: string;
+}
+
+declare global {
+  interface Window {
+    electronAPI?: ElectronAPI;
+  }
+}

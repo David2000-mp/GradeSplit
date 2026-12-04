@@ -1,0 +1,465 @@
+import {
+  getNegativeProfile,
+  getPrintProfile,
+} from './photochemicalProfiles';
+import { sampleLut3DTetrahedral } from './colorSpaceEngine';
+import type { CompiledLut3D } from './lutGenerator';
+
+// Real print LUTs (Resolve "Film Looks") loaded once from disk, keyed by their path under the LUT root.
+const printFilmLuts = new Map<string, CompiledLut3D>();
+export function registerPrintFilmLut(relPath: string, lut: CompiledLut3D): void {
+  printFilmLuts.set(relPath, lut);
+}
+export function getRegisteredPrintFilmLut(relPath: string): CompiledLut3D | undefined {
+  return printFilmLuts.get(relPath);
+}
+
+/** Display Rec.709 gamma 2.4 → Cineon log (95/685), as Resolve's CST "Gamma 2.4 → Cineon".
+ * Checked against Resolve's "VFX IO/Linear to Cineon Log.cube": max |err| 0.0014 (only at pure black). */
+export function rec709G24ToCineon(v: number): number {
+  const lin = Math.pow(Math.max(0, v), 2.4);
+  return (685 + 300 * Math.log10(lin * (1 - 0.0108) + 0.0108)) / 1023;
+}
+export interface PrintFilmSettings {
+  profileId: string;
+  exposure: number; // printer lights, stops
+  lutMix: number; // 0..1
+}
+
+/** Appends a real print stage to an existing Rec.709 LUT (match → print), used by the Visor / Batch match LUTs. */
+export function applyPrintFilmToLut(lut: CompiledLut3D, pf: PrintFilmSettings): CompiledLut3D {
+  const lab: PhotochemicalLabState = {
+    ...DEFAULT_PHOTOCHEMICAL_LAB,
+    print: { ...DEFAULT_PHOTOCHEMICAL_LAB.print, enabled: true, profileId: pf.profileId, exposure: pf.exposure, lutMix: pf.lutMix },
+  };
+  const data = new Float32Array(lut.data.length);
+  for (let i = 0; i < data.length; i += 3) {
+    const [r, g, b] = applyPhotochemicalStagesRgb(lut.data[i], lut.data[i + 1], lut.data[i + 2], lab);
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+  return { size: lut.size, data };
+}
+
+const CINEON_PER_STOP = (300 * Math.LOG10E * Math.LN2) / 1023; // one printer stop in Cineon code value
+
+/**
+ * Modular Photochemical Processing Engine (Stages B through G):
+ * - B. Film Negative Emulation (H&D curve, dye coupling matrix, Push/Pull EV)
+ * - C. Film Developer (contrast, gamma, subtractive color separation, density)
+ * - D. Film Compression (smooth hyperbolic highlight roll-off, shoulder, shadow protect)
+ * - E. Film Expand (black point, white point, shadow/highlight recovery)
+ * - F. Print Film (independent positive print curve, density, split-tone)
+ * - G. CMY Color Head (subtractive Cyan/Magenta/Yellow with luminance-preserving density comp)
+ *
+ * Strictly neutral-axis safe: neutral grays stay clean unless explicitly tinted by stock/CMY.
+ */
+
+export interface PhotochemicalLabState {
+  negative: {
+    enabled: boolean;
+    profileId: string;
+    pushPullEv: number; // -2.0 .. +2.0 stops
+    density: number; // 0 .. 1
+  };
+  developer: {
+    enabled: boolean;
+    contrast: number; // -0.5 .. +0.6
+    gamma: number; // -0.4 .. +0.4
+    colorSeparation: number; // -0.5 .. +0.8
+    colorBoost: number; // -0.5 .. +0.8
+  };
+  compression: {
+    enabled: boolean;
+    rollOff: number; // 0 .. 1
+    shoulder: number; // 0.55 .. 0.92
+    whitePoint: number; // 0.85 .. 1.0
+    shadowProtect: number; // 0 .. 1
+  };
+  expand: {
+    enabled: boolean;
+    blackPoint: number; // -0.10 .. +0.15
+    whitePoint: number; // 0.85 .. 1.10
+    shadowRecovery: number; // -0.5 .. +0.5
+    highlightRecovery: number; // -0.5 .. +0.5
+  };
+  print: {
+    enabled: boolean;
+    profileId: string;
+    exposure: number; // -1.0 .. +1.0 (with a real print LUT: printer lights in stops)
+    lutMix?: number; // 0..1, real print LUT intensity (default 1)
+    contrast: number; // -0.4 .. +0.5
+    density: number; // 0 .. 1
+    saturation: number; // -0.5 .. +0.5
+  };
+  cmyHead: {
+    enabled: boolean;
+    cyan: number; // -1 .. +1 (+cyan / -red)
+    magenta: number; // -1 .. +1 (+magenta / -green)
+    yellow: number; // -1 .. +1 (+yellow / -blue)
+    densityComp: boolean;
+  };
+}
+
+export const DEFAULT_PHOTOCHEMICAL_LAB: PhotochemicalLabState = {
+  negative: {
+    enabled: false,
+    profileId: 'neutral-250d',
+    pushPullEv: 0,
+    density: 0.5,
+  },
+  developer: {
+    enabled: false,
+    contrast: 0,
+    gamma: 0,
+    colorSeparation: 0,
+    colorBoost: 0,
+  },
+  compression: {
+    enabled: false,
+    rollOff: 0.45,
+    shoulder: 0.72,
+    whitePoint: 0.98,
+    shadowProtect: 0.5,
+  },
+  expand: {
+    enabled: false,
+    blackPoint: 0,
+    whitePoint: 1.0,
+    shadowRecovery: 0,
+    highlightRecovery: 0,
+  },
+  print: {
+    enabled: false,
+    profileId: 'cine-print-d65',
+    exposure: 0,
+    contrast: 0,
+    density: 0.5,
+    saturation: 0,
+  },
+  cmyHead: {
+    enabled: false,
+    cyan: 0,
+    magenta: 0,
+    yellow: 0,
+    densityComp: true,
+  },
+};
+
+export function isPhotochemicalLabActive(lab?: PhotochemicalLabState | null): boolean {
+  if (!lab) return false;
+  return (
+    lab.negative.enabled ||
+    lab.developer.enabled ||
+    lab.compression.enabled ||
+    lab.expand.enabled ||
+    lab.print.enabled ||
+    lab.cmyHead.enabled
+  );
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/**
+ * Hue- and luminance-preserving soft saturation (zero chroma clipping!):
+ * Prevents boosting saturation from hard-clipping the weakest channel to 0 or strongest to 1.
+ */
+function applySoftSatRgb(r: number, g: number, b: number, sat: number): [number, number, number] {
+  if (Math.abs(sat - 1) <= 0.001) return [clamp01(r), clamp01(g), clamp01(b)];
+  const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const dr = (r - Y) * sat;
+  const dg = (g - Y) * sat;
+  const db = (b - Y) * sat;
+  let scale = 1.0;
+  for (const d of [dr, dg, db]) {
+    if (Y + d < 0.006 && d < -1e-6) {
+      scale = Math.min(scale, Math.max(0, (Y - 0.006) / -d));
+    } else if (Y + d > 0.994 && d > 1e-6) {
+      scale = Math.min(scale, Math.max(0, (0.994 - Y) / d));
+    }
+  }
+  return [clamp01(Y + dr * scale), clamp01(Y + dg * scale), clamp01(Y + db * scale)];
+}
+
+/** Subtractive film density: darkens saturated hues organically like real dye clouds! */
+function applySubtractiveDensity(
+  r: number,
+  g: number,
+  b: number,
+  amount: number
+): [number, number, number] {
+  if (amount <= 0.001) return [r, g, b];
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const sat = max > 1e-4 ? (max - min) / max : 0;
+  // Subtractive dye density deepens luminance proportionally to saturation
+  const factor = Math.max(0.55, 1.0 - sat * sat * amount * 0.42);
+  return [clamp01(r * factor), clamp01(g * factor), clamp01(b * factor)];
+}
+
+/** Smooth S-curve with configurable toe, gamma slope, and shoulder */
+function evalSensitometricChannel(x: number, gamma: number, toe: number, shoulder: number): number {
+  let v = clamp01(x);
+  // 1. Toe lift/softening in shadows
+  if (toe > 0.001) {
+    v = v + toe * 0.06 * Math.exp(-v * 6.5);
+  }
+  // 2. Midtone gamma contrast around 0.435 pivot
+  const pivot = 0.435;
+  if (Math.abs(gamma - 1) > 0.001) {
+    const safe = Math.max(1e-5, v);
+    v = pivot * Math.pow(safe / pivot, gamma);
+  }
+  // 3. Smooth hyperbolic highlight shoulder roll-off
+  if (shoulder > 0.001 && v > 0.62) {
+    const excess = v - 0.62;
+    const headroom = 0.38;
+    const k = 1 + shoulder * 2.2;
+    v = 0.62 + headroom * (1 - Math.exp((-excess * k) / headroom)) / (1 - Math.exp(-k));
+  }
+  return clamp01(v);
+}
+
+/**
+ * Evaluates Stages B through G in exact photochemical order on normalized Rec.709 RGB [0..1].
+ * Executed both in the CPU scientific validator AND compiled directly into the 3D LUT!
+ */
+export function applyPhotochemicalStagesRgb(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  lab: PhotochemicalLabState
+): [number, number, number] {
+  let r = clamp01(rIn);
+  let g = clamp01(gIn);
+  let b = clamp01(bIn);
+
+  // =========================================================================
+  // B. FILM NEGATIVE EMULATION + PUSH/PULL
+  // =========================================================================
+  if (lab.negative.enabled) {
+    const prof = getNegativeProfile(lab.negative.profileId);
+    const push = lab.negative.pushPullEv; // -2..+2 EV
+    // Push increases contrast & density slightly; Pull softens contrast & lifts shadows
+    const effGamma = prof.gamma * (1 + push * 0.08);
+    const effToe = Math.max(0.02, prof.toe - push * 0.03);
+    const effShoulder = clamp01(prof.shoulder + push * 0.04);
+    const expScale = Math.pow(2, push * 0.18);
+
+    r = evalSensitometricChannel(r * expScale, effGamma, effToe, effShoulder);
+    g = evalSensitometricChannel(g * expScale, effGamma, effToe, effShoulder);
+    b = evalSensitometricChannel(b * expScale, effGamma, effToe, effShoulder);
+
+    if (prof.isMonochrome) {
+      const mono = clamp01(0.28 * r + 0.59 * g + 0.13 * b);
+      r = mono;
+      g = mono;
+      b = mono;
+    } else {
+      // Dye-coupling 3x3 matrix (each row sums to 1.0 -> strict gray neutrality!)
+      const m = prof.dyeMatrix;
+      const rm = clamp01(m[0] * r + m[1] * g + m[2] * b);
+      const gm = clamp01(m[3] * r + m[4] * g + m[5] * b);
+      const bm = clamp01(m[6] * r + m[7] * g + m[8] * b);
+      r = rm;
+      g = gm;
+      b = bm;
+
+      // Subtle zone dye response (tapered at pure black & pure white)
+      const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const wSh = Math.pow(1 - Y, 2.2) * Math.min(1, Y * 8);
+      const wMid = 4 * Y * (1 - Y);
+      const wHi = Math.pow(Y, 2.0) * Math.min(1, (1 - Y) * 6);
+      r = clamp01(r + prof.shadowTintRgb[0] * wSh + prof.midTintRgb[0] * wMid + prof.hiTintRgb[0] * wHi);
+      g = clamp01(g + prof.shadowTintRgb[1] * wSh + prof.midTintRgb[1] * wMid + prof.hiTintRgb[1] * wHi);
+      b = clamp01(b + prof.shadowTintRgb[2] * wSh + prof.midTintRgb[2] * wMid + prof.hiTintRgb[2] * wHi);
+
+      // Base stock saturation + subtractive density (hue/gamut-safe: zero chroma clipping!)
+      const sat = prof.saturation * (1 + push * 0.05);
+      [r, g, b] = applySoftSatRgb(r, g, b, sat);
+
+      [r, g, b] = applySubtractiveDensity(r, g, b, prof.density * (0.4 + lab.negative.density * 1.2));
+    }
+  }
+
+  // =========================================================================
+  // C. FILM DEVELOPER
+  // =========================================================================
+  if (lab.developer.enabled) {
+    const dev = lab.developer;
+    const cExp = Math.max(0.55, 1 + dev.contrast * 0.85);
+    const pivot = 0.435;
+    const applyDev = (v: number) => {
+      let o = pivot * Math.pow(Math.max(1e-5, v) / pivot, cExp);
+      if (Math.abs(dev.gamma) > 0.001) {
+        o = Math.pow(clamp01(o), Math.pow(2, -dev.gamma * 0.7));
+      }
+      return clamp01(o);
+    };
+    r = applyDev(r);
+    g = applyDev(g);
+    b = applyDev(b);
+
+    // Color Separation (pure chroma separation via opponent-axis expansion) & Color Boost
+    const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const sat = max > 1e-4 ? (max - min) / max : 0;
+    // Color boost lifts low-sat colors gently while protecting already-saturated hues (vibrance)
+    const boostMul = 1 + dev.colorBoost * 0.55 * (1 - sat * 0.65);
+    const sepMul = 1 + dev.colorSeparation * 0.4;
+    const totalSat = Math.max(0, boostMul * sepMul);
+    [r, g, b] = applySoftSatRgb(r, g, b, totalSat);
+
+    if (dev.colorSeparation > 0.02) {
+      [r, g, b] = applySubtractiveDensity(r, g, b, dev.colorSeparation * 0.28);
+    }
+  }
+
+  // =========================================================================
+  // D. FILM COMPRESSION (Smooth Hyperbolic Highlight Roll-Off)
+  // =========================================================================
+  if (lab.compression.enabled) {
+    const cmp = lab.compression;
+    const sh = Math.max(0.45, Math.min(0.92, cmp.shoulder));
+    const wp = Math.max(sh + 0.05, Math.min(1.0, cmp.whitePoint));
+    const k = 1 + cmp.rollOff * 3.2;
+
+    const compressCh = (v: number) => {
+      if (v <= sh) {
+        // Gentle shadow protection lift if requested
+        if (cmp.shadowProtect > 0.01 && v < 0.22) {
+          return clamp01(v + cmp.shadowProtect * 0.025 * Math.pow(1 - v / 0.22, 2));
+        }
+        return v;
+      }
+      const span = wp - sh;
+      const t = (v - sh) / Math.max(1e-4, 1 - sh);
+      const rolled = (1 - Math.exp(-t * k)) / (1 - Math.exp(-k));
+      return clamp01(sh + span * rolled);
+    };
+
+    // Preserve hue by compressing luminance ratio + subtle highlight desaturation
+    const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (Y > 1e-5) {
+      const Yc = compressCh(Y);
+      const ratio = Yc / Y;
+      r = clamp01(r * ratio);
+      g = clamp01(g * ratio);
+      b = clamp01(b * ratio);
+      if (Y > sh && cmp.rollOff > 0.05) {
+        const hiDesat = ((Y - sh) / (1 - sh)) * cmp.rollOff * 0.28;
+        r = clamp01(r + (Yc - r) * hiDesat);
+        g = clamp01(g + (Yc - g) * hiDesat);
+        b = clamp01(b + (Yc - b) * hiDesat);
+      }
+    }
+  }
+
+  // =========================================================================
+  // E. FILM EXPAND (Black/White Point + Shadow/Highlight Recovery)
+  // =========================================================================
+  if (lab.expand.enabled) {
+    const ex = lab.expand;
+    const bp = ex.blackPoint;
+    const wp = Math.max(bp + 0.2, ex.whitePoint);
+    const invSpan = 1 / (wp - bp);
+    const expandCh = (v: number) => {
+      let o = clamp01((v - bp) * invSpan);
+      if (Math.abs(ex.shadowRecovery) > 0.005) {
+        o = clamp01(o + ex.shadowRecovery * 0.14 * Math.pow(1 - o, 2.4) * Math.min(1, o * 6));
+      }
+      if (Math.abs(ex.highlightRecovery) > 0.005) {
+        o = clamp01(o - ex.highlightRecovery * 0.14 * Math.pow(o, 2.4) * Math.min(1, (1 - o) * 6));
+      }
+      return o;
+    };
+    r = expandCh(r);
+    g = expandCh(g);
+    b = expandCh(b);
+  }
+
+  // =========================================================================
+  // G. CMY COLOR HEAD (Subtractive Printing Lights with Luminance Density Comp)
+  // =========================================================================
+  if (lab.cmyHead.enabled) {
+    const cmy = lab.cmyHead;
+    // Subtractive CMY: +Cyan reduces Red, +Magenta reduces Green, +Yellow reduces Blue
+    const c = cmy.cyan * 0.24;
+    const m = cmy.magenta * 0.24;
+    const y = cmy.yellow * 0.24;
+
+    const Ybefore = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let rGain = Math.pow(2, -c);
+    let gGain = Math.pow(2, -m);
+    let bGain = Math.pow(2, -y);
+
+    if (cmy.densityComp) {
+      // Luminance-preserving normalization so CMY shifts hue cleanly without darkening/brightening exposure!
+      const lumaGain = 0.2126 * rGain + 0.7152 * gGain + 0.0722 * bGain;
+      rGain /= lumaGain;
+      gGain /= lumaGain;
+      bGain /= lumaGain;
+    }
+
+    // Apply gently weighted in midtones (like optical printer light filters)
+    const midWeight = Math.min(1, Ybefore * 5) * Math.min(1, (1 - Ybefore) * 4 + 0.25);
+    r = clamp01(r * (1 + (rGain - 1) * midWeight));
+    g = clamp01(g * (1 + (gGain - 1) * midWeight));
+    b = clamp01(b * (1 + (bGain - 1) * midWeight));
+  }
+
+  // =========================================================================
+  // F. PRINT FILM (Independent Positive Print Stock Simulation)
+  // =========================================================================
+  const printProfile = lab.print.enabled ? getPrintProfile(lab.print.profileId) : null;
+  if (printProfile?.resolveFilmLut) {
+    // Real film print: Rec.709 2.4 -> Cineon (+ printer lights) -> official LUT. Not loaded yet = bypass.
+    const lut = printFilmLuts.get(printProfile.resolveFilmLut);
+    if (lut) {
+      const off = lab.print.exposure * CINEON_PER_STOP;
+      const [pr2, pg2, pb2] = sampleLut3DTetrahedral(
+        lut,
+        clamp01(rec709G24ToCineon(r) + off),
+        clamp01(rec709G24ToCineon(g) + off),
+        clamp01(rec709G24ToCineon(b) + off)
+      );
+      const mix = clamp01(lab.print.lutMix ?? 1);
+      r = r + (pr2 - r) * mix;
+      g = g + (pg2 - g) * mix;
+      b = b + (pb2 - b) * mix;
+    }
+  } else if (lab.print.enabled) {
+    const pr = getPrintProfile(lab.print.profileId);
+    const expMul = Math.pow(2, lab.print.exposure * 0.5);
+    const effContrast = pr.contrast * (1 + lab.print.contrast * 0.65);
+
+    const applyPrint = (v: number) => {
+      const scaled = clamp01(v * expMul);
+      // Classic theater print S-curve
+      const s = evalSensitometricChannel(scaled, effContrast, 0.08, 0.22);
+      return clamp01(pr.blackFloor + s * (pr.whiteClip - pr.blackFloor));
+    };
+
+    r = applyPrint(r);
+    g = applyPrint(g);
+    b = applyPrint(b);
+
+    const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const wSh = Math.pow(1 - Y, 2.2) * Math.min(1, Y * 8);
+    const wHi = Math.pow(Y, 2.2) * Math.min(1, (1 - Y) * 5);
+    r = clamp01(r + pr.shadowSplitRgb[0] * wSh + pr.highlightSplitRgb[0] * wHi);
+    g = clamp01(g + pr.shadowSplitRgb[1] * wSh + pr.highlightSplitRgb[1] * wHi);
+    b = clamp01(b + pr.shadowSplitRgb[2] * wSh + pr.highlightSplitRgb[2] * wHi);
+
+    const sat = pr.saturation * (1 + lab.print.saturation * 0.6);
+    [r, g, b] = applySoftSatRgb(r, g, b, sat);
+
+    [r, g, b] = applySubtractiveDensity(r, g, b, pr.density * (0.4 + lab.print.density * 1.2));
+  }
+
+  return [clamp01(r), clamp01(g), clamp01(b)];
+}

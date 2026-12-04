@@ -1,0 +1,1920 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { rankReferencesForClip } from './engine/referenceMatcher';
+import { useSceneProfilesReady } from './components/useSceneProfilesReady';
+import { usePrintFilmLut } from './components/usePrintFilmLut';
+import { VisorLightMatchBox } from './components/VisorLightMatchBox';
+import {
+  Copy,
+  Download,
+  FolderOpen,
+  GitBranch,
+  Maximize,
+  Minimize,
+  PanelLeft,
+  PanelRight,
+} from 'lucide-react';
+import {
+  ComparisonConfig,
+  ComparisonMode,
+  DEFAULT_CONFIG,
+  LoadedStill,
+  LoadedWatermark,
+  NormalizedROI,
+  ProjectFileData,
+  SavedPreset,
+} from './types';
+import {
+  createDemoStillPair,
+  loadStillFromBytes,
+  loadStillFromFile,
+  loadStillsInChunks,
+  loadWatermarkFromBytes,
+  loadWatermarkFromDataUrl,
+  loadWatermarkFromFile,
+} from './engine/imageLoader';
+import {
+  computeOutputLayout,
+  exportComparisonBytes,
+} from './engine/renderComparison';
+import { LeftSidebar } from './components/LeftSidebar';
+import { CanvasStage } from './components/CanvasStage';
+import { InspectorTab, RightInspector } from './components/RightInspector';
+import {
+  computeColorSimilarity,
+  warmImageStats,
+} from './engine/colorSimilarity';
+import { GuideOverlay, QCViewMode } from './engine/qcViewEffects';
+import {
+  buildMatchReportJson,
+  buildMatchReportText,
+  renderMatchReportPngBytes,
+} from './engine/reportExporter';
+import {
+  BatchClipMatch,
+  buildBatchReportText,
+  generateProjectMasterCubeLut,
+  matchBatchClip,
+  summarizeBatch,
+  BatchMatchSummary,
+} from './engine/batchMatcher';
+import { BatchMatchView } from './components/BatchMatchView';
+import {
+  applyExternalLutToStill,
+  applyLut3DToStill,
+  CompiledLut3D,
+  compileMatchLut3D,
+  DEFAULT_LUT_SETTINGS,
+  generateMatchCubeLut,
+  LutMatchSettings,
+  parseCubeLutText,
+} from './engine/lutGenerator';
+import { renderProjectContactSheetBytes } from './engine/contactSheet';
+import { exportAnimatedWipeWebm } from './engine/videoExporter';
+import {
+  generatePowerGradePackageFiles,
+  PowerGradeBlueprint,
+  PowerGradeConfig,
+} from './engine/powerGradeEngine';
+import { PowerGradeStudio } from './components/PowerGradeStudio';
+
+const PRESETS_STORAGE_KEY = 'gradesplit_presets_v1';
+const DAVINCI_LUT_DIR_KEY = 'gradesplit_davinci_lut_dir_v1';
+const DEFAULT_DAVINCI_LUT_DIR =
+  'C:\\ProgramData\\Blackmagic Design\\DaVinci Resolve\\Support\\LUT\\IGUALAR';
+
+const MODE_ITEMS: Array<{ mode: ComparisonMode; label: string }> = [
+  { mode: 'wipe-vertical', label: 'Vertical' },
+  { mode: 'wipe-horizontal', label: 'Horizontal' },
+  { mode: 'wipe-diagonal', label: 'Diagonal' },
+  { mode: 'side-by-side-h', label: 'Lado a lado' },
+  { mode: 'side-by-side-v', label: 'Apilado' },
+];
+
+interface ToastState {
+  message: string;
+  type: 'success' | 'error' | 'info';
+  filePath?: string;
+}
+
+export default function App() {
+  const [refStill, setRefStill] = useState<LoadedStill | null>(null);
+  const [finalStill, setFinalStill] = useState<LoadedStill | null>(null);
+  const [gallery, setGallery] = useState<LoadedStill[]>([]);
+  const [batchRefs, setBatchRefs] = useState<LoadedStill[]>([]);
+  const [batchClips, setBatchClips] = useState<LoadedStill[]>([]);
+  const [workspaceView, setWorkspaceView] = useState<'viewer' | 'batch' | 'powergrade'>('viewer');
+  const [watermark, setWatermark] = useState<LoadedWatermark | null>(null);
+  const [config, setConfig] = useState<ComparisonConfig>(DEFAULT_CONFIG);
+
+  // Minimalist Layout & Cinema Mode
+  const [showLeftPanel, setShowLeftPanel] = useState<boolean>(true);
+  const [showRightPanel, setShowRightPanel] = useState<boolean>(true);
+  const [zenMode, setZenMode] = useState<boolean>(false);
+
+  // Viewer & QC
+  const [surroundColor, setSurroundColor] = useState<string>('#0c0c0c');
+  const [zoom, setZoom] = useState<number>(1);
+  const [quickPeek, setQuickPeek] = useState<'none' | 'ref' | 'final'>('none');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('match');
+  const [showScopes, setShowScopes] = useState<boolean>(false);
+  const [qcViewMode, setQcViewMode] = useState<QCViewMode>('normal');
+  const [showClipping, setShowClipping] = useState<boolean>(false);
+  const [probeEnabled, setProbeEnabled] = useState<boolean>(false);
+  const [guideOverlay, setGuideOverlay] = useState<GuideOverlay>('none');
+  const [roi, setRoi] = useState<NormalizedROI | null>(null);
+
+  // LUT 3D Studio + External .cube Tester
+  const [lutSettings, setLutSettings] = useState<LutMatchSettings>(DEFAULT_LUT_SETTINGS);
+  const [debouncedLutSettings, setDebouncedLutSettings] = useState<LutMatchSettings>(DEFAULT_LUT_SETTINGS);
+  const [previewLutActive, setPreviewLutActive] = useState<boolean>(false);
+  const [lutCompareMode, setLutCompareMode] = useState<'ref-vs-lut' | 'orig-vs-lut'>('ref-vs-lut');
+  const [externalLut, setExternalLut] = useState<{ name: string; lut: CompiledLut3D } | null>(null);
+  const [externalLutStrength, setExternalLutStrength] = useState<number>(1.0);
+  const [debouncedExtStrength, setDebouncedExtStrength] = useState<number>(1.0);
+
+  // DaVinci Folder, Watch Folder, Export & Updates
+  const [davinciLutDir, setDavinciLutDir] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(DAVINCI_LUT_DIR_KEY) || DEFAULT_DAVINCI_LUT_DIR;
+    } catch {
+      return DEFAULT_DAVINCI_LUT_DIR;
+    }
+  });
+  const [watchFolderPath, setWatchFolderPath] = useState<string | null>(null);
+  const [pendingLutSave, setPendingLutSave] = useState<{
+    fileName: string;
+    content: string;
+    label: string;
+  } | null>(null);
+  const [isExporting, setIsExporting] = useState(false);
+  const [isBatchExporting, setIsBatchExporting] = useState(false);
+  const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
+  const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
+  const [videoProgress, setVideoProgress] = useState<number | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('2.0.0');
+  const [hotUpdateReady, setHotUpdateReady] = useState<boolean>(false);
+  const [updateInfo, setUpdateInfo] = useState<{
+    latestVersion: string;
+    installerPath: string;
+  } | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const [presets, setPresets] = useState<SavedPreset[]>(() => {
+    try {
+      const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as SavedPreset[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const refInputRef = useRef<HTMLInputElement>(null);
+  const finalInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const cubeInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((next: ToastState, durationMs = 4500) => {
+    setToast(next);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), durationMs);
+  }, []);
+
+  const updateConfig = useCallback((patch: Partial<ComparisonConfig>) => {
+    setConfig((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const addToGallery = useCallback((stills: LoadedStill[]) => {
+    setGallery((prev) => {
+      const next = [...prev];
+      for (const s of stills) {
+        if (!next.some((item) => item.name === s.name && item.width === s.width && item.height === s.height)) {
+          next.push(s);
+        }
+      }
+      return next.slice(0, 200);
+    });
+  }, []);
+
+  // Debounce LUT settings for silky 60fps slider feel
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedLutSettings(lutSettings), 85);
+    return () => window.clearTimeout(id);
+  }, [lutSettings]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedExtStrength(externalLutStrength), 65);
+    return () => window.clearTimeout(id);
+  }, [externalLutStrength]);
+
+  useEffect(() => {
+    if ((!refStill || !finalStill) && previewLutActive && !externalLut) {
+      setPreviewLutActive(false);
+    }
+  }, [refStill, finalStill, previewLutActive, externalLut]);
+
+  const galleryRefs = useMemo(() => {
+    if (batchRefs.length > 0) return batchRefs;
+    return gallery.filter((s) => /^REF_/i.test(s.name));
+  }, [batchRefs, gallery]);
+
+  // Batch pairing (clips × refs colour comparisons) is heavy: it ran synchronously at startup and froze the UI
+  // ~3 s with 15 × 42 stills. Now it runs only when the Lote view is open, one clip per tick, with progress.
+  const [batchSummary, setBatchSummary] = useState<BatchMatchSummary>(() => summarizeBatch([]));
+  const [batchProgress, setBatchProgress] = useState<number | null>(null);
+  const batchKeyRef = useRef('');
+  useEffect(() => {
+    if (workspaceView !== 'batch') return;
+    const key = `${batchRefs.map((r) => r.id).join(',')}|${batchClips.map((c) => c.id).join(',')}`;
+    if (key === batchKeyRef.current) return;
+    if (batchRefs.length === 0 || batchClips.length === 0) {
+      setBatchSummary(summarizeBatch([]));
+      batchKeyRef.current = key;
+      return;
+    }
+    let cancelled = false;
+    const items: BatchClipMatch[] = [];
+    // phase 1: colour stats of every still in ~12 ms slices (the first clip used to pay for all refs: 1.3 s)
+    const toWarm = [...batchRefs, ...batchClips];
+    let w = 0;
+    let i = 0;
+    let t = 0;
+    setBatchProgress(0);
+    const step = () => {
+      if (cancelled) return;
+      if (w < toWarm.length) {
+        const t0 = performance.now();
+        while (w < toWarm.length && performance.now() - t0 < 12) warmImageStats(toWarm[w++]);
+        setBatchProgress((0.5 * w) / toWarm.length);
+        t = window.setTimeout(step, 0);
+        return;
+      }
+      items.push(matchBatchClip(batchRefs, batchClips[i++]));
+      setBatchProgress(0.5 + (0.5 * i) / batchClips.length);
+      if (i < batchClips.length) {
+        t = window.setTimeout(step, 0);
+      } else {
+        setBatchSummary(summarizeBatch(items));
+        setBatchProgress(null);
+        batchKeyRef.current = key;
+      }
+    };
+    t = window.setTimeout(step, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+      setBatchProgress(null);
+    };
+  }, [workspaceView, batchRefs, batchClips]);
+
+  // Visor: real print LUT (Resolve Film Looks) + references ranked by light for the Final image
+  const visorPrintLutStatus = usePrintFilmLut(lutSettings.printFilm?.profileId ?? null, null, () =>
+    setLutSettings((s) => ({ ...s }))
+  );
+  const visorRefPool = useMemo(
+    () => (finalStill ? (galleryRefs.length > 0 ? galleryRefs : gallery).filter((s) => s.id !== finalStill.id) : []),
+    [finalStill, galleryRefs, gallery]
+  );
+  const visorProfilesReady = useSceneProfilesReady(useMemo(() => (finalStill ? [finalStill, ...visorRefPool] : []), [finalStill, visorRefPool]));
+  const visorRefRanking = useMemo(() => {
+    if (!finalStill || !visorProfilesReady || visorRefPool.length === 0) return [];
+    return rankReferencesForClip(finalStill, visorRefPool, 5).matches;
+  }, [finalStill, visorRefPool, visorProfilesReady]);
+  const [visorPredicted, setVisorPredicted] = useState<Record<string, number>>({});
+  useEffect(() => {
+    setVisorPredicted({});
+    if (!finalStill || visorRefRanking.length === 0) return;
+    let cancelled = false;
+    let i = 0;
+    let t = 0;
+    const step = () => {
+      if (cancelled || i >= visorRefRanking.length) return;
+      const m = visorRefRanking[i++];
+      try {
+        // predicted likeness to the ref: real fast match, without the optional print stage
+        const lut = compileMatchLut3D(finalStill, [m.still], { ...debouncedLutSettings, printFilm: null }, 17);
+        const pct = computeColorSimilarity(m.still, applyLut3DToStill(finalStill, lut, 200)).overall;
+        setVisorPredicted((p) => ({ ...p, [m.still.id]: pct }));
+      } catch {
+        // advisory only
+      }
+      t = window.setTimeout(step, 30);
+    };
+    t = window.setTimeout(step, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+    // settings read once per Final/ranking on purpose (sliders must not re-run 5 matches)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finalStill, visorRefRanking]);
+
+  const lutTargetStills = useMemo(() => {
+    if (lutSettings.useAllGalleryRefs && galleryRefs.length > 0) return galleryRefs;
+    return refStill ? [refStill] : [];
+  }, [lutSettings.useAllGalleryRefs, galleryRefs, refStill]);
+
+  // Live LUT preview (either external .cube OR generated 5-stage Match LUT)
+  const lutPreviewStill = useMemo(() => {
+    if (!previewLutActive || !finalStill) return null;
+    try {
+      if (externalLut) {
+        return applyExternalLutToStill(finalStill, externalLut.lut, debouncedExtStrength, 1120);
+      }
+      if (lutTargetStills.length === 0) return null;
+      const fastLut = compileMatchLut3D(finalStill, lutTargetStills, debouncedLutSettings, 17, roi);
+      return applyLut3DToStill(finalStill, fastLut, 1120);
+    } catch {
+      return null;
+    }
+  }, [previewLutActive, finalStill, externalLut, debouncedExtStrength, lutTargetStills, debouncedLutSettings, roi]);
+
+  // Free offscreen LUT preview texture on cleanup
+  useEffect(() => {
+    return () => {
+      if (lutPreviewStill && lutPreviewStill.source instanceof HTMLCanvasElement) {
+        lutPreviewStill.source.width = 0;
+        lutPreviewStill.source.height = 0;
+      }
+    };
+  }, [lutPreviewStill]);
+
+  const similarityReport = useMemo(() => {
+    if (!refStill || !finalStill) return null;
+    try {
+      return computeColorSimilarity(refStill, finalStill, roi);
+    } catch {
+      return null;
+    }
+  }, [refStill, finalStill, roi]);
+
+  const postLutScore = useMemo(() => {
+    if (!refStill || !lutPreviewStill) return null;
+    try {
+      return computeColorSimilarity(refStill, lutPreviewStill, roi).overall;
+    } catch {
+      return null;
+    }
+  }, [refStill, lutPreviewStill, roi]);
+
+  // Stage stills: either Ref | Final(+LUT) OR Clip Original | Clip + LUT!
+  const displayedRefStill =
+    previewLutActive && lutPreviewStill && lutCompareMode === 'orig-vs-lut'
+      ? finalStill
+      : refStill;
+  const displayedFinalStill = lutPreviewStill ?? finalStill;
+
+  const exportLayout = useMemo(
+    () =>
+      computeOutputLayout(
+        displayedRefStill,
+        displayedFinalStill,
+        config,
+        undefined,
+        postLutScore ?? similarityReport?.overall ?? null
+      ),
+    [displayedRefStill, displayedFinalStill, config, similarityReport, postLutScore]
+  );
+
+  // Check for live hot-updates & newer builds
+  useEffect(() => {
+    const checkUpdates = async () => {
+      if (!window.electronAPI?.getUpdateInfo) return;
+      try {
+        const info = await window.electronAPI.getUpdateInfo();
+        setAppVersion(info.currentVersion);
+        setHotUpdateReady(Boolean(info.hotUpdateAvailable));
+        if (info.updateAvailable && info.installerPath) {
+          setUpdateInfo({
+            latestVersion: info.latestVersion,
+            installerPath: info.installerPath,
+          });
+        } else {
+          setUpdateInfo(null);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    checkUpdates();
+    const timer = window.setInterval(checkUpdates, 8000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Auto-load preloaded session stills on startup
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!window.electronAPI?.getPreloadedStills) return;
+      try {
+        const preloaded = await window.electronAPI.getPreloadedStills();
+        if (cancelled) return;
+        const loadedRefs = await Promise.all(
+          preloaded.refs.map((f) =>
+            loadStillFromBytes({ bytes: f.buffer, name: f.name, filePath: f.filePath, size: f.size })
+          )
+        );
+        const loadedShots = await Promise.all(
+          preloaded.shots.map((f) =>
+            loadStillFromBytes({ bytes: f.buffer, name: f.name, filePath: f.filePath, size: f.size })
+          )
+        );
+        if (cancelled) return;
+        const combined = [...loadedRefs, ...loadedShots];
+        if (combined.length > 0) {
+          setGallery(combined);
+          setBatchRefs(loadedRefs);
+          setBatchClips(loadedShots);
+          if (loadedRefs[0]) setRefStill(loadedRefs[0]);
+          if (loadedShots[0]) setFinalStill(loadedShots[0]);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Visor: pull the frame currently on DaVinci Resolve's viewer (rendered with its grade) into Ref or Final
+  const [pullingResolveSlot, setPullingResolveSlot] = useState<'ref' | 'final' | null>(null);
+  const handlePullResolveFrame = useCallback(
+    async (slot: 'ref' | 'final') => {
+      const api = window.electronAPI;
+      if (!api?.exportDaVinciCurrentFrame) return;
+      setPullingResolveSlot(slot);
+      try {
+        const cap = await api.exportDaVinciCurrentFrame();
+        if (!cap.ok || !cap.bytes) {
+          showToast({
+            message: cap.connected
+              ? `Resolve no devolvió el cuadro${cap.error ? `: ${cap.error}` : '.'} Abre la página Color y vuelve a intentarlo.`
+              : 'DaVinci Resolve no está abierto o no responde.',
+            type: 'error',
+          });
+          return;
+        }
+        const loaded = await loadStillFromBytes({
+          bytes: cap.bytes,
+          name: `${(cap.clipName ?? 'Resolve').replace(/\.[^.]+$/, '')} @ ${cap.timecode ?? 'cuadro'}.png`,
+        });
+        addToGallery([loaded]);
+        if (slot === 'final') setFinalStill(loaded);
+        else setRefStill(loaded);
+        showToast({ message: `Cuadro de Resolve cargado${cap.timecode ? ` (${cap.timecode})` : ''}.`, type: 'success' }, 2500);
+      } catch (err) {
+        showToast({ message: err instanceof Error ? err.message : 'No se pudo traer el cuadro de Resolve.', type: 'error' });
+      } finally {
+        setPullingResolveSlot(null);
+      }
+    },
+    [addToGallery, showToast]
+  );
+
+  // DaVinci Watch Folder listener
+  useEffect(() => {
+    if (!window.electronAPI?.onWatchNewStill) return;
+    const unsub = window.electronAPI.onWatchNewStill(async (file) => {
+      try {
+        const loaded = await loadStillFromBytes({
+          bytes: file.buffer,
+          name: file.name,
+          filePath: file.filePath,
+          size: file.size,
+        });
+        addToGallery([loaded]);
+        setFinalStill(loaded);
+        setBatchClips((prev) => [loaded, ...prev]);
+        showToast({ message: `Watch Folder: "${loaded.name}" importado como Final.`, type: 'success' }, 3500);
+      } catch {
+        // ignore unreadable partial file
+      }
+    });
+    return unsub;
+  }, [addToGallery, showToast]);
+
+  // Copy comparison to clipboard (Ctrl + C)
+  const handleCopyClipboard = useCallback(async () => {
+    if (!displayedRefStill && !displayedFinalStill) return;
+    try {
+      const result = await exportComparisonBytes({
+        refStill: displayedRefStill,
+        finalStill: displayedFinalStill,
+        watermark,
+        config: { ...config, exportFormat: 'png' },
+        similarityPct: postLutScore ?? similarityReport?.overall ?? null,
+      });
+
+      if (window.electronAPI?.writeClipboardPng) {
+        const res = await window.electronAPI.writeClipboardPng(result.bytes);
+        if (res.ok) {
+          showToast({ message: 'Comparativa copiada al portapapeles (lista para pegar).', type: 'success' }, 3000);
+          return;
+        }
+      }
+      if (navigator.clipboard && 'write' in navigator.clipboard) {
+        const blob = new Blob(
+          [result.bytes.buffer.slice(result.bytes.byteOffset, result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer],
+          { type: 'image/png' }
+        );
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        showToast({ message: 'Comparativa copiada al portapapeles.', type: 'success' }, 3000);
+      }
+    } catch {
+      showToast({ message: 'No se pudo copiar al portapapeles.', type: 'error' });
+    }
+  }, [displayedRefStill, displayedFinalStill, watermark, config, postLutScore, similarityReport, showToast]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTyping(e.target)) return;
+      const key = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && key === 'c') {
+        e.preventDefault();
+        handleCopyClipboard();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        setZenMode((prev) => !prev);
+      } else if (key === 'a') {
+        setQuickPeek('ref');
+      } else if (key === 'b') {
+        setQuickPeek('final');
+      } else if (key === 's') {
+        setShowScopes((prev) => !prev);
+      } else if (key === 'f') {
+        setQcViewMode((prev) => (prev === 'false-color' ? 'normal' : 'false-color'));
+      } else if (key === 'm') {
+        setQcViewMode((prev) => (prev === 'mono' ? 'normal' : 'mono'));
+      } else if (key === 'i') {
+        setProbeEnabled((prev) => !prev);
+      } else if (key === 'r') {
+        updateConfig({ splitPosition: 0.5 });
+      } else if (key === '0') {
+        setZoom(1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setConfig((prev) => ({
+          ...prev,
+          splitPosition: Math.max(0, +(prev.splitPosition - (e.shiftKey ? 0.05 : 0.01)).toFixed(3)),
+        }));
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setConfig((prev) => ({
+          ...prev,
+          splitPosition: Math.min(1, +(prev.splitPosition + (e.shiftKey ? 0.05 : 0.01)).toFixed(3)),
+        }));
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (key === 'a' || key === 'b') setQuickPeek('none');
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [updateConfig, handleCopyClipboard]);
+
+  // DaVinci LUT folder picker & smart saver
+  const handlePickDaVinciLutDir = useCallback(async () => {
+    if (!window.electronAPI?.pickFolder) return;
+    const picked = await window.electronAPI.pickFolder(
+      'Seleccionar carpeta de LUTs de DaVinci Resolve',
+      davinciLutDir || undefined
+    );
+    if (picked) {
+      setDavinciLutDir(picked);
+      try {
+        localStorage.setItem(DAVINCI_LUT_DIR_KEY, picked);
+      } catch {
+        // ignore
+      }
+      showToast({ message: 'Carpeta LUTs de DaVinci actualizada.', type: 'success' }, 2800);
+    }
+  }, [davinciLutDir, showToast]);
+
+  const executeSaveCubeLut = useCallback(
+    async (rawName: string, cubeContent: string, directToDaVinci: boolean, successLabel: string) => {
+      const cleanTitle =
+        rawName
+          .trim()
+          .replace(/\.cube$/i, '')
+          .replace(/[<>:"/\\|?*]+/g, '_')
+          .replace(/^_+|_+$/g, '') || 'GradeSplit_LUT';
+      const syncedContent = cubeContent.replace(/^TITLE\s+".*"$/m, `TITLE "${cleanTitle}"`);
+
+      if (window.electronAPI) {
+        if (directToDaVinci && davinciLutDir && window.electronAPI.saveLutDirect) {
+          const direct = await window.electronAPI.saveLutDirect({
+            folderPath: davinciLutDir,
+            fileName: cleanTitle,
+            content: syncedContent,
+            createSubfolder: false,
+          });
+          if (direct.ok && direct.filePath) {
+            showToast(
+              {
+                message: `"${cleanTitle}.cube" guardada en IGUALAR (pulsa Update Lists en DaVinci)`,
+                type: 'success',
+                filePath: direct.filePath,
+              },
+              7000
+            );
+            return;
+          }
+        }
+        const saved = await window.electronAPI.saveLutDialog({
+          defaultName: cleanTitle,
+          content: syncedContent,
+          preferredDir: davinciLutDir || undefined,
+        });
+        if (saved.error) showToast({ message: saved.error, type: 'error' });
+        else if (!saved.canceled && saved.filePath) {
+          showToast({ message: `${successLabel} guardada (.cube)`, type: 'success', filePath: saved.filePath }, 6000);
+        }
+      } else {
+        const blob = new Blob([syncedContent], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${cleanTitle}.cube`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+    },
+    [davinciLutDir, showToast]
+  );
+
+  const saveCubeLutSmart = useCallback(
+    async (cleanTitle: string, cubeContent: string, directToDaVinci: boolean, successLabel: string) => {
+      if (directToDaVinci && davinciLutDir && window.electronAPI?.saveLutDirect) {
+        setPendingLutSave({ fileName: cleanTitle, content: cubeContent, label: successLabel });
+        return;
+      }
+      await executeSaveCubeLut(cleanTitle, cubeContent, false, successLabel);
+    },
+    [davinciLutDir, executeSaveCubeLut]
+  );
+
+  // External .cube LUT loader
+  const handleLoadExternalLut = useCallback(async () => {
+    try {
+      if (window.electronAPI?.openCubeLutDialog) {
+        const picked = await window.electronAPI.openCubeLutDialog(davinciLutDir || undefined);
+        if (!picked) return;
+        const parsed = parseCubeLutText(picked.content, picked.name);
+        setExternalLut({ name: picked.name, lut: parsed.lut });
+        setExternalLutStrength(1.0);
+        setPreviewLutActive(true);
+        showToast({ message: `LUT externa "${picked.name}" cargada (${parsed.lut.size}³).`, type: 'success' }, 3500);
+      } else {
+        cubeInputRef.current?.click();
+      }
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Error leyendo archivo .cube.', type: 'error' });
+    }
+  }, [davinciLutDir, showToast]);
+
+  // Watch Folder toggle
+  const handleToggleWatchFolder = useCallback(async () => {
+    if (!window.electronAPI?.startWatchFolder || !window.electronAPI?.pickFolder) {
+      showToast({ message: 'Watch Folder requiere la app de escritorio Electron.', type: 'info' });
+      return;
+    }
+    if (watchFolderPath) {
+      await window.electronAPI.stopWatchFolder();
+      setWatchFolderPath(null);
+      showToast({ message: 'Watch Folder detenido.', type: 'info' }, 2500);
+      return;
+    }
+    const picked = await window.electronAPI.pickFolder('Elegir carpeta de exportación de stills de DaVinci Resolve');
+    if (!picked) return;
+    const res = await window.electronAPI.startWatchFolder(picked);
+    if (res.ok) {
+      setWatchFolderPath(picked);
+      showToast({ message: `Vigilando carpeta: cada still nuevo de DaVinci se cargará solo.`, type: 'success' }, 5000);
+    } else {
+      showToast({ message: res.error || 'No se pudo vigilar la carpeta.', type: 'error' });
+    }
+  }, [watchFolderPath, showToast]);
+
+  // Save & Open `.gradesplit` project files
+  const handleSaveProject = useCallback(async () => {
+    if (!window.electronAPI?.saveProjectDialog) return;
+    const data: ProjectFileData = {
+      version: 2,
+      savedAt: new Date().toISOString(),
+      config,
+      davinciLutDir,
+      refPath: refStill?.filePath,
+      finalPath: finalStill?.filePath,
+      batchRefPaths: batchRefs.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
+      batchClipPaths: batchClips.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
+      watermarkDataUrl: watermark?.dataUrl,
+      watermarkName: watermark?.name,
+    };
+    const defaultName =
+      (config.metaProject.trim() || 'MiProyecto_Color').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+    const saved = await window.electronAPI.saveProjectDialog({
+      defaultName,
+      json: JSON.stringify(data, null, 2),
+    });
+    if (saved.error) showToast({ message: saved.error, type: 'error' });
+    else if (!saved.canceled && saved.filePath) {
+      showToast({ message: 'Proyecto .gradesplit guardado.', type: 'success', filePath: saved.filePath }, 5000);
+    }
+  }, [config, davinciLutDir, refStill, finalStill, batchRefs, batchClips, watermark, showToast]);
+
+  const handleOpenProject = useCallback(async () => {
+    if (!window.electronAPI?.openProjectDialog || !window.electronAPI?.readFileByPath) return;
+    const picked = await window.electronAPI.openProjectDialog();
+    if (!picked) return;
+    try {
+      const data = JSON.parse(picked.json) as ProjectFileData;
+      if (data.config) setConfig({ ...DEFAULT_CONFIG, ...data.config });
+      if (data.davinciLutDir) setDavinciLutDir(data.davinciLutDir);
+      if (data.watermarkDataUrl && data.watermarkName) {
+        const wm = await loadWatermarkFromDataUrl(data.watermarkDataUrl, data.watermarkName);
+        setWatermark(wm);
+      }
+
+      const loadByPath = async (fp?: string): Promise<LoadedStill | null> => {
+        if (!fp) return null;
+        const f = await window.electronAPI!.readFileByPath(fp);
+        if (!f) return null;
+        return loadStillFromBytes({ bytes: f.buffer, name: f.name, filePath: f.filePath, size: f.size });
+      };
+
+      const [r, fn] = await Promise.all([loadByPath(data.refPath), loadByPath(data.finalPath)]);
+      const loadedBRefs = (await Promise.all((data.batchRefPaths || []).map(loadByPath))).filter(
+        (x): x is LoadedStill => Boolean(x)
+      );
+      const loadedBClips = (await Promise.all((data.batchClipPaths || []).map(loadByPath))).filter(
+        (x): x is LoadedStill => Boolean(x)
+      );
+
+      if (r) setRefStill(r);
+      if (fn) setFinalStill(fn);
+      if (loadedBRefs.length) setBatchRefs(loadedBRefs);
+      if (loadedBClips.length) setBatchClips(loadedBClips);
+      const all = [r, fn, ...loadedBRefs, ...loadedBClips].filter((x): x is LoadedStill => Boolean(x));
+      if (all.length) setGallery(all);
+      showToast({ message: `Proyecto "${picked.name}" abierto.`, type: 'success' }, 3500);
+    } catch {
+      showToast({ message: 'No se pudo leer el archivo .gradesplit.', type: 'error' });
+    }
+  }, [showToast]);
+
+  // Still file loading
+  const handleLoadFilesForSlot = useCallback(
+    async (slot: 'ref' | 'final', files: File[]) => {
+      try {
+        if (files.length >= 2) {
+          const { loaded, failed } = await loadStillsInChunks(files.slice(0, 30), 4);
+          if (slot === 'ref' && loaded.length > 0) {
+            setRefStill(loaded[0]);
+            setBatchRefs((prev) => {
+              const next = [...loaded, ...prev];
+              const seen = new Set<string>();
+              return next.filter((item) => {
+                const k = `${item.name}:${item.width}x${item.height}`;
+                if (seen.has(k)) return false;
+                seen.add(k);
+                return true;
+              });
+            });
+          } else if (loaded.length >= 2) {
+            setRefStill(loaded[0]);
+            setFinalStill(loaded[1]);
+          } else if (loaded.length === 1) {
+            setFinalStill(loaded[0]);
+          }
+          if (loaded.length > 0) addToGallery(loaded);
+          showToast(
+            {
+              message:
+                failed.length > 0
+                  ? `${loaded.length} cargados (${failed.length} omitidos).`
+                  : `${loaded.length} stills cargados.`,
+              type: 'success',
+            },
+            3000
+          );
+        } else if (files.length === 1) {
+          const loaded = await loadStillFromFile(files[0]);
+          if (slot === 'ref') {
+            setRefStill(loaded);
+            setBatchRefs((prev) => [loaded, ...prev.filter((i) => i.name !== loaded.name)]);
+          } else {
+            setFinalStill(loaded);
+          }
+          addToGallery([loaded]);
+        }
+      } catch (err) {
+        showToast({ message: err instanceof Error ? err.message : 'Error cargando archivo.', type: 'error' });
+      }
+    },
+    [showToast, addToGallery]
+  );
+
+  const handleDropOnStage = useCallback(
+    async (files: File[]) => {
+      if (files.length >= 2) await handleLoadFilesForSlot('ref', files);
+      else if (files.length === 1) await handleLoadFilesForSlot(!refStill ? 'ref' : 'final', files);
+    },
+    [handleLoadFilesForSlot, refStill]
+  );
+
+  const handleBrowseSlot = useCallback(
+    async (slot: 'ref' | 'final') => {
+      if (window.electronAPI) {
+        try {
+          const picked = await window.electronAPI.openStillDialog(
+            slot === 'ref' ? 'Seleccionar still de Referencia' : 'Seleccionar still Final'
+          );
+          if (!picked || picked.length === 0) return;
+          const loaded = await Promise.all(
+            picked.map((f) =>
+              loadStillFromBytes({ bytes: f.buffer, name: f.name, filePath: f.filePath, size: f.size })
+            )
+          );
+          if (slot === 'ref') {
+            setRefStill(loaded[0]);
+            setBatchRefs((prev) => {
+              const next = [...loaded, ...prev];
+              const seen = new Set<string>();
+              return next.filter((item) => {
+                const k = `${item.name}:${item.width}x${item.height}`;
+                if (seen.has(k)) return false;
+                seen.add(k);
+                return true;
+              });
+            });
+          } else if (loaded.length >= 2) {
+            setRefStill(loaded[0]);
+            setFinalStill(loaded[1]);
+          } else if (loaded.length === 1) {
+            setFinalStill(loaded[0]);
+          }
+          addToGallery(loaded);
+        } catch (err) {
+          showToast({ message: err instanceof Error ? err.message : 'Error al abrir still.', type: 'error' });
+        }
+      } else {
+        if (slot === 'ref') refInputRef.current?.click();
+        else finalInputRef.current?.click();
+      }
+    },
+    [showToast, addToGallery]
+  );
+
+  const handleLoadRefFolder = useCallback(async () => {
+    if (!window.electronAPI?.openRefFolderDialog) {
+      showToast({ message: 'Cargar carpeta completa requiere la app de escritorio Electron.', type: 'info' });
+      return;
+    }
+    try {
+      const picked = await window.electronAPI.openRefFolderDialog('Seleccionar carpeta de referencias de color');
+      if (!picked || picked.files.length === 0) return;
+      const loaded = await Promise.all(
+        picked.files.map((f) =>
+          loadStillFromBytes({ bytes: f.buffer, name: f.name, filePath: f.filePath, size: f.size })
+        )
+      );
+      if (loaded.length === 0) return;
+      setBatchRefs((prev) => {
+        const next = [...loaded, ...prev];
+        const seen = new Set<string>();
+        return next.filter((item) => {
+          const k = `${item.name}:${item.width}x${item.height}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      });
+      addToGallery(loaded);
+      setRefStill(loaded[0]);
+      showToast(
+        { message: `${loaded.length} referencia(s) cargadas desde "${picked.folderPath.split(/[\\/]/).pop()}"`, type: 'success' },
+        4000
+      );
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Error cargando carpeta de referencias.', type: 'error' });
+    }
+  }, [addToGallery, showToast]);
+
+  const handleBrowseWatermark = useCallback(async () => {
+    if (window.electronAPI) {
+      try {
+        const picked = await window.electronAPI.openLogoDialog();
+        if (!picked) return;
+        const wm = await loadWatermarkFromBytes(picked.buffer, picked.name);
+        setWatermark(wm);
+        updateConfig({ showWatermark: true });
+      } catch (err) {
+        showToast({ message: err instanceof Error ? err.message : 'Error cargando logo.', type: 'error' });
+      }
+    } else {
+      logoInputRef.current?.click();
+    }
+  }, [showToast, updateConfig]);
+
+  const handleLoadDemo = useCallback(() => {
+    const demo = createDemoStillPair();
+    setRefStill(demo.ref);
+    setFinalStill(demo.final);
+    addToGallery([demo.ref, demo.final]);
+    setConfig((prev) => ({
+      ...prev,
+      refLabel: 'LOG C4',
+      finalLabel: 'GRADED',
+      metaProject: prev.metaProject || 'Demo Cinematográfico',
+      metaScene: prev.metaScene || 'SC04_A012',
+    }));
+  }, [addToGallery]);
+
+  // Batch handlers
+  const handleAddBatchClientRefs = useCallback(
+    async (files: File[]) => {
+      const { loaded } = await loadStillsInChunks(files, 4);
+      if (loaded.length) {
+        setBatchRefs((prev) => [...prev, ...loaded]);
+        addToGallery(loaded);
+        if (!refStill) setRefStill(loaded[0]);
+        showToast({ message: `${loaded.length} referencia(s) agregadas.`, type: 'success' }, 2800);
+      }
+    },
+    [addToGallery, refStill, showToast]
+  );
+
+  const handleAddBatchClips = useCallback(
+    async (files: File[]) => {
+      const { loaded } = await loadStillsInChunks(files, 4);
+      if (loaded.length) {
+        setBatchClips((prev) => [...prev, ...loaded]);
+        addToGallery(loaded);
+        if (!finalStill) setFinalStill(loaded[0]);
+        showToast({ message: `${loaded.length} clip(s) emparejados automáticamente.`, type: 'success' }, 2800);
+      }
+    },
+    [addToGallery, finalStill, showToast]
+  );
+
+  const handleInspectBatchPair = useCallback((match: BatchClipMatch, enableLutPreview: boolean) => {
+    setRefStill(match.bestRef);
+    setFinalStill(match.clip);
+    setExternalLut(null);
+    setPreviewLutActive(enableLutPreview);
+    setLutCompareMode('ref-vs-lut');
+    setInspectorTab('match');
+    setWorkspaceView('viewer');
+  }, []);
+
+  const handleExportClipLut = useCallback(
+    async (match: BatchClipMatch) => {
+      const cleanTitle =
+        `${match.clip.name.replace(/\.[^.]+$/, '')}_Match_${lutSettings.cubeSize}cube`
+          .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+          .replace(/^_+|_+$/g, '');
+      const cubeContent = generateMatchCubeLut(match.clip, [match.bestRef], cleanTitle, lutSettings);
+      await saveCubeLutSmart(cleanTitle, cubeContent, Boolean(davinciLutDir), `LUT ${match.clip.name}`);
+    },
+    [lutSettings, davinciLutDir, saveCubeLutSmart]
+  );
+
+  const handleExportAllLutsToDaVinci = useCallback(
+    async (onlyPriority: boolean) => {
+      const targets = onlyPriority
+        ? batchSummary.items.filter((i) => i.bestReport.overall < 75)
+        : batchSummary.items;
+      if (targets.length === 0) {
+        showToast({ message: 'No hay clips que exportar en este criterio.', type: 'info' });
+        return;
+      }
+      if (!window.electronAPI?.batchWriteFiles) return;
+      setIsBatchExporting(true);
+      try {
+        const files = targets.map((item) => {
+          const name =
+            `${item.clip.name.replace(/\.[^.]+$/, '')}_Match_${lutSettings.cubeSize}cube`
+              .replace(/[^a-zA-Z0-9_\-]+/g, '_');
+          const content = generateMatchCubeLut(item.clip, [item.bestRef], name, lutSettings);
+          return { fileName: `${name}.cube`, text: content };
+        });
+        const res = await window.electronAPI.batchWriteFiles({
+          folderPath: davinciLutDir || undefined,
+          dialogTitle: 'Elegir carpeta LUTs de DaVinci Resolve',
+          files,
+        });
+        if (res.error) showToast({ message: res.error, type: 'error' });
+        else if (!res.canceled) {
+          showToast(
+            {
+              message: `${res.savedCount} LUTs .cube guardadas en DaVinci (pulsa Update Lists)`,
+              type: 'success',
+              filePath: res.firstPath,
+            },
+            7000
+          );
+        }
+      } finally {
+        setIsBatchExporting(false);
+      }
+    },
+    [batchSummary.items, lutSettings, davinciLutDir, showToast]
+  );
+
+  const handleExportMasterProjectLut = useCallback(async () => {
+    if (batchClips.length === 0 || batchRefs.length === 0) return;
+    const cleanTitle =
+      [config.metaProject.trim(), 'MasterLook', `${lutSettings.cubeSize}cube`]
+        .filter(Boolean)
+        .join('_')
+        .replace(/[^a-zA-Z0-9_\-]+/g, '_') || 'GradeSplit_Master_LUT';
+    const cubeContent = generateProjectMasterCubeLut(batchClips, batchRefs, lutSettings, cleanTitle);
+    await saveCubeLutSmart(cleanTitle, cubeContent, Boolean(davinciLutDir), 'LUT Maestra');
+  }, [batchClips, batchRefs, lutSettings, config.metaProject, davinciLutDir, saveCubeLutSmart]);
+
+  const handleExportContactSheet = useCallback(async () => {
+    if (batchSummary.items.length === 0) return;
+    setIsBatchExporting(true);
+    try {
+      const bytes = await renderProjectContactSheetBytes({
+        projectTitle: config.metaProject,
+        clientRefs: batchRefs,
+        summary: batchSummary,
+      });
+      const defaultName = `${(config.metaProject.trim() || 'GradeSplit').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Lookbook`;
+      if (window.electronAPI?.saveBinaryDialog) {
+        const res = await window.electronAPI.saveBinaryDialog({
+          title: 'Guardar Lookbook / Contact Sheet (.png)',
+          defaultName,
+          ext: 'png',
+          filterName: 'Imagen PNG (*.png)',
+          bytes,
+        });
+        if (!res.canceled && res.filePath) {
+          showToast({ message: 'Lookbook (.png) exportado.', type: 'success', filePath: res.filePath }, 6000);
+        }
+      }
+    } finally {
+      setIsBatchExporting(false);
+    }
+  }, [batchSummary, batchRefs, config.metaProject, showToast]);
+
+  const handleExportBatchComparisons = useCallback(async () => {
+    if (batchSummary.items.length === 0 || !window.electronAPI?.batchWriteFiles) return;
+    setIsBatchExporting(true);
+    try {
+      const files: Array<{ fileName: string; bytes?: Uint8Array; text?: string }> = [];
+      for (const item of batchSummary.items) {
+        const base = item.clip.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+        const cmp = await exportComparisonBytes({
+          refStill: item.bestRef,
+          finalStill: item.clip,
+          watermark,
+          config,
+          similarityPct: item.bestReport.overall,
+        });
+        const ext = config.exportFormat === 'jpeg' ? 'jpg' : 'png';
+        files.push({ fileName: `${base}_Comparacion.${ext}`, bytes: cmp.bytes });
+        if (config.exportMatchReportSeparately) {
+          const repPng = await renderMatchReportPngBytes({
+            refStill: item.bestRef,
+            finalStill: item.clip,
+            report: item.bestReport,
+            config,
+            lutApplied: false,
+          });
+          files.push({ fileName: `${base}_Coincidencia.png`, bytes: repPng });
+        }
+      }
+      const res = await window.electronAPI.batchWriteFiles({
+        dialogTitle: 'Elegir carpeta para exportar todas las comparativas del lote',
+        files,
+      });
+      if (!res.canceled) {
+        showToast(
+          { message: `${res.savedCount} archivos exportados en lote.`, type: 'success', filePath: res.firstPath },
+          7000
+        );
+      }
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Error exportando lote.', type: 'error' });
+    } finally {
+      setIsBatchExporting(false);
+    }
+  }, [batchSummary.items, watermark, config, showToast]);
+
+  const handleExportBatchReport = useCallback(() => {
+    if (batchSummary.items.length === 0) return;
+    const txt = buildBatchReportText(batchRefs, batchSummary, config.metaProject);
+    const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(config.metaProject.trim() || 'GradeSplit').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Reporte_Lote.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast({ message: 'Reporte del lote (.txt) descargado.', type: 'success' }, 3000);
+  }, [batchRefs, batchSummary, config.metaProject, showToast]);
+
+  // PowerGrade Builder exporter (.cdl + modular node .cube LUTs + Master LUT + Resolve .py script + visual node map PNG)
+  const handleExportPowerGrade = useCallback(
+    async (params: {
+      blueprint: PowerGradeBlueprint;
+      config: PowerGradeConfig;
+      directToDaVinci: boolean;
+      albumName?: string;
+    }) => {
+      if (!window.electronAPI?.batchWriteFiles) {
+        showToast({ message: 'La exportación de PowerGrade requiere la app de escritorio.', type: 'info' });
+        return;
+      }
+      setIsPowerGradeExporting(true);
+      try {
+        const albumName = (params.albumName || 'AUTOMATCH').trim() || 'AUTOMATCH';
+        const safeAlbumFolder = albumName.replace(/[^a-zA-Z0-9_\-]+/g, '_') || 'AUTOMATCH';
+
+        const { safeFolder, pythonScriptFileName, pythonScript, lutFiles, companionFiles } =
+          await generatePowerGradePackageFiles({
+            blueprint: params.blueprint,
+            config: params.config,
+            baseLutSettings: lutSettings,
+            roi,
+            powerGradeAlbumName: albumName,
+            lutParentFolder: safeAlbumFolder,
+          });
+
+        const allFiles = [...lutFiles, ...companionFiles];
+        // Save directly under DaVinci Resolve\Support\LUT\<AUTOMATCH>\<PowerGradeName>
+        const lutRoot = davinciLutDir
+          ? davinciLutDir.replace(/[\\\/](IGUALAR|AUTOMATCH)[\\\/]?$/i, '')
+          : null;
+        const targetFolder =
+          params.directToDaVinci && lutRoot
+            ? `${lutRoot}\\${safeAlbumFolder}\\${safeFolder}`
+            : undefined;
+
+        const res = await window.electronAPI.batchWriteFiles({
+          folderPath: targetFolder,
+          dialogTitle: 'Elegir carpeta para guardar el paquete PowerGrade',
+          files: allFiles,
+        });
+
+        if (res.error) {
+          showToast({ message: res.error, type: 'error' });
+        } else if (!res.canceled) {
+          // 1-Click Auto-Install into DaVinci Resolve's Workspace -> Scripts -> Utility menu!
+          let installedToMenu = false;
+          if (params.directToDaVinci && window.electronAPI.installDaVinciScript) {
+            const inst = await window.electronAPI.installDaVinciScript({
+              fileName: pythonScriptFileName,
+              scriptContent: pythonScript,
+            });
+            installedToMenu = Boolean(inst.ok);
+          }
+
+          showToast(
+            {
+              message: installedToMenu
+                ? `"${safeFolder}" guardado en LUT\\${safeAlbumFolder} + instalado en DaVinci (Scripts → Utility → PowerGrades/${albumName})`
+                : `PowerGrade "${safeFolder}" generado (${res.savedCount} archivos: LUTs ${params.config.exportCubeSize}³, .cdl, .drx, .py y mapa)`,
+              type: 'success',
+              filePath: res.firstPath,
+            },
+            9500
+          );
+        }
+      } catch (err) {
+        showToast({
+          message: err instanceof Error ? err.message : 'Error generando el PowerGrade.',
+          type: 'error',
+        });
+      } finally {
+        setIsPowerGradeExporting(false);
+      }
+    },
+    [lutSettings, roi, davinciLutDir, showToast]
+  );
+
+  const handleSavePowerGradeMasterCube = useCallback(
+    async (params: { name: string; cubeText: string; directToDaVinci: boolean }) => {
+      await saveCubeLutSmart(params.name, params.cubeText, params.directToDaVinci, 'LUT Maestro PowerGrade');
+    },
+    [saveCubeLutSmart]
+  );
+
+  // Single LUT export
+  const handleExportLut = useCallback(
+    async (directToDaVinci = false) => {
+      if (!finalStill || lutTargetStills.length === 0) return;
+      const modeTag = lutSettings.useAllGalleryRefs ? 'MasterLook' : 'Match';
+      const cleanTitle =
+        [
+          config.metaProject.trim(),
+          finalStill.name.replace(/\.[^.]+$/, ''),
+          modeTag,
+          `${lutSettings.cubeSize}cube`,
+        ]
+          .filter(Boolean)
+          .join('_')
+          .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+          .replace(/^_+|_+$/g, '') || 'GradeSplit_Match';
+
+      const cubeContent = generateMatchCubeLut(finalStill, lutTargetStills, cleanTitle, lutSettings, roi);
+      await saveCubeLutSmart(cleanTitle, cubeContent, directToDaVinci, `LUT ${lutSettings.cubeSize}³`);
+    },
+    [finalStill, lutTargetStills, lutSettings, roi, config.metaProject, saveCubeLutSmart]
+  );
+
+  // Single comparison export (+ separate Match Report)
+  const handleExport = useCallback(async () => {
+    if (!displayedRefStill && !displayedFinalStill) return;
+    setIsExporting(true);
+    try {
+      const effectiveCfg =
+        previewLutActive && lutCompareMode === 'orig-vs-lut'
+          ? { ...config, refLabel: 'CLIP ORIGINAL', finalLabel: 'CLIP + LUT' }
+          : config;
+
+      const result = await exportComparisonBytes({
+        refStill: displayedRefStill,
+        finalStill: displayedFinalStill,
+        watermark,
+        config: effectiveCfg,
+        similarityPct: postLutScore ?? similarityReport?.overall ?? null,
+      });
+
+      const sidecars: Array<{ suffix: string; bytes?: Uint8Array; text?: string }> = [];
+      if (config.exportMatchReportSeparately && refStill && displayedFinalStill) {
+        const activeReport =
+          previewLutActive && lutPreviewStill
+            ? computeColorSimilarity(refStill, lutPreviewStill, roi)
+            : similarityReport;
+
+        if (activeReport) {
+          const reportParams = {
+            refStill,
+            finalStill: displayedFinalStill,
+            report: activeReport,
+            config,
+            lutApplied: Boolean(previewLutActive && lutPreviewStill),
+            originalScore: similarityReport?.overall ?? null,
+          };
+          if (config.matchReportFormat === 'png+txt' || config.matchReportFormat === 'png') {
+            sidecars.push({
+              suffix: '_Coincidencia.png',
+              bytes: await renderMatchReportPngBytes(reportParams),
+            });
+          }
+          if (config.matchReportFormat === 'png+txt' || config.matchReportFormat === 'txt') {
+            sidecars.push({ suffix: '_Coincidencia.txt', text: buildMatchReportText(reportParams) });
+          }
+          if (config.matchReportFormat === 'json') {
+            sidecars.push({ suffix: '_Coincidencia.json', text: buildMatchReportJson(reportParams) });
+          }
+        }
+      }
+
+      const defaultName =
+        [config.metaProject.trim(), config.metaScene.trim(), 'Comparacion']
+          .filter(Boolean)
+          .join('_')
+          .replace(/[^a-zA-Z0-9_\-\u00C0-\u017F]+/g, '_') || 'GradeSplit_Comparacion';
+
+      if (window.electronAPI) {
+        const saved = await window.electronAPI.saveExportDialog({
+          defaultName,
+          format: config.exportFormat,
+          bytes: result.bytes,
+          sidecars,
+        });
+        if (saved.error) showToast({ message: saved.error, type: 'error' });
+        else if (!saved.canceled && saved.filePath) {
+          const extra = saved.sidecarPaths?.length ?? 0;
+          showToast(
+            {
+              message:
+                extra > 0
+                  ? `Exportado (${result.width}×${result.height}) + ${extra} archivo(s) de coincidencia`
+                  : `Exportado (${result.width}×${result.height})`,
+              type: 'success',
+              filePath: saved.filePath,
+            },
+            6500
+          );
+        }
+      }
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Error al exportar.', type: 'error' });
+    } finally {
+      setIsExporting(false);
+    }
+  }, [
+    displayedRefStill,
+    displayedFinalStill,
+    refStill,
+    previewLutActive,
+    lutCompareMode,
+    lutPreviewStill,
+    roi,
+    watermark,
+    config,
+    similarityReport,
+    postLutScore,
+    showToast,
+  ]);
+
+  // Animated Wipe Video export (.webm)
+  const handleExportVideoWipe = useCallback(async () => {
+    if (!displayedRefStill || !displayedFinalStill) return;
+    setVideoProgress(1);
+    try {
+      const bytes = await exportAnimatedWipeWebm({
+        refStill: displayedRefStill,
+        finalStill: displayedFinalStill,
+        watermark,
+        config,
+        similarityPct: postLutScore ?? similarityReport?.overall ?? null,
+        durationSec: 4,
+        onProgress: setVideoProgress,
+      });
+      const defaultName = `${(config.metaProject.trim() || 'GradeSplit').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Wipe`;
+      if (window.electronAPI?.saveBinaryDialog) {
+        const saved = await window.electronAPI.saveBinaryDialog({
+          title: 'Guardar Video Wipe Animado (.webm)',
+          defaultName,
+          ext: 'webm',
+          filterName: 'Video WebM (*.webm)',
+          bytes,
+        });
+        if (!saved.canceled && saved.filePath) {
+          showToast({ message: 'Video Wipe (.webm) exportado.', type: 'success', filePath: saved.filePath }, 6000);
+        }
+      }
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Error grabando Video Wipe.', type: 'error' });
+    } finally {
+      setVideoProgress(null);
+    }
+  }, [displayedRefStill, displayedFinalStill, watermark, config, postLutScore, similarityReport, showToast]);
+
+  // Presets
+  const handleSavePreset = useCallback(
+    (name: string) => {
+      const updated = [
+        { id: `${Date.now()}`, name, config, watermarkDataUrl: watermark?.dataUrl, watermarkName: watermark?.name },
+        ...presets,
+      ];
+      setPresets(updated);
+      try {
+        localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(updated));
+        showToast({ message: `Preset "${name}" guardado.`, type: 'success' }, 2500);
+      } catch {
+        showToast({ message: 'Preset demasiado grande para memoria local.', type: 'error' });
+      }
+    },
+    [config, presets, watermark, showToast]
+  );
+
+  const handleApplyPreset = useCallback(
+    async (preset: SavedPreset) => {
+      setConfig({ ...DEFAULT_CONFIG, ...preset.config });
+      if (preset.watermarkDataUrl && preset.watermarkName) {
+        try {
+          setWatermark(await loadWatermarkFromDataUrl(preset.watermarkDataUrl, preset.watermarkName));
+        } catch {
+          // ignore
+        }
+      }
+      showToast({ message: `Preset "${preset.name}" aplicado.`, type: 'info' }, 2000);
+    },
+    [showToast]
+  );
+
+  const canExport = Boolean(refStill || finalStill);
+  const leftVisible = showLeftPanel && !zenMode;
+  const rightVisible = showRightPanel && !zenMode;
+
+  return (
+    <div className="app-shell">
+      {/* Hidden web fallbacks */}
+      <input
+        ref={refInputRef}
+        type="file"
+        accept="image/*,.tif,.tiff"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length) handleLoadFilesForSlot('ref', files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={finalInputRef}
+        type="file"
+        accept="image/*,.tif,.tiff"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          if (files.length) handleLoadFilesForSlot('final', files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={logoInputRef}
+        type="file"
+        accept="image/png,image/svg+xml,image/webp,image/jpeg"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            try {
+              setWatermark(await loadWatermarkFromFile(file));
+              updateConfig({ showWatermark: true });
+            } catch {
+              // ignore
+            }
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={cubeInputRef}
+        type="file"
+        accept=".cube"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            try {
+              const parsed = parseCubeLutText(await file.text(), file.name);
+              setExternalLut({ name: file.name, lut: parsed.lut });
+              setExternalLutStrength(1.0);
+              setPreviewLutActive(true);
+            } catch (err) {
+              showToast({ message: err instanceof Error ? err.message : 'Error .cube', type: 'error' });
+            }
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Ultra-Clean Topbar: Clear Modes + PowerGrade Front-and-Center */}
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            className={`btn btn-ghost btn-icon ${leftVisible ? 'active-ghost' : ''}`}
+            onClick={() => {
+              if (zenMode) setZenMode(false);
+              else setShowLeftPanel((v) => !v);
+            }}
+            title="Panel de stills"
+          >
+            <PanelLeft size={15} />
+          </button>
+
+          <span className="brand-title">GradeSplit</span>
+
+          <nav className="nav-links" aria-label="Navegación principal">
+            <button
+              className={`nav-link ${workspaceView === 'viewer' ? 'active' : ''}`}
+              onClick={() => setWorkspaceView('viewer')}
+            >
+              Visor
+            </button>
+            <button
+              className={`nav-link ${workspaceView === 'batch' ? 'active' : ''}`}
+              onClick={() => setWorkspaceView('batch')}
+            >
+              Lote
+              {batchRefs.length > 0 && batchClips.length > 0 && (
+                <span className="nav-count">{batchClips.length}</span>
+              )}
+            </button>
+            <button
+              className={`nav-link ${workspaceView === 'powergrade' ? 'active' : ''}`}
+              onClick={() => setWorkspaceView('powergrade')}
+              title="Estudio visual de PowerGrades (Rec.709 / Log + LUTs locales de tu PC + Referencia)"
+            >
+              <GitBranch size={12} style={{ color: 'var(--accent)' }} />
+              PowerGrade
+            </button>
+          </nav>
+
+          {hotUpdateReady ? (
+            <button
+              className="btn btn-primary btn-sm"
+              style={{ borderRadius: 99, padding: '3px 10px' }}
+              onClick={() => window.electronAPI?.reloadLiveUpdate()}
+            >
+              Actualizar
+            </button>
+          ) : (
+            updateInfo && (
+              <button
+                className="btn btn-primary btn-sm"
+                style={{ borderRadius: 99, padding: '3px 10px' }}
+                onClick={() => window.electronAPI?.applyUpdate(updateInfo.installerPath)}
+              >
+                v{updateInfo.latestVersion}
+              </button>
+            )
+          )}
+        </div>
+
+        {/* Center: Clear Readable Mode Switcher */}
+        <div className="topbar-center">
+          {workspaceView === 'viewer' && (
+            <div className="seg-group" role="group" aria-label="Modo de comparación">
+              {MODE_ITEMS.map((item) => (
+                <button
+                  key={item.mode}
+                  className={`seg-btn ${config.mode === item.mode ? 'active' : ''}`}
+                  onClick={() => updateConfig({ mode: item.mode })}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Match %, Export, Cinema Mode, Inspector Toggle */}
+        <div className="topbar-right">
+          {similarityReport && workspaceView === 'viewer' && !(showRightPanel && inspectorTab === 'match') && (
+            <button
+              className="match-pill-btn"
+              onClick={() => {
+                setWorkspaceView('viewer');
+                setZenMode(false);
+                setShowRightPanel(true);
+                setInspectorTab('match');
+              }}
+              title="Abrir análisis de coincidencia y LUT 3D"
+            >
+              <span
+                className="match-pill-dot"
+                style={{
+                  backgroundColor:
+                    (postLutScore ?? similarityReport.overall) >= 82
+                      ? '#5fb878'
+                      : (postLutScore ?? similarityReport.overall) >= 66
+                        ? '#d8a35d'
+                        : '#d65a56',
+                }}
+              />
+              <span>{postLutScore ?? similarityReport.overall}%</span>
+            </button>
+          )}
+
+          <button
+            className="btn btn-ghost btn-icon"
+            disabled={!canExport}
+            onClick={handleCopyClipboard}
+            title="Copiar comparativa (Ctrl + C)"
+          >
+            <Copy size={14} />
+          </button>
+
+          <button
+            className="btn btn-primary btn-sm"
+            style={{ padding: '5px 12px' }}
+            disabled={!canExport || isExporting}
+            onClick={handleExport}
+          >
+            <Download size={13} />
+            <span>{isExporting ? '...' : 'Exportar'}</span>
+          </button>
+
+          <button
+            className={`btn btn-ghost btn-icon ${zenMode ? 'active-ghost' : ''}`}
+            onClick={() => setZenMode((v) => !v)}
+            title="Modo Cine (Tab)"
+          >
+            {zenMode ? <Minimize size={14} /> : <Maximize size={14} />}
+          </button>
+
+          <button
+            className={`btn btn-ghost btn-icon ${rightVisible ? 'active-ghost' : ''}`}
+            onClick={() => {
+              if (zenMode) setZenMode(false);
+              else setShowRightPanel((v) => !v);
+            }}
+            title="Inspector"
+          >
+            <PanelRight size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Workspace */}
+      <main className="workspace">
+        {workspaceView === 'powergrade' ? (
+          <PowerGradeStudio
+            gallery={gallery}
+            refLibrary={galleryRefs}
+            initialClipStill={finalStill ?? gallery[0] ?? null}
+            initialRefStill={refStill}
+            roi={roi}
+            baseLutSettings={lutSettings}
+            onLutSettingsChange={(patch) => setLutSettings((prev) => ({ ...prev, ...patch }))}
+            davinciLutDir={davinciLutDir}
+            isExporting={isPowerGradeExporting}
+            onLoadFileAsClip={() => handleBrowseSlot('final')}
+            onLoadFileAsRef={() => handleBrowseSlot('ref')}
+            onLoadRefFolder={handleLoadRefFolder}
+            onDropFilesAsClip={(files) => handleLoadFilesForSlot('final', files)}
+            onDropFilesAsRef={(files) => handleLoadFilesForSlot('ref', files)}
+            onExportPowerGrade={handleExportPowerGrade}
+            onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
+          />
+        ) : (
+          <>
+            {leftVisible && (
+              <LeftSidebar
+                onPullFromResolve={handlePullResolveFrame}
+                pullingSlot={pullingResolveSlot}
+                refStill={refStill}
+                finalStill={finalStill}
+                gallery={gallery}
+                presets={presets}
+                watchFolderPath={watchFolderPath}
+                onSelectSlot={handleBrowseSlot}
+                onDropSlot={handleLoadFilesForSlot}
+                onClearSlot={(slot) => (slot === 'ref' ? setRefStill(null) : setFinalStill(null))}
+                onAssignFromGallery={(slot, still) =>
+                  slot === 'ref' ? setRefStill(still) : setFinalStill(still)
+                }
+                onRemoveFromGallery={(id) => setGallery((prev) => prev.filter((item) => item.id !== id))}
+                onClearGallery={() => {
+                  setGallery([]);
+                  setBatchRefs([]);
+                  setBatchClips([]);
+                  setRefStill(null);
+                  setFinalStill(null);
+                  setPreviewLutActive(false);
+                  setExternalLut(null);
+                  setRoi(null);
+                  showToast({ message: 'Galería y sesión vaciadas.', type: 'info' }, 2500);
+                }}
+                onToggleWatchFolder={handleToggleWatchFolder}
+                onSaveProject={handleSaveProject}
+                onOpenProject={handleOpenProject}
+                onSwap={() => {
+                  setRefStill(finalStill);
+                  setFinalStill(refStill);
+                }}
+                onLoadDemo={handleLoadDemo}
+                onSavePreset={handleSavePreset}
+                onApplyPreset={handleApplyPreset}
+                onDeletePreset={(id) => {
+                  const updated = presets.filter((p) => p.id !== id);
+                  setPresets(updated);
+                  localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(updated));
+                }}
+              />
+            )}
+
+            {workspaceView === 'batch' ? (
+              <BatchMatchView
+                clientRefs={batchRefs}
+                clips={batchClips}
+                summary={batchSummary}
+                progress={batchProgress}
+                activeRefId={refStill?.id}
+                activeFinalId={finalStill?.id}
+                isBatchExporting={isBatchExporting}
+                onAddClientRefs={handleAddBatchClientRefs}
+                onAddClips={handleAddBatchClips}
+                onRemoveClientRef={(id) => setBatchRefs((prev) => prev.filter((item) => item.id !== id))}
+                onRemoveClip={(id) => setBatchClips((prev) => prev.filter((item) => item.id !== id))}
+                onClearClientRefs={() => setBatchRefs([])}
+                onClearClips={() => setBatchClips([])}
+                onInspectPair={handleInspectBatchPair}
+                onExportClipLut={handleExportClipLut}
+                onExportAllLutsToDaVinci={handleExportAllLutsToDaVinci}
+                onExportMasterLut={handleExportMasterProjectLut}
+                onExportBatchReport={handleExportBatchReport}
+                onExportContactSheet={handleExportContactSheet}
+                onExportBatchComparisons={handleExportBatchComparisons}
+              />
+            ) : (
+              <CanvasStage
+                refStill={displayedRefStill}
+                finalStill={displayedFinalStill}
+                watermark={watermark}
+                config={config}
+                surroundColor={surroundColor}
+                zoom={zoom}
+                quickPeek={quickPeek}
+                similarityPct={postLutScore ?? similarityReport?.overall ?? null}
+                showScopes={showScopes}
+                qcViewMode={qcViewMode}
+                showClipping={showClipping}
+                probeEnabled={probeEnabled}
+                guideOverlay={guideOverlay}
+                lutPreviewActive={Boolean(previewLutActive && lutPreviewStill)}
+                lutCompareMode={lutCompareMode}
+                roi={roi}
+                zenMode={zenMode}
+                onToggleScopes={() => setShowScopes((prev) => !prev)}
+                onQcViewModeChange={setQcViewMode}
+                onToggleClipping={() => setShowClipping((prev) => !prev)}
+                onToggleProbe={() => setProbeEnabled((prev) => !prev)}
+                onGuideChange={setGuideOverlay}
+                onLutCompareModeChange={setLutCompareMode}
+                onRoiChange={setRoi}
+                onSplitChange={(splitPosition) => updateConfig({ splitPosition })}
+                onZoomChange={setZoom}
+                onDropFiles={handleDropOnStage}
+                onBrowseBoth={() => handleBrowseSlot('ref')}
+                onLoadDemo={handleLoadDemo}
+              />
+            )}
+
+            {rightVisible && (
+              <RightInspector
+                matchTop={
+                  <VisorLightMatchBox
+                    finalLabel={finalStill?.name ?? null}
+                    suggestions={visorRefRanking.map((m) => ({ ...m, predictedPct: visorPredicted[m.still.id] }))}
+                    activeRefId={refStill?.id ?? null}
+                    onUseRef={setRefStill}
+                    lutSettings={lutSettings}
+                    onLutSettingsChange={(patch) => setLutSettings((s) => ({ ...s, ...patch }))}
+                    printLutStatus={visorPrintLutStatus}
+                  />
+                }
+                activeTab={inspectorTab}
+                onTabChange={setInspectorTab}
+                config={config}
+                surroundColor={surroundColor}
+                watermark={watermark}
+                similarityReport={similarityReport}
+                postLutScore={postLutScore}
+                lutSettings={lutSettings}
+                previewLutActive={previewLutActive}
+                lutCompareMode={lutCompareMode}
+                externalLutName={externalLut?.name ?? null}
+                externalLutStrength={externalLutStrength}
+                hasRoi={Boolean(roi)}
+                galleryRefCount={galleryRefs.length}
+                davinciLutDir={davinciLutDir}
+                outputWidth={exportLayout.canvasW}
+                outputHeight={exportLayout.canvasH}
+                canExport={canExport}
+                isExporting={isExporting}
+                videoProgress={videoProgress}
+                onChange={updateConfig}
+                onSurroundChange={setSurroundColor}
+                onLutSettingsChange={(patch) => setLutSettings((prev) => ({ ...prev, ...patch }))}
+                onTogglePreviewLut={setPreviewLutActive}
+                onLutCompareModeChange={setLutCompareMode}
+                onLoadExternalLut={handleLoadExternalLut}
+                onClearExternalLut={() => setExternalLut(null)}
+                onExternalLutStrengthChange={setExternalLutStrength}
+                onClearRoi={() => setRoi(null)}
+                onPickDaVinciLutDir={handlePickDaVinciLutDir}
+                onResetConfig={() => {
+                  setConfig(DEFAULT_CONFIG);
+                  showToast({ message: 'Ajustes restablecidos.', type: 'info' }, 2000);
+                }}
+                onBrowseWatermark={handleBrowseWatermark}
+                onClearWatermark={() => setWatermark(null)}
+                onExport={handleExport}
+                onCopyClipboard={handleCopyClipboard}
+                onExportVideoWipe={handleExportVideoWipe}
+                onExportLut={handleExportLut}
+                onOpenPowerGrade={() => setWorkspaceView('powergrade')}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Quick Name Modal for saving LUT directly into DaVinci IGUALAR */}
+      {pendingLutSave && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setPendingLutSave(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setPendingLutSave(null);
+          }}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <span>Guardar LUT 3D en DaVinci Resolve</span>
+              <button className="btn btn-ghost btn-icon" onClick={() => setPendingLutSave(null)}>
+                ×
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="field-row">
+                <span className="field-label-row">Nombre de la LUT</span>
+                <div className="lut-name-input-wrap">
+                  <input
+                    type="text"
+                    className="text-input"
+                    autoFocus
+                    onFocus={(e) => e.currentTarget.select()}
+                    value={pendingLutSave.fileName}
+                    onChange={(e) => setPendingLutSave({ ...pendingLutSave, fileName: e.target.value })}
+                    onKeyDown={async (e) => {
+                      if (e.key === 'Enter' && pendingLutSave.fileName.trim()) {
+                        const data = pendingLutSave;
+                        setPendingLutSave(null);
+                        await executeSaveCubeLut(data.fileName, data.content, true, data.label);
+                      } else if (e.key === 'Escape') {
+                        setPendingLutSave(null);
+                      }
+                    }}
+                  />
+                  <span className="lut-ext-pill">.cube</span>
+                </div>
+              </div>
+              <div className="davinci-lut-dir-box">
+                <div className="field-label-row">
+                  <span style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}>Carpeta destino</span>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '1px 6px', fontSize: 10 }}
+                    onClick={handlePickDaVinciLutDir}
+                  >
+                    Cambiar
+                  </button>
+                </div>
+                <div className="davinci-lut-dir-path" title={davinciLutDir || ''}>
+                  {davinciLutDir}
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  const data = pendingLutSave;
+                  setPendingLutSave(null);
+                  await executeSaveCubeLut(data.fileName, data.content, false, data.label);
+                }}
+              >
+                Otra carpeta...
+              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn btn-sm" onClick={() => setPendingLutSave(null)}>
+                  Cancelar
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  disabled={!pendingLutSave.fileName.trim()}
+                  onClick={async () => {
+                    const data = pendingLutSave;
+                    setPendingLutSave(null);
+                    await executeSaveCubeLut(data.fileName, data.content, true, data.label);
+                  }}
+                >
+                  <Download size={13} />
+                  Guardar LUT
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className={`toast ${toast.type}`}>
+          <span>{toast.message}</span>
+          {toast.filePath && window.electronAPI && (
+            <button
+              className="btn btn-sm"
+              onClick={() => window.electronAPI?.showInFolder(toast.filePath!)}
+            >
+              <FolderOpen size={12} />
+              Mostrar
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

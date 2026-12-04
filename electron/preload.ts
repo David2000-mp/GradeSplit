@@ -1,0 +1,78 @@
+import { contextBridge, ipcRenderer } from 'electron';
+
+contextBridge.exposeInMainWorld('electronAPI', {
+  openStillDialog: (title: string) => ipcRenderer.invoke('dialog:openStill', title),
+  openRefFolderDialog: (title?: string) => ipcRenderer.invoke('dialog:openImageFolder', title),
+  openLogoDialog: () => ipcRenderer.invoke('dialog:openLogo'),
+  readFileByPath: (filePath: string) => ipcRenderer.invoke('fs:readFile', filePath),
+  saveExportDialog: (options: {
+    defaultName: string;
+    format: 'png' | 'jpeg';
+    bytes: Uint8Array;
+    sidecars?: Array<{ suffix: string; bytes?: Uint8Array; text?: string }>;
+  }) => ipcRenderer.invoke('dialog:saveExport', options),
+  saveLutDialog: (options: {
+    defaultName: string;
+    content: string;
+    preferredDir?: string;
+  }) => ipcRenderer.invoke('dialog:saveLut', options),
+  detectDaVinciLutDir: () => ipcRenderer.invoke('davinci:detectLutDir'),
+  pickFolder: (title?: string, defaultPath?: string) =>
+    ipcRenderer.invoke('dialog:pickFolder', title, defaultPath),
+  saveLutDirect: (options: {
+    folderPath: string;
+    fileName: string;
+    content: string;
+    createSubfolder?: boolean;
+  }) => ipcRenderer.invoke('davinci:saveLutDirect', options),
+  showInFolder: (filePath: string) => ipcRenderer.invoke('shell:showInFolder', filePath),
+  getPreloadedStills: () => ipcRenderer.invoke('session:getPreloadedStills'),
+  getUpdateInfo: () => ipcRenderer.invoke('app:getUpdateInfo'),
+  reloadLiveUpdate: () => ipcRenderer.invoke('app:reloadLiveUpdate'),
+  applyUpdate: (installerPath: string) => ipcRenderer.invoke('app:applyUpdate', installerPath),
+  writeClipboardPng: (bytes: Uint8Array) => ipcRenderer.invoke('clipboard:writePng', bytes),
+  openCubeLutDialog: (preferredDir?: string) => ipcRenderer.invoke('dialog:openCubeLut', preferredDir),
+  saveBinaryDialog: (options: {
+    title: string;
+    defaultName: string;
+    ext: string;
+    filterName: string;
+    bytes: Uint8Array;
+  }) => ipcRenderer.invoke('dialog:saveBinary', options),
+  batchWriteFiles: (options: {
+    folderPath?: string;
+    dialogTitle?: string;
+    files: Array<{ fileName: string; bytes?: Uint8Array; text?: string }>;
+  }) => ipcRenderer.invoke('batch:writeFiles', options),
+  startWatchFolder: (folderPath: string) => ipcRenderer.invoke('watch:start', folderPath),
+  stopWatchFolder: () => ipcRenderer.invoke('watch:stop'),
+  onWatchNewStill: (
+    callback: (file: { filePath: string; name: string; buffer: Uint8Array; size: number }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { filePath: string; name: string; buffer: Uint8Array; size: number }
+    ) => callback(payload);
+    ipcRenderer.on('watch:newStill', listener);
+    return () => ipcRenderer.removeListener('watch:newStill', listener);
+  },
+  saveProjectDialog: (options: { defaultName: string; json: string }) =>
+    ipcRenderer.invoke('project:save', options),
+  openProjectDialog: () => ipcRenderer.invoke('project:open'),
+  scanLocalLuts: (extraDirs?: string[]) => ipcRenderer.invoke('lut:scanLibrary', extraDirs),
+  readLutTextByPath: (filePath: string) => ipcRenderer.invoke('lut:readText', filePath),
+  openVideoDialog: () => ipcRenderer.invoke('dialog:openVideo'),
+  openVideoByPath: (filePath: string) => ipcRenderer.invoke('video:openByPath', filePath),
+  extractVideoFrameFfmpeg: (options: { filePath: string; timeSec: number; maxWidth?: number }) =>
+    ipcRenderer.invoke('video:extractFrameFfmpeg', options),
+  probeVideoFfmpeg: (filePath: string) => ipcRenderer.invoke('video:probeFfmpeg', filePath),
+  installDaVinciScript: (options: { fileName: string; scriptContent: string }) =>
+    ipcRenderer.invoke('davinci:installScript', options),
+  getDaVinciBridgeStatus: () => ipcRenderer.invoke('davinci:bridgeStatus'),
+  sendGradeToDaVinci: (req: unknown) => ipcRenderer.invoke('davinci:bridgeSendGrade', req),
+  restoreDaVinciVersion: (options: { versionName?: string; resetAll?: boolean }) =>
+    ipcRenderer.invoke('davinci:bridgeRestoreVersion', options),
+  captureDaVinciTemplate: () => ipcRenderer.invoke('davinci:bridgeCaptureTemplate'),
+  exportDaVinciCurrentFrame: () => ipcRenderer.invoke('davinci:bridgeExportCurrentFrame'),
+  getDaVinciSyncHistory: () => ipcRenderer.invoke('davinci:bridgeHistory'),
+});

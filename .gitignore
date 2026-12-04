@@ -1,0 +1,22 @@
+# Dependencies & build output
+node_modules/
+dist/
+dist-electron/
+release/
+
+# Compiled test bundles (rebuilt by the npm test:* scripts)
+scripts/*.cjs
+
+# Generated reports / images from the test suites
+test_output/
+
+# Personal session photos and third-party film reference stills (private / copyrighted).
+# The installer bundles this folder from your local copy; it is not part of the source.
+session_stills/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

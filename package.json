@@ -1,0 +1,81 @@
+{
+  "name": "gradesplit",
+  "version": "2.7.0",
+  "description": "Aplicación de escritorio para comparar stills de corrección de color y exportar comparativas",
+  "author": "GradeSplit",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && npm run build:electron && electron . --dev\"",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json && node -e \"require('fs').copyFileSync('electron/resolve_bridge.py','dist-electron/resolve_bridge.py')\"",
+    "build": "npm run build:renderer && npm run build:electron",
+    "start": "npm run build && electron .",
+    "pack:win": "electron-builder --win",
+    "dist:win": "npm run build && electron-builder --win",
+    "test:color": "esbuild scripts/runColorBenchmark.ts --bundle --platform=node --outfile=scripts/runColorBenchmark.cjs && node scripts/runColorBenchmark.cjs",
+    "test:pipeline": "esbuild scripts/runFivePhotoValidation.ts --bundle --platform=node --outfile=scripts/runFivePhotoValidation.cjs && node scripts/runFivePhotoValidation.cjs",
+    "test:resolve": "esbuild scripts/runResolveValidationSuite.ts --bundle --platform=node --outfile=scripts/runResolveValidationSuite.cjs && node scripts/runResolveValidationSuite.cjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "utif2": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.gradesplit.app",
+    "productName": "GradeSplit",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "dist-electron/resolve_bridge.py"
+    ],
+    "extraResources": [
+      {
+        "from": "session_stills",
+        "to": "session_stills"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  }
+}
