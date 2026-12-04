@@ -526,7 +526,12 @@ export async function exportDaVinciCurrentFrameForParity(): Promise<{
   const outDir = path.join(getBridgeDataDir(), 'parity_captures');
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, `resolve_live_${Date.now()}.png`);
-  const res = await runBridgeCli('export_current_frame', { outPath }, 15000);
+  let res = await runBridgeCli('export_current_frame', { outPath }, 15000);
+  if (!res?.ok && !res?.connected) {
+    // Resolve intermittently refuses scriptapp() (e.g. another client polling it): one short retry
+    await new Promise((r) => setTimeout(r, 800));
+    res = await runBridgeCli('export_current_frame', { outPath }, 15000);
+  }
   if (!res || !res.ok || !res.stillPath || !fs.existsSync(res.stillPath)) {
     return {
       ok: false,

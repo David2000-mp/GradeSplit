@@ -84,14 +84,30 @@ def connect_resolve():
 
 def _parse_tc_to_frames(tc_str, fps):
     try:
-        parts = str(tc_str).replace(";", ":").split(":")
+        tc = str(tc_str)
+        parts = tc.replace(";", ":").split(":")
         if len(parts) != 4:
             return None
         hh, mm, ss, ff = [int(x) for x in parts]
         nominal = max(1, int(round(float(fps) or 24)))
-        return ((hh * 3600) + (mm * 60) + ss) * nominal + ff
+        frames = ((hh * 3600) + (mm * 60) + ss) * nominal + ff
+        # Drop-frame (";" separator, 29.97/59.94): labels skip 2/4 numbers each minute except every 10th.
+        # Ignoring it put the playhead 216 frames (3.6 s) late at hour 1 on 59.94 Sony clips.
+        if ";" in tc and nominal in (30, 60):
+            drop = 2 if nominal == 30 else 4
+            total_minutes = hh * 60 + mm
+            frames -= drop * (total_minutes - total_minutes // 10)
+        return frames
     except Exception:
         return None
+
+
+def _selftest_drop_frame():
+    # 01:00:00;00 @ 59.94 DF = 215784 real frames (60 fps nominal * 3600 - 4 * 54 dropped per hour)
+    assert _parse_tc_to_frames("01:00:00;00", 59.94) == 215784
+    assert _parse_tc_to_frames("00:01:00;04", 59.94) == 3600  # first label after the 4 skipped ones
+    assert _parse_tc_to_frames("00:10:00;00", 29.97) == 17982
+    assert _parse_tc_to_frames("01:00:02:12", 23.976) == (3602 * 24 + 12)  # non-drop unchanged
 
 
 def read_template_meta(template_path):

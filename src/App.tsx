@@ -440,37 +440,81 @@ export default function App() {
   // Visor: pull the frame currently on DaVinci Resolve's viewer (rendered with its grade) into Ref or Final
   const [pullingResolveSlot, setPullingResolveSlot] = useState<'ref' | 'final' | null>(null);
   const handlePullResolveFrame = useCallback(
-    async (slot: 'ref' | 'final') => {
+    async (slot: 'ref' | 'final', following = false): Promise<boolean> => {
       const api = window.electronAPI;
-      if (!api?.exportDaVinciCurrentFrame) return;
+      if (!api?.exportDaVinciCurrentFrame) return false;
       setPullingResolveSlot(slot);
       try {
         const cap = await api.exportDaVinciCurrentFrame();
         if (!cap.ok || !cap.bytes) {
+          if (following) return false; // follow mode retries on the next poll; no toast storm
           showToast({
             message: cap.connected
               ? `Resolve no devolvió el cuadro${cap.error ? `: ${cap.error}` : '.'} Abre la página Color y vuelve a intentarlo.`
               : 'DaVinci Resolve no está abierto o no responde.',
             type: 'error',
           });
-          return;
+          return false;
         }
         const loaded = await loadStillFromBytes({
           bytes: cap.bytes,
           name: `${(cap.clipName ?? 'Resolve').replace(/\.[^.]+$/, '')} @ ${cap.timecode ?? 'cuadro'}.png`,
         });
-        addToGallery([loaded]);
+        if (!following) addToGallery([loaded]); // followed frames replace Final without filling the gallery
         if (slot === 'final') setFinalStill(loaded);
         else setRefStill(loaded);
-        showToast({ message: `Cuadro de Resolve cargado${cap.timecode ? ` (${cap.timecode})` : ''}.`, type: 'success' }, 2500);
+        if (!following) {
+          showToast({ message: `Cuadro de Resolve cargado${cap.timecode ? ` (${cap.timecode})` : ''}.`, type: 'success' }, 2500);
+        }
+        return true;
       } catch (err) {
-        showToast({ message: err instanceof Error ? err.message : 'No se pudo traer el cuadro de Resolve.', type: 'error' });
+        if (!following) showToast({ message: err instanceof Error ? err.message : 'No se pudo traer el cuadro de Resolve.', type: 'error' });
+        return false;
       } finally {
         setPullingResolveSlot(null);
       }
     },
     [addToGallery, showToast]
   );
+
+  // Visor "Seguir Resolve": poll the read-only bridge status; when the clip or playhead changes and then stays
+  // put for two polls (so playback doesn't trigger a capture storm), pull that frame as Final.
+  const [followResolve, setFollowResolve] = useState(false);
+  const followKeyRef = useRef('');
+  const followPendingRef = useRef('');
+  const followBusyRef = useRef(false);
+  useEffect(() => {
+    if (!followResolve || workspaceView !== 'viewer' || !window.electronAPI?.getDaVinciBridgeStatus) return;
+    let stopped = false;
+    followKeyRef.current = '';
+    followPendingRef.current = '';
+    const tick = async () => {
+      if (stopped || document.hidden || followBusyRef.current) return;
+      followBusyRef.current = true;
+      try {
+        const st = await window.electronAPI!.getDaVinciBridgeStatus();
+        if (stopped || !st.connected || !(st.clipUniqueId || st.clipName)) return;
+        const key = `${st.clipUniqueId ?? st.clipName}@${st.timecode ?? ''}`;
+        if (key === followKeyRef.current) return;
+        if (key !== followPendingRef.current) {
+          followPendingRef.current = key;
+          return;
+        }
+        // only remember the frame once it really arrived: a refused export must be retried next poll
+        if (await handlePullResolveFrame('final', true)) followKeyRef.current = key;
+      } catch {
+        // bridge hiccup: try again on the next poll
+      } finally {
+        followBusyRef.current = false;
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => void tick(), 1500);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [followResolve, workspaceView, handlePullResolveFrame]);
 
   // DaVinci Watch Folder listener
   useEffect(() => {
@@ -1653,6 +1697,8 @@ export default function App() {
             {leftVisible && (
               <LeftSidebar
                 onPullFromResolve={handlePullResolveFrame}
+                followResolve={followResolve}
+                onToggleFollowResolve={() => setFollowResolve((v) => !v)}
                 pullingSlot={pullingResolveSlot}
                 refStill={refStill}
                 finalStill={finalStill}

@@ -3755,3 +3755,39 @@ input[type='range']::-webkit-slider-thumb:hover {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Visor: follow DaVinci Resolve toggle */
+.follow-resolve-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: color 0.14s, border-color 0.14s, background-color 0.14s;
+}
+.follow-resolve-btn:hover { color: var(--text-primary); }
+.follow-resolve-btn.on {
+  color: var(--success);
+  border-color: rgba(95, 184, 120, 0.45);
+  background: rgba(95, 184, 120, 0.08);
+}
+.follow-resolve-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.follow-resolve-btn.on .follow-resolve-dot {
+  background: var(--success);
+  animation: gsPulse 1.6s ease-in-out infinite;
+}
+@keyframes gsPulse {
+  50% { opacity: 0.35; }
+}
