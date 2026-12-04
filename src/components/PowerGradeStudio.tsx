@@ -97,6 +97,7 @@ import {
   rankReferencesForClip,
 } from '../engine/referenceMatcher';
 import { usePrintFilmLut } from './usePrintFilmLut';
+import { NodeOrderPanel } from './NodeOrderPanel';
 import { useSceneProfilesReady } from './useSceneProfilesReady';
 import {
   ChromaticSeparationConfig,
@@ -261,6 +262,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [refSortMode, setRefSortMode] = useState<'affinity' | 'name'>('affinity');
   const [achievableById, setAchievableById] = useState<Record<string, number>>({});
   const [showTools, setShowTools] = useState(false);
+  const [showNodeOrder, setShowNodeOrder] = useState(false);
 
   // Direct Video Clip Scrubber State (HTML5 + Pro FFmpeg)
   const [videoState, setVideoState] = useState<LoadedVideoState | null>(null);
@@ -2918,7 +2920,29 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         <div className="pg-nodebar">
           <div className="pg-nodebar-head">
             <span title="Clic: editar nodo · Casilla: bypass">Nodos</span>
+            <button
+              className="text-link-btn"
+              style={{ fontSize: 10.5 }}
+              onClick={() => {
+                setShowNodeOrder((v) => !v);
+                void refreshBridgeStatus(false); // fresh read of the clip's nodes in Resolve
+              }}
+              aria-expanded={showNodeOrder}
+              title="Recomienda el orden de los nodos de tu grade en Resolve según buenas prácticas (solo lectura)"
+            >
+              Revisar orden
+            </button>
           </div>
+
+          {showNodeOrder && (
+            <NodeOrderPanel
+              nodes={bridgeStatus?.nodeDetails}
+              clipName={bridgeStatus?.clipName}
+              version={bridgeStatus?.currentVersion}
+              loading={bridgeChecking}
+              onClose={() => setShowNodeOrder(false)}
+            />
+          )}
 
           <div className="pg-node-chain">
             <div className="pg-io-pill">CLIP</div>
