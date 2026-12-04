@@ -998,10 +998,47 @@ ipcMain.handle('lut:readText', async (_event, filePath: string) => {
 });
 
 // Helper: Detect camera brand/model & exact Log color space from ffprobe metadata + filename
+// Sony writes the real picture profile into a sidecar "<clip>M01.XML" (the MP4 itself only says "XAVC").
+function readSonySidecar(filePath: string): { gamma?: string; primaries?: string; model?: string } | null {
+  const dir = path.dirname(filePath);
+  const base = path.basename(filePath, path.extname(filePath));
+  for (const name of [`${base}M01.XML`, `${base}M01.xml`]) {
+    const p = path.join(dir, name);
+    try {
+      if (!fs.existsSync(p)) continue;
+      const xml = fs.readFileSync(p, 'utf-8').slice(0, 64 * 1024);
+      return {
+        gamma: xml.match(/CaptureGammaEquation"\s+value="([^"]+)"/)?.[1],
+        primaries: xml.match(/CaptureColorPrimaries"\s+value="([^"]+)"/)?.[1],
+        model: xml.match(/modelName="([^"]+)"/)?.[1],
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function detectCameraFromProbe(
   filePath: string,
   parsed: any
 ): { detectedCamera?: string; detectedInputSpace?: string; cameraLutHint?: string } {
+  const sony = readSonySidecar(filePath);
+  if (sony?.gamma) {
+    const model = sony.model ? `Sony ${sony.model}` : 'Sony';
+    if (/s-?log3/i.test(sony.gamma)) {
+      const gamut = /cine/i.test(sony.primaries || '') ? 'S-Gamut3.Cine' : sony.primaries || 'S-Gamut3';
+      return { detectedCamera: `${model} (S-Log3 / ${gamut})`, detectedInputSpace: 'slog3', cameraLutHint: 'sony' };
+    }
+    if (/s-?log2/i.test(sony.gamma)) {
+      return { detectedCamera: `${model} (S-Log2)`, detectedInputSpace: 'generic_log', cameraLutHint: 'sony' };
+    }
+    if (/hlg|bt2100|2100/i.test(sony.gamma)) {
+      return { detectedCamera: `${model} (HLG)`, cameraLutHint: 'sony' }; // no HLG input profile: leave space to the user
+    }
+    // S-Cinetone / Rec.709 / Still: already display-referred, must NOT be treated as Log
+    return { detectedCamera: `${model} (${sony.gamma})`, detectedInputSpace: 'rec709', cameraLutHint: 'sony' };
+  }
   const fmtTags = parsed?.format?.tags ?? {};
   const stream = parsed?.streams?.[0] ?? {};
   const stTags = stream?.tags ?? {};
@@ -1014,6 +1051,8 @@ function detectCameraFromProbe(
     fmtTags.encoder,
     fmtTags.comment,
     fmtTags.title,
+    fmtTags.major_brand, // e.g. "XAVC" on Sony bodies whose files are just named C0001.MP4
+    fmtTags.compatible_brands,
     stTags.handler_name,
     stTags.encoder,
     stream.color_primaries,

@@ -1984,15 +1984,35 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     return sortedRefCandidates;
   }, [refSortMode, refAffinityRanking, sortedRefCandidates]);
 
-  // Official DJI D-Log M LUT shortcut (Node 01 CST) when installed in DaVinci Resolve LUT root
-  const officialDjiDlogMLut = useMemo(() => {
+  // Official camera conversion LUT (Log -> Rec.709) for the active profile, linkable on Node 01 CST.
+  // Used to be DJI-only, so Sony S-Log3 clips never offered "Sony S-Log3 to REC709 - S-Gamut3.Cine".
+  const officialCameraLut = useMemo(() => {
     if (!library) return null;
-    return (
-      library.items.find(
-        (it) => /dji/i.test(it.name) && /d-?log\s*m/i.test(it.name) && /709/i.test(it.name)
-      ) ?? null
+    const patterns: Partial<Record<InputColorSpaceId, { brand: string; all: RegExp[]; not?: RegExp }>> = {
+      dlog_m: { brand: 'DJI', all: [/dji/i, /d-?log\s*m/i, /709/i] },
+      dlog: { brand: 'DJI', all: [/dji/i, /d-?log(?!\s*m)/i, /709/i] },
+      // our slog3 is S-Gamut3.Cine: never pick plain S-Gamut3, nor SLog2-709 (not standard Rec.709 output)
+      slog3: { brand: 'Sony', all: [/s-?log\s*3/i, /709/i], not: /(s-?gamut3(?![.\s_-]*cine)|slog2-709)/i },
+      vlog: { brand: 'Panasonic', all: [/v-?log/i, /709/i] },
+      clog3: { brand: 'Canon', all: [/c-?log\s*3/i, /709/i] },
+      logc3: { brand: 'ARRI', all: [/log-?c(?!\s*4)/i, /709/i] },
+      logc4: { brand: 'ARRI', all: [/log-?c\s*4/i, /709/i] },
+      bmdfilm5: { brand: 'Blackmagic', all: [/(gen\s*5|film\s*gen5|bmdfilm)/i, /709/i] },
+      applelog: { brand: 'Apple', all: [/apple\s*log/i, /709/i] },
+      redlog3g10: { brand: 'RED', all: [/log3g10/i, /709/i] },
+    };
+    const pat = patterns[inputSpace];
+    if (!pat) return null;
+    // technical conversion only: skip creative overlays / looks / film emulations
+    const creative = /(overlay|lbs|kodak|fuji|film|2383|3513|look|creative|teal|orange)/i;
+    const hits = library.items.filter(
+      (it) => pat.all.every((re) => re.test(it.name)) && !creative.test(it.name) && !(pat.not && pat.not.test(it.name))
     );
-  }, [library]);
+    if (hits.length === 0) return null;
+    // prefer the plain brand conversion ("Sony S-Log3 to REC709 - Sony S-Gamut3.Cine") and shortest name
+    hits.sort((a, b) => Number(!new RegExp(pat.brand, 'i').test(b.name)) - Number(!new RegExp(pat.brand, 'i').test(a.name)) || a.name.length - b.name.length);
+    return { brand: pat.brand, item: hits[0] };
+  }, [library, inputSpace]);
 
   const handleStageDrop = useCallback(
     async (files: File[]) => {
@@ -3076,7 +3096,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                       ))}
                     </select>
 
-                    {inputSpace === 'dlog_m' && officialDjiDlogMLut && (
+                    {officialCameraLut && (
                       <div
                         style={{
                           display: 'flex',
@@ -3090,14 +3110,14 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                           fontSize: 10.5,
                         }}
                       >
-                        <span style={{ color: '#bcd6f0' }}>Curva 10-bit DJI calibrada activa</span>
+                        <span style={{ color: '#bcd6f0' }}>Curva {officialCameraLut.brand} calibrada activa</span>
                         <button
                           className="text-link active-accent"
                           style={{ fontSize: 10, whiteSpace: 'nowrap' }}
-                          onClick={() => handleSelectCustomCstLut(officialDjiDlogMLut)}
-                          title={`Enlazar ${officialDjiDlogMLut.name} directamente en Nodo 01 CST`}
+                          onClick={() => handleSelectCustomCstLut(officialCameraLut.item)}
+                          title={`Enlazar ${officialCameraLut.item.name} directamente en Nodo 01 CST`}
                         >
-                          Usar LUT oficial DJI
+                          Usar LUT oficial {officialCameraLut.brand}
                         </button>
                       </div>
                     )}
