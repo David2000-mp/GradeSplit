@@ -1147,6 +1147,239 @@ def cmd_export_current_frame(payload):
     }
 
 
+def _frames_to_tc(frames, fps, drop):
+    """Inverse of _parse_tc_to_frames (absolute timeline frame -> timecode label, drop-frame aware)."""
+    nominal = max(1, int(round(float(fps) or 24)))
+    frames = max(0, int(frames))
+    if drop and nominal in (30, 60):
+        d = 2 if nominal == 30 else 4
+        per10 = nominal * 600 - d * 9
+        per1 = nominal * 60 - d
+        tens, rem = divmod(frames, per10)
+        frames += d * 9 * tens + (d * ((rem - d) // per1) if rem > d else 0)
+    ff = frames % nominal
+    ss = (frames // nominal) % 60
+    mm = (frames // (nominal * 60)) % 60
+    hh = frames // (nominal * 3600)
+    return f"{hh:02d}:{mm:02d}:{ss:02d}{';' if drop else ':'}{ff:02d}"
+
+
+def _selftest_frames_to_tc():
+    for tc, fps in (("01:00:00;00", 59.94), ("00:01:00;04", 59.94), ("00:10:00;00", 29.97),
+                    ("01:23:45;12", 29.97), ("01:00:02:12", 23.976), ("00:09:59;59", 59.94)):
+        assert _frames_to_tc(_parse_tc_to_frames(tc, fps), fps, ";" in tc) == tc, tc
+
+
+def _timeline_video_items(timeline):
+    """Every video item with media (not titles/generators), in timeline order, de-duplicated."""
+    out, seen = [], set()
+    try:
+        ntracks = int(timeline.GetTrackCount("video") or 0)
+    except Exception:
+        ntracks = 0
+    for t in range(1, ntracks + 1):
+        for it in (timeline.GetItemListInTrack("video", t) or []):
+            try:
+                uid = it.GetUniqueId()
+                if uid in seen or not it.GetMediaPoolItem():
+                    continue
+                seen.add(uid)
+                out.append((int(it.GetStart() or 0), t, it))
+            except Exception:
+                pass
+    out.sort(key=lambda x: (x[0], x[1]))
+    return [(t, it) for _, t, it in out]
+
+
+def _item_grade_summary(item):
+    """(numNodes, hasGrade): one empty node with no LUT and no tools counts as ungraded."""
+    try:
+        g = item.GetNodeGraph()
+        n = int(g.GetNumNodes() or 0) if g else 0
+    except Exception:
+        return 0, False
+    if n > 1:
+        return n, True
+    has = False
+    try:
+        has = bool(g.GetLUT(1))
+    except Exception:
+        pass
+    if not has:
+        try:
+            tools = g.GetToolsInNode(1)
+            has = bool(tools)
+        except Exception:
+            pass
+    return n, has
+
+
+def cmd_timeline_frames(payload):
+    """Exports the graded frame (as Resolve renders it) at the middle of each timeline clip.
+    Moves the playhead, and always puts it back where it was. Never changes any grade."""
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+    pm = resolve_app.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    timeline = project.GetCurrentTimeline() if project else None
+    if not timeline:
+        return {"ok": False, "connected": True, "error": "No hay timeline activa en DaVinci Resolve."}
+
+    out_dir = str(payload.get("outDir") or "").strip()
+    if not out_dir:
+        return {"ok": False, "connected": True, "error": "Falta outDir."}
+    os.makedirs(out_dir, exist_ok=True)
+    start = max(0, int(payload.get("start") or 0))
+    count = max(1, int(payload.get("count") or 6))
+
+    items = _timeline_video_items(timeline)
+    try:
+        fps = float((timeline.GetSettings() or {}).get("timelineFrameRate") or 24)
+    except Exception:
+        fps = 24.0
+    original_tc = timeline.GetCurrentTimecode()
+    drop = ";" in str(original_tc or "")
+
+    rows = []
+    try:
+        for idx in range(start, min(len(items), start + count)):
+            track, it = items[idx]
+            row = {"index": idx, "track": track, "name": None, "uniqueId": None, "filePath": None,
+                   "timecode": None, "stillPath": None, "numNodes": 0, "hasGrade": False, "version": None, "error": None}
+            try:
+                row["name"] = it.GetName()
+                row["uniqueId"] = it.GetUniqueId()
+                mpi = it.GetMediaPoolItem()
+                props = mpi.GetClipProperty() if mpi else {}
+                if isinstance(props, dict):
+                    row["filePath"] = props.get("File Path") or None
+                row["numNodes"], row["hasGrade"] = _item_grade_summary(it)
+                cv = it.GetCurrentVersion()
+                if isinstance(cv, dict):
+                    row["version"] = cv.get("versionName")
+                mid = int(it.GetStart() or 0) + max(0, int(it.GetDuration() or 1) // 2)
+                tc = _frames_to_tc(mid, fps, drop)
+                row["timecode"] = tc
+                if not timeline.SetCurrentTimecode(tc):
+                    row["error"] = "No se pudo mover el cabezal."
+                else:
+                    still = os.path.join(out_dir, f"tl_{idx:04d}.png")
+                    if os.path.exists(still):
+                        os.remove(still)
+                    if project.ExportCurrentFrameAsStill(still) and os.path.isfile(still):
+                        row["stillPath"] = still
+                    else:
+                        row["error"] = "Resolve no exportó el cuadro (¿página Color abierta?)."
+            except Exception as ex:
+                row["error"] = str(ex)
+            rows.append(row)
+    finally:
+        try:
+            if original_tc:
+                timeline.SetCurrentTimecode(original_tc)
+        except Exception:
+            pass
+
+    return {"ok": True, "connected": True, "timelineName": timeline.GetName(), "total": len(items),
+            "fps": fps, "items": rows}
+
+
+def cmd_list_powergrades(payload):
+    """Exports every PowerGrade still (image + .drx) so GradeSplit can compare their looks. Read-only."""
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+    pm = resolve_app.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    gallery = project.GetGallery() if project else None
+    if not gallery:
+        return {"ok": False, "connected": True, "error": "No se pudo acceder a la galería de Resolve."}
+    out_dir = str(payload.get("outDir") or "").strip()
+    if not out_dir:
+        return {"ok": False, "connected": True, "error": "Falta outDir."}
+    os.makedirs(out_dir, exist_ok=True)
+    limit = int(payload.get("limit") or 200)
+
+    rows = []
+    for a, alb in enumerate(gallery.GetGalleryPowerGradeAlbums() or []):
+        try:
+            album = gallery.GetAlbumName(alb) or f"PowerGrades {a + 1}"
+        except Exception:
+            album = f"PowerGrades {a + 1}"
+        for i, still in enumerate(alb.GetStills() or []):
+            if len(rows) >= limit:
+                break
+            try:
+                label = alb.GetLabel(still) or ""
+            except Exception:
+                label = ""
+            prefix = f"pg_{a:02d}_{i:03d}"
+            for f in os.listdir(out_dir):
+                if f.startswith(prefix):
+                    try:
+                        os.remove(os.path.join(out_dir, f))
+                    except Exception:
+                        pass
+            row = {"album": album, "label": label or f"{album} {i + 1}", "png": None, "drx": None}
+            try:
+                alb.ExportStills([still], out_dir, prefix, "png")
+                alb.ExportStills([still], out_dir, prefix, "drx")
+            except Exception as ex:
+                row["error"] = str(ex)
+            for f in sorted(os.listdir(out_dir)):
+                if f.startswith(prefix):
+                    low = f.lower()
+                    if low.endswith(".png") and not row["png"]:
+                        row["png"] = os.path.join(out_dir, f)
+                    elif low.endswith(".drx") and not row["drx"]:
+                        row["drx"] = os.path.join(out_dir, f)
+            rows.append(row)
+    return {"ok": True, "connected": True, "powergrades": rows}
+
+
+def cmd_apply_drx_item(payload):
+    """Applies a PowerGrade (.drx) to one timeline clip in a NEW version; the clip's grade stays in its own version."""
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+    pm = resolve_app.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    timeline = project.GetCurrentTimeline() if project else None
+    if not timeline:
+        return {"ok": False, "connected": True, "error": "No hay timeline activa en DaVinci Resolve."}
+    item_id = str(payload.get("itemId") or "")
+    drx = str(payload.get("drxPath") or "")
+    if not drx or not os.path.isfile(drx):
+        return {"ok": False, "connected": True, "error": "No se encontró el .drx del PowerGrade."}
+    item = next((it for _, it in _timeline_video_items(timeline) if it.GetUniqueId() == item_id), None)
+    if not item:
+        return {"ok": False, "connected": True, "error": "El clip ya no está en la timeline."}
+
+    previous = None
+    try:
+        cv = item.GetCurrentVersion()
+        previous = cv.get("versionName") if isinstance(cv, dict) else None
+    except Exception:
+        pass
+    base = "".join(c if c.isalnum() or c in "_-" else "_" for c in str(payload.get("versionName") or "GS_PG"))[:24] or "GS_PG"
+    existing = item.GetVersionNameList(0) or []
+    cand, n = base, 2
+    while cand in existing:
+        cand = f"{base}_{n}"
+        n += 1
+    if not item.AddVersion(cand, 0):
+        return {"ok": False, "connected": True, "error": f"No se pudo crear una versión nueva; no se tocó '{previous}'."}
+    try:
+        item.LoadVersionByName(cand, 0)
+    except Exception:
+        pass
+    graph = item.GetNodeGraph()
+    ok = bool(graph and graph.ApplyGradeFromDRX(drx, 0))
+    return {"ok": ok, "connected": True, "clipName": item.GetName(), "previousVersion": previous, "activeVersion": cand,
+            "error": None if ok else "Resolve no aplicó el .drx (la versión nueva quedó con el grade anterior)."}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cmd", required=True)
@@ -1169,6 +1402,12 @@ def main():
             res = cmd_capture_template_drx(payload)
         elif args.cmd == "export_current_frame":
             res = cmd_export_current_frame(payload)
+        elif args.cmd == "timeline_frames":
+            res = cmd_timeline_frames(payload)
+        elif args.cmd == "list_powergrades":
+            res = cmd_list_powergrades(payload)
+        elif args.cmd == "apply_drx_item":
+            res = cmd_apply_drx_item(payload)
         else:
             res = {"ok": False, "error": f"Comando desconocido: {args.cmd}"}
         emit(res)

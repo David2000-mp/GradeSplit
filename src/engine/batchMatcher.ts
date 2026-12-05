@@ -1,5 +1,6 @@
 import { LoadedStill } from '../types';
 import { ColorSimilarityReport, computeColorSimilarity } from './colorSimilarity';
+import { rankReferencesForClip } from './referenceMatcher';
 import { compileMatchLut3D, LutMatchSettings, serializeLut3DToCube } from './lutGenerator';
 
 export interface BatchClipMatch {
@@ -8,6 +9,8 @@ export interface BatchClipMatch {
   bestReport: ColorSimilarityReport;
   avgAllRefs: number;
   allRefScores: Array<{ refId: string; refName: string; score: number }>;
+  /** how alike clip and reference are in light and scene (what decides the pairing) */
+  affinityPct: number;
 }
 
 export interface BatchMatchSummary {
@@ -25,19 +28,39 @@ export interface BatchMatchSummary {
  */
 /** Pairs one clip with its closest client reference (one unit of work, so callers can chunk). */
 export function matchBatchClip(clientRefs: LoadedStill[], clip: LoadedStill): BatchClipMatch {
-  let bestRef = clientRefs[0];
+  // Pair by light and scene (same criterion as the Visor selector), not by whichever look the clip already
+  // resembles: a flat or wrongly graded clip must still get the reference shot in the same conditions.
+  const top = rankReferencesForClip(clip, clientRefs, 1).matches[0];
+  const bestRef = top?.still ?? clientRefs[0];
   let bestReport: ColorSimilarityReport | null = null;
   const allRefScores: Array<{ refId: string; refName: string; score: number }> = [];
   for (const ref of clientRefs) {
     const rep = computeColorSimilarity(ref, clip);
     allRefScores.push({ refId: ref.id, refName: ref.name, score: rep.overall });
-    if (!bestReport || rep.overall > bestReport.overall) {
-      bestReport = rep;
-      bestRef = ref;
-    }
+    if (ref.id === bestRef.id) bestReport = rep;
   }
   const avgAllRefs = Math.round(allRefScores.reduce((acc, s) => acc + s.score, 0) / allRefScores.length);
-  return { clip, bestRef, bestReport: bestReport!, avgAllRefs, allRefScores };
+  return { clip, bestRef, bestReport: bestReport ?? computeColorSimilarity(bestRef, clip), avgAllRefs, allRefScores, affinityPct: top?.affinityPct ?? 0 };
+}
+
+const CAMERA_BRANDS: Array<[string, RegExp]> = [
+  ['sony', /sony|s-?log|xavc|ilce|\bfx[369]\b|\ba7s?(?:iii|iv|\b)/i],
+  ['dji', /dji|d-?log/i],
+  ['canon', /canon|c-?log/i],
+  ['panasonic', /panasonic|lumix|v-?log/i],
+  ['nikon', /nikon|n-?log/i],
+  ['fujifilm', /fuji|f-?log/i],
+  ['blackmagic', /blackmagic|bmpcc|braw/i],
+  ['arri', /arri|log-?c/i],
+  ['red', /\bred\b|redwide|log3g10/i],
+  ['apple', /iphone|apple log/i],
+  ['gopro', /gopro/i],
+];
+
+/** Camera brand named in a file name / PowerGrade name, or null when none is named. */
+export function cameraBrandOf(text: string): string | null {
+  for (const [brand, re] of CAMERA_BRANDS) if (re.test(text)) return brand;
+  return null;
 }
 
 export function summarizeBatch(items: BatchClipMatch[]): BatchMatchSummary {

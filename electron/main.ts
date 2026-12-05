@@ -6,6 +6,9 @@ import {
   captureDaVinci10NodeTemplate,
   DaVinciBridgeSendRequest,
   exportDaVinciCurrentFrameForParity,
+  readTimelineFrames,
+  listDaVinciPowerGrades,
+  applyPowerGradeToItem,
   getDaVinciBridgeStatus,
   readSyncHistory,
   restoreDaVinciVersion,
@@ -1416,6 +1419,12 @@ ipcMain.handle('davinci:bridgeCaptureTemplate', async () => {
 ipcMain.handle('davinci:bridgeExportCurrentFrame', async () => {
   return exportDaVinciCurrentFrameForParity();
 });
+
+ipcMain.handle('davinci:timelineFrames', async (_event, start: number, count: number) => readTimelineFrames(start, count));
+ipcMain.handle('davinci:listPowerGrades', async () => listDaVinciPowerGrades());
+ipcMain.handle('davinci:applyPowerGradeToItem', async (_event, options: { itemId: string; drxPath: string; versionName: string }) =>
+  applyPowerGradeToItem(options)
+);
 
 ipcMain.handle('davinci:bridgeHistory', async () => {
   return readSyncHistory();

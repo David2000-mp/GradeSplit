@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Download,
   Eye,
+  Film,
   FileText,
   FolderOutput,
   FolderPlus,
@@ -12,7 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { LoadedStill } from '../types';
+import { LoadedStill, TimelineFrameItem } from '../types';
 import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
 
 interface BatchMatchViewProps {
@@ -36,6 +37,15 @@ interface BatchMatchViewProps {
   onExportBatchReport: () => void;
   onExportContactSheet: () => void;
   onExportBatchComparisons: () => void;
+  timelineInfo?: Record<string, TimelineFrameItem>;
+  timelineProgress?: { done: number; total: number } | null;
+  onReadTimeline?: () => void;
+  powerGradeCount?: number;
+  readingPowerGrades?: boolean;
+  onReadPowerGrades?: () => void;
+  /** by clip id */
+  pgSuggestions?: Record<string, { label: string; album: string; score: number }>;
+  onApplyPowerGrade?: (match: BatchClipMatch) => void;
 }
 
 type SortMode = 'worst-first' | 'best-first' | 'original';
@@ -67,6 +77,14 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onExportBatchReport,
   onExportContactSheet,
   onExportBatchComparisons,
+  timelineInfo = {},
+  timelineProgress = null,
+  onReadTimeline,
+  powerGradeCount = 0,
+  readingPowerGrades = false,
+  onReadPowerGrades,
+  pgSuggestions = {},
+  onApplyPowerGrade,
 }) => {
   const [sortMode, setSortMode] = useState<SortMode>('worst-first');
   const [dragRefOver, setDragRefOver] = useState(false);
@@ -144,6 +162,17 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                 <FolderPlus size={12} />
                 Cargar refs
               </button>
+              {onReadPowerGrades && (
+                <button
+                  className="btn btn-sm"
+                  onClick={onReadPowerGrades}
+                  disabled={readingPowerGrades}
+                  title="Lee los PowerGrades de la galería de Resolve y busca el más parecido a cada referencia"
+                >
+                  <Layers size={12} />
+                  {readingPowerGrades ? 'Leyendo…' : powerGradeCount ? `PowerGrades · ${powerGradeCount}` : 'PowerGrades'}
+                </button>
+              )}
               {clientRefs.length > 0 && (
                 <button
                   className="btn btn-ghost btn-icon"
@@ -205,8 +234,21 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
               <span className="badge-format">{clips.length}</span>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
+              {onReadTimeline && (
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={onReadTimeline}
+                  disabled={Boolean(timelineProgress)}
+                  title="Trae un cuadro de cada clip de la línea de tiempo de Resolve, tal como se ve con su grade. Mueve el cabezal y lo devuelve a su sitio."
+                >
+                  <Film size={12} />
+                  {timelineProgress
+                    ? `Leyendo ${timelineProgress.done}/${timelineProgress.total || '…'}`
+                    : 'Leer timeline'}
+                </button>
+              )}
               <button
-                className="btn btn-sm btn-primary"
+                className="btn btn-sm"
                 onClick={() => clipsInputRef.current?.click()}
               >
                 <FolderPlus size={12} />
@@ -353,6 +395,10 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
           <div className="batch-results-list">
             {sortedItems.map((item) => {
               const score = item.bestReport.overall;
+              const tl = timelineInfo[item.clip.id];
+              const pg = pgSuggestions[item.clip.id];
+              // suggest a PowerGrade only when its look is clearly closer to the reference than the clip is now
+              const showPg = pg && pg.score >= 65 && pg.score >= score + 5;
               const isSelected =
                 activeFinalId === item.clip.id && activeRefId === item.bestRef.id;
               return (
@@ -380,7 +426,8 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                         {item.clip.name}
                       </strong>
                       <span className="batch-ref-link">
-                        emparejado con <strong>{item.bestRef.name}</strong>
+                        emparejado con <strong>{item.bestRef.name}</strong> · luz {item.affinityPct}%
+                        {tl && !tl.hasGrade ? ' · sin grade' : ''}
                       </span>
                     </div>
                     <div className="batch-row-sub">
@@ -388,10 +435,28 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                       {item.bestReport.colorBalanceScore}% · Sat {item.bestReport.saturationScore}% · ΔE{' '}
                       {item.bestReport.meanDeltaE}
                     </div>
-                    <div className="batch-row-tip">
-                      <Sparkles size={11} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }} />
-                      <span>{item.bestReport.suggestions[0]}</span>
-                    </div>
+                    {showPg ? (
+                      <div className="batch-row-tip">
+                        <Layers size={11} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }} />
+                        <span>
+                          PowerGrade <strong>{pg.label}</strong> ({pg.album}) · {pg.score}%
+                        </span>
+                        {tl?.uniqueId && onApplyPowerGrade && (
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => onApplyPowerGrade(item)}
+                            title="Lo aplica a este clip en una versión nueva de Resolve; tu grade actual queda en su versión"
+                          >
+                            Aplicar
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="batch-row-tip">
+                        <Sparkles size={11} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }} />
+                        <span>{item.bestReport.suggestions[0]}</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Match Score Badge */}
@@ -426,10 +491,14 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                     <button
                       className="btn btn-sm"
                       onClick={() => onExportClipLut(item)}
-                      title={`Exportar LUT 3D (.cube) exacta para igualar ${item.clip.name} hacia ${item.bestRef.name}`}
+                      title={
+                        tl?.hasGrade
+                          ? `LUT de salida: va en un nodo al final de tu grade y lleva ${item.clip.name} hacia ${item.bestRef.name}`
+                          : `LUT 3D (.cube) para igualar ${item.clip.name} hacia ${item.bestRef.name}`
+                      }
                     >
                       <Download size={12} />
-                      .cube
+                      {tl?.hasGrade ? 'LUT salida' : '.cube'}
                     </button>
                   </div>
                 </div>

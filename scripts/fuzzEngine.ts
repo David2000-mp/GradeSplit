@@ -5,6 +5,7 @@ import { applyPhotochemicalStagesRgb, DEFAULT_PHOTOCHEMICAL_LAB, rec709G24ToCine
 import { applyInputCstRgb, applyDwgToRec709Rgb, applyInputCstToDwgRgb, INPUT_COLOR_SPACES } from '../src/engine/colorSpaceEngine';
 import { adviseNodeOrder } from '../src/engine/nodeOrderAdvisor';
 import { lutContentTag } from '../src/engine/powerGradeEngine';
+import { cameraBrandOf } from '../src/engine/batchMatcher';
 
 let fail = 0;
 const report = (name: string, ok: boolean, detail = '') => {
@@ -137,6 +138,21 @@ try {
   const a = lutContentTag(['LUT_3D_SIZE 2\n0 0 0\n', 'x']);
   report('carpeta de LUT: misma huella con el mismo contenido', a === lutContentTag(['LUT_3D_SIZE 2\n0 0 0\n', 'x']) && /^[0-9a-f]{6}$/.test(a));
   report('carpeta de LUT: huella distinta si cambia un valor o el reparto', a !== lutContentTag(['LUT_3D_SIZE 2\n0 0 1\n', 'x']) && a !== lutContentTag(['LUT_3D_SIZE 2\n0 0 0\nx']));
+}
+
+// 8. Camera brand in names (PowerGrade suggestions must not cross brands)
+{
+  const cases: Array<[string, string | null]> = [
+    ['F:\\IG\\Video_1074803968_DJI_20261121184629_0212_D.MP4', 'dji'],
+    ['G:\\UMA\\CLIP\\C3082.MP4', null],
+    ['SONY', 'sony'],
+    ['A7 IV SLog3', 'sony'],
+    ['EDICION MIA 3', null],
+    ['REF_12_4d8349b98a7e', null],
+    ['FILMY REC709', null],
+  ];
+  const bad = cases.filter(([t, b]) => cameraBrandOf(t) !== b).map(([t, b]) => `${t} → ${cameraBrandOf(t)} (esperado ${b})`);
+  report('marca de cámara en nombres', bad.length === 0, bad.join('; '));
 }
 
 console.log(fail ? `\n${fail} FALLO(S)` : '\nTODO EL FUZZ PASÓ');

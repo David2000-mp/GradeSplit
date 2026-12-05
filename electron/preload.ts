@@ -75,4 +75,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   captureDaVinciTemplate: () => ipcRenderer.invoke('davinci:bridgeCaptureTemplate'),
   exportDaVinciCurrentFrame: () => ipcRenderer.invoke('davinci:bridgeExportCurrentFrame'),
   getDaVinciSyncHistory: () => ipcRenderer.invoke('davinci:bridgeHistory'),
+  readTimelineFrames: (start: number, count: number) => ipcRenderer.invoke('davinci:timelineFrames', start, count),
+  listDaVinciPowerGrades: () => ipcRenderer.invoke('davinci:listPowerGrades'),
+  applyPowerGradeToItem: (options: { itemId: string; drxPath: string; versionName: string }) =>
+    ipcRenderer.invoke('davinci:applyPowerGradeToItem', options),
 });

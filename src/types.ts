@@ -357,6 +357,43 @@ export interface ElectronAPI {
     error?: string;
   }>;
   getDaVinciSyncHistory: () => Promise<DaVinciSyncRecord[]>;
+  readTimelineFrames?: (start: number, count: number) => Promise<{
+    ok: boolean;
+    connected: boolean;
+    total?: number;
+    timelineName?: string;
+    items?: TimelineFrameItem[];
+    error?: string;
+  }>;
+  listDaVinciPowerGrades?: () => Promise<{
+    ok: boolean;
+    connected: boolean;
+    powergrades?: Array<{ album: string; label: string; drxPath: string | null; bytes?: Uint8Array }>;
+    error?: string;
+  }>;
+  applyPowerGradeToItem?: (options: { itemId: string; drxPath: string; versionName: string }) => Promise<{
+    ok: boolean;
+    connected: boolean;
+    clipName?: string;
+    previousVersion?: string | null;
+    activeVersion?: string;
+    error?: string | null;
+  }>;
+}
+
+/** One clip of the Resolve timeline, as read by the bridge (frame = graded, as Resolve renders it). */
+export interface TimelineFrameItem {
+  index: number;
+  track: number;
+  name: string | null;
+  uniqueId: string | null;
+  filePath: string | null;
+  timecode: string | null;
+  numNodes: number;
+  hasGrade: boolean;
+  version: string | null;
+  bytes?: Uint8Array;
+  error?: string | null;
 }
 
 export type DaVinciSendMode =

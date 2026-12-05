@@ -24,6 +24,7 @@ import {
   ProjectFileData,
   SavedPreset,
   DaVinciBridgeStatus,
+  TimelineFrameItem,
 } from './types';
 import {
   createDemoStillPair,
@@ -60,6 +61,7 @@ import {
   BatchMatchSummary,
 } from './engine/batchMatcher';
 import { BatchMatchView } from './components/BatchMatchView';
+import { cameraBrandOf } from './engine/batchMatcher';
 import {
   applyExternalLutToStill,
   applyLut3DToStill,
@@ -1047,6 +1049,149 @@ export default function App() {
     setWorkspaceView('viewer');
   }, []);
 
+
+  // ---- Lote ↔ Resolve: read the timeline's graded frames, and the project's PowerGrades ----
+  const [timelineInfo, setTimelineInfo] = useState<Record<string, TimelineFrameItem>>({});
+  const [timelineProgress, setTimelineProgress] = useState<{ done: number; total: number } | null>(null);
+  const handleReadTimeline = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.readTimelineFrames || timelineProgress) return;
+    setTimelineProgress({ done: 0, total: 0 });
+    const loaded: LoadedStill[] = [];
+    const info: Record<string, TimelineFrameItem> = {};
+    let failed = 0;
+    try {
+      let total = Infinity;
+      for (let start = 0; start < total; start += 6) {
+        const res = await api.readTimelineFrames(start, 6);
+        if (!res.ok) {
+          showToast({ message: res.connected ? res.error ?? 'Resolve no devolvió la línea de tiempo.' : 'DaVinci Resolve no está abierto o no responde.', type: 'error' });
+          break;
+        }
+        total = res.total ?? 0;
+        for (const it of res.items ?? []) {
+          if (!it.bytes) {
+            failed++;
+            continue;
+          }
+          const still = {
+            ...(await loadStillFromBytes({ bytes: it.bytes, name: `${(it.name ?? 'Clip').replace(/\.[^.]+$/, '')} @ ${it.timecode ?? ''}.png` })),
+            format: 'RESOLVE',
+          };
+          const { bytes: _b, ...meta } = it;
+          info[still.id] = meta;
+          loaded.push(still);
+        }
+        setTimelineProgress({ done: Math.min(total, start + 6), total });
+      }
+      if (loaded.length) {
+        setTimelineInfo(info);
+        setBatchClips(loaded);
+        showToast({
+          message: `${loaded.length} clips leídos de Resolve${failed ? ` (${failed} sin cuadro)` : ''}. El cabezal volvió a su sitio.`,
+          type: failed ? 'info' : 'success',
+        }, 4000);
+      }
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'No se pudo leer la línea de tiempo.', type: 'error' });
+    } finally {
+      setTimelineProgress(null);
+    }
+  }, [timelineProgress, showToast]);
+
+  const [powerGrades, setPowerGrades] = useState<Array<{ still: LoadedStill; label: string; album: string; drxPath: string | null }>>([]);
+  const [readingPowerGrades, setReadingPowerGrades] = useState(false);
+  const handleReadPowerGrades = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.listDaVinciPowerGrades) return;
+    setReadingPowerGrades(true);
+    try {
+      const res = await api.listDaVinciPowerGrades();
+      if (!res.ok) {
+        showToast({ message: res.connected ? res.error ?? 'Resolve no devolvió los PowerGrades.' : 'DaVinci Resolve no está abierto o no responde.', type: 'error' });
+        return;
+      }
+      const list: typeof powerGrades = [];
+      for (const pg of res.powergrades ?? []) {
+        if (!pg.bytes || !pg.drxPath) continue; // without a still there is no look to compare
+        list.push({ still: await loadStillFromBytes({ bytes: pg.bytes, name: `${pg.label}.png` }), label: pg.label, album: pg.album, drxPath: pg.drxPath });
+      }
+      setPowerGrades(list);
+      const skipped = (res.powergrades?.length ?? 0) - list.length;
+      showToast({ message: `${list.length} PowerGrades leídos${skipped ? ` (${skipped} sin imagen, no se pueden comparar)` : ''}.`, type: 'success' }, 4000);
+    } finally {
+      setReadingPowerGrades(false);
+    }
+  }, [showToast]);
+
+  // PowerGrade looks ranked for each reference (refs × PowerGrades), computed in slices so the UI stays responsive
+  type PgCandidate = { label: string; album: string; score: number; drxPath: string };
+  const [pgRanking, setPgRanking] = useState<Record<string, PgCandidate[]>>({});
+  useEffect(() => {
+    if (!powerGrades.length || !batchRefs.length) {
+      setPgRanking({});
+      return;
+    }
+    let cancelled = false;
+    const out: Record<string, PgCandidate[]> = {};
+    const pairs = batchRefs.flatMap((r) => powerGrades.map((pg) => [r, pg] as const));
+    let k = 0;
+    const step = () => {
+      if (cancelled) return;
+      const t0 = performance.now();
+      while (k < pairs.length && performance.now() - t0 < 12) {
+        const [ref, pg] = pairs[k++];
+        const score = computeColorSimilarity(ref, pg.still).overall;
+        (out[ref.id] ??= []).push({ label: pg.label, album: pg.album, score, drxPath: pg.drxPath! });
+      }
+      if (k < pairs.length) window.setTimeout(step, 0);
+      else {
+        for (const id in out) out[id].sort((a, b) => b.score - a.score);
+        setPgRanking(out);
+      }
+    };
+    step();
+    return () => {
+      cancelled = true;
+    };
+  }, [powerGrades, batchRefs]);
+
+  // Per clip: the best-ranked PowerGrade for its reference whose name doesn't belong to another camera brand
+  // (a "SONY" PowerGrade usually carries a Sony input transform and would break a DJI clip).
+  const pgSuggestions = useMemo(() => {
+    const out: Record<string, PgCandidate> = {};
+    for (const m of batchSummary.items) {
+      const tl = timelineInfo[m.clip.id];
+      const clipBrand = cameraBrandOf(`${tl?.filePath ?? ''} ${tl?.name ?? ''} ${m.clip.name}`);
+      const pick = (pgRanking[m.bestRef.id] ?? []).find((c) => {
+        const b = cameraBrandOf(`${c.album} ${c.label}`);
+        return !b || !clipBrand || b === clipBrand;
+      });
+      if (pick) out[m.clip.id] = pick;
+    }
+    return out;
+  }, [batchSummary.items, timelineInfo, pgRanking]);
+
+  const handleApplyPowerGrade = useCallback(
+    async (match: BatchClipMatch) => {
+      const item = timelineInfo[match.clip.id];
+      const pg = pgSuggestions[match.clip.id];
+      if (!item?.uniqueId || !pg || !window.electronAPI?.applyPowerGradeToItem) return;
+      const res = await window.electronAPI.applyPowerGradeToItem({
+        itemId: item.uniqueId,
+        drxPath: pg.drxPath,
+        versionName: `GS_PG_${pg.label}`,
+      });
+      showToast(
+        res.ok
+          ? { message: `"${pg.label}" aplicado a ${res.clipName ?? 'el clip'} en la versión ${res.activeVersion}. Tu grade sigue en "${res.previousVersion ?? 'la versión anterior'}".`, type: 'success' }
+          : { message: res.error ?? 'Resolve no aplicó el PowerGrade.', type: 'error' },
+        6000
+      );
+    },
+    [timelineInfo, pgSuggestions, showToast]
+  );
+
   const handleExportClipLut = useCallback(
     async (match: BatchClipMatch) => {
       const cleanTitle =
@@ -1773,7 +1918,10 @@ export default function App() {
                 onRemoveClientRef={(id) => setBatchRefs((prev) => prev.filter((item) => item.id !== id))}
                 onRemoveClip={(id) => setBatchClips((prev) => prev.filter((item) => item.id !== id))}
                 onClearClientRefs={() => setBatchRefs([])}
-                onClearClips={() => setBatchClips([])}
+                onClearClips={() => {
+                  setBatchClips([]);
+                  setTimelineInfo({});
+                }}
                 onInspectPair={handleInspectBatchPair}
                 onExportClipLut={handleExportClipLut}
                 onExportAllLutsToDaVinci={handleExportAllLutsToDaVinci}
@@ -1781,6 +1929,14 @@ export default function App() {
                 onExportBatchReport={handleExportBatchReport}
                 onExportContactSheet={handleExportContactSheet}
                 onExportBatchComparisons={handleExportBatchComparisons}
+                timelineInfo={timelineInfo}
+                timelineProgress={timelineProgress}
+                onReadTimeline={window.electronAPI?.readTimelineFrames ? handleReadTimeline : undefined}
+                powerGradeCount={powerGrades.length}
+                readingPowerGrades={readingPowerGrades}
+                onReadPowerGrades={window.electronAPI?.listDaVinciPowerGrades ? handleReadPowerGrades : undefined}
+                pgSuggestions={pgSuggestions}
+                onApplyPowerGrade={handleApplyPowerGrade}
               />
             ) : (
               <CanvasStage

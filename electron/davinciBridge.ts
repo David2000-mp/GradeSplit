@@ -571,3 +571,86 @@ export async function exportDaVinciCurrentFrameForParity(): Promise<{
     };
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Timeline scan + PowerGrade library (Lote ↔ Resolve)
+// ---------------------------------------------------------------------------------------------
+
+export interface TimelineFrameItem {
+  index: number;
+  track: number;
+  name: string | null;
+  uniqueId: string | null;
+  filePath: string | null;
+  timecode: string | null;
+  numNodes: number;
+  hasGrade: boolean;
+  version: string | null;
+  bytes?: Uint8Array;
+  error?: string | null;
+}
+
+const readAndDelete = (p: string | null | undefined): Uint8Array | undefined => {
+  if (!p || !fs.existsSync(p)) return undefined;
+  const raw = fs.readFileSync(p);
+  try { fs.unlinkSync(p); } catch { /* ignore */ }
+  return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+};
+
+/** Graded frames (as Resolve renders them) at the middle of timeline clips [start, start+count). Restores the playhead. */
+export async function readTimelineFrames(start: number, count: number): Promise<{
+  ok: boolean;
+  connected: boolean;
+  total?: number;
+  timelineName?: string;
+  items?: TimelineFrameItem[];
+  error?: string;
+}> {
+  const outDir = path.join(getBridgeDataDir(), 'timeline_frames');
+  fs.mkdirSync(outDir, { recursive: true });
+  const n = Math.max(1, Math.min(12, Math.floor(count) || 6));
+  const res = await runBridgeCli('timeline_frames', { outDir, start: Math.max(0, Math.floor(start) || 0), count: n }, 15000 + n * 6000);
+  if (!res?.ok) return { ok: false, connected: Boolean(res?.connected), error: res?.error || 'Resolve no devolvió la línea de tiempo.' };
+  const items: TimelineFrameItem[] = (res.items || []).map((it: TimelineFrameItem & { stillPath?: string }) => {
+    const { stillPath, ...rest } = it;
+    return { ...rest, bytes: readAndDelete(stillPath) };
+  });
+  return { ok: true, connected: true, total: res.total, timelineName: res.timelineName, items };
+}
+
+const powerGradeDir = () => path.join(getBridgeDataDir(), 'powergrades');
+
+/** Every PowerGrade in the project's gallery, with its still image (if Resolve has one) and its .drx. */
+export async function listDaVinciPowerGrades(): Promise<{
+  ok: boolean;
+  connected: boolean;
+  powergrades?: Array<{ album: string; label: string; drxPath: string | null; bytes?: Uint8Array }>;
+  error?: string;
+}> {
+  const outDir = powerGradeDir();
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  const res = await runBridgeCli('list_powergrades', { outDir, limit: 200 }, 120000);
+  if (!res?.ok) return { ok: false, connected: Boolean(res?.connected), error: res?.error || 'Resolve no devolvió los PowerGrades.' };
+  return {
+    ok: true,
+    connected: true,
+    powergrades: (res.powergrades || []).map((p: { album: string; label: string; png?: string; drx?: string }) => ({
+      album: p.album,
+      label: p.label,
+      drxPath: p.drx || null,
+      bytes: readAndDelete(p.png),
+    })),
+  };
+}
+
+/** Applies a listed PowerGrade to one timeline clip, always in a new version. */
+export async function applyPowerGradeToItem(options: { itemId: string; drxPath: string; versionName: string }) {
+  // only .drx files this app exported from the gallery (the path comes from the renderer)
+  const dir = path.resolve(powerGradeDir()) + path.sep;
+  const drx = path.resolve(String(options.drxPath || ''));
+  if (!drx.startsWith(dir) || !/\.drx$/i.test(drx) || !fs.existsSync(drx)) {
+    return { ok: false, connected: true, error: 'PowerGrade no válido: vuelve a leer los PowerGrades.' };
+  }
+  return runBridgeCli('apply_drx_item', { itemId: options.itemId, drxPath: drx, versionName: options.versionName }, 30000);
+}
