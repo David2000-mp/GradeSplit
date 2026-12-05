@@ -1,6 +1,6 @@
 {
   "name": "gradesplit",
-  "version": "2.7.5",
+  "version": "2.7.6",
   "description": "Aplicación de escritorio para comparar stills de corrección de color y exportar comparativas",
   "author": "GradeSplit",
   "main": "dist-electron/main.js",

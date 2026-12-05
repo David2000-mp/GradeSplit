@@ -219,8 +219,9 @@ function findBridgeScriptPath(): string {
     'dist-electron',
     'resolve_bridge.py'
   );
+  // the installed app uses its own bridge; the workspace copy is for development runs only
   const candidates = [
-    liveWorkspaceScript,
+    ...(app.isPackaged ? [] : [liveWorkspaceScript]),
     path.join(__dirname.replace(/app\.asar/i, 'app.asar.unpacked'), 'resolve_bridge.py'),
     path.join(__dirname, 'resolve_bridge.py'),
     path.join(__dirname, '..', 'electron', 'resolve_bridge.py'),

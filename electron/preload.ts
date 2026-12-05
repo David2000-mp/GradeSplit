@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPreloadedStills: () => ipcRenderer.invoke('session:getPreloadedStills'),
   getUpdateInfo: () => ipcRenderer.invoke('app:getUpdateInfo'),
   reloadLiveUpdate: () => ipcRenderer.invoke('app:reloadLiveUpdate'),
-  applyUpdate: (installerPath: string) => ipcRenderer.invoke('app:applyUpdate', installerPath),
+  applyUpdate: () => ipcRenderer.invoke('app:applyUpdate'),
   writeClipboardPng: (bytes: Uint8Array) => ipcRenderer.invoke('clipboard:writePng', bytes),
   openCubeLutDialog: (preferredDir?: string) => ipcRenderer.invoke('dialog:openCubeLut', preferredDir),
   saveBinaryDialog: (options: {

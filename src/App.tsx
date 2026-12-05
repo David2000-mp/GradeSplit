@@ -458,10 +458,13 @@ export default function App() {
           });
           return false;
         }
-        const loaded = await loadStillFromBytes({
-          bytes: cap.bytes,
-          name: `${(cap.clipName ?? 'Resolve').replace(/\.[^.]+$/, '')} @ ${cap.timecode ?? 'cuadro'}.png`,
-        });
+        const loaded = {
+          ...(await loadStillFromBytes({
+            bytes: cap.bytes,
+            name: `${(cap.clipName ?? 'Resolve').replace(/\.[^.]+$/, '')} @ ${cap.timecode ?? 'cuadro'}.png`,
+          })),
+          format: 'RESOLVE', // lets "Seguir" tell Resolve frames from stills the user loaded
+        };
         if (!following) addToGallery([loaded]); // followed frames replace Final without filling the gallery
         if (slot === 'final') setFinalStill(loaded);
         else setRefStill(loaded);
@@ -489,6 +492,8 @@ export default function App() {
   const followKeyRef = useRef('');
   const followPendingRef = useRef('');
   const followBusyRef = useRef(false);
+  const finalStillRef = useRef(finalStill);
+  finalStillRef.current = finalStill;
   useEffect(() => {
     if (workspaceView === 'powergrade' || !window.electronAPI?.getDaVinciBridgeStatus) return;
     const visorFollow = followResolve && workspaceView === 'viewer';
@@ -503,6 +508,9 @@ export default function App() {
         if (stopped) return;
         setResolveStatus(st);
         if (!visorFollow || !st.connected || !(st.clipUniqueId || st.clipName)) return;
+        // never replace a Final the user loaded by hand; only an empty slot or a previous Resolve frame
+        const fin = finalStillRef.current;
+        if (fin && fin.format !== 'RESOLVE') return;
         const key = `${st.clipUniqueId ?? st.clipName}@${st.timecode ?? ''}`;
         if (key === followKeyRef.current) return;
         if (key !== followPendingRef.current) {
@@ -1587,7 +1595,7 @@ export default function App() {
               <button
                 className="btn btn-primary btn-sm"
                 style={{ borderRadius: 99, padding: '3px 10px' }}
-                onClick={() => window.electronAPI?.applyUpdate(updateInfo.installerPath)}
+                onClick={() => window.electronAPI?.applyUpdate()}
               >
                 v{updateInfo.latestVersion}
               </button>

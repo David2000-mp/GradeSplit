@@ -245,7 +245,7 @@ export interface ElectronAPI {
     isPortable: boolean;
   }>;
   reloadLiveUpdate: () => Promise<{ ok: boolean }>;
-  applyUpdate: (installerPath: string) => Promise<{ ok: boolean; error?: string }>;
+  applyUpdate: () => Promise<{ ok: boolean; error?: string }>;
   writeClipboardPng: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   openCubeLutDialog: (
     preferredDir?: string

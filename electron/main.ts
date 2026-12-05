@@ -31,7 +31,15 @@ const watchKnownFiles = new Set<string>();
 const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
 
 const UPDATE_RELEASE_DIR = 'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\release';
+// The installed app must run what its installer shipped. The dev workspace UI is only used for unpackaged
+// runs: before, an installed app silently loaded whatever was last built in the workspace.
 const LIVE_DIST_INDEX = 'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\dist\\index.html';
+const useLiveDist = () => !app.isPackaged && fs.existsSync(LIVE_DIST_INDEX);
+const MAX_RENDERER_RECOVERIES = 3;
+let rendererRecoveries = 0;
+
+// Tests can run an isolated profile (own single-instance lock, preferences and caches): GRADESPLIT_PROFILE=<dir>
+if (process.env.GRADESPLIT_PROFILE) app.setPath('userData', process.env.GRADESPLIT_PROFILE);
 let loadedDistMtime = 0;
 
 function compareSemver(a: string, b: string): number {
@@ -112,8 +120,8 @@ function createWindow() {
   const isDev = process.argv.includes('--dev');
   if (isDev) {
     mainWindow.loadURL('http://localhost:5173');
-  } else if (fs.existsSync(LIVE_DIST_INDEX)) {
-    // Live-update path: automatically loads latest compiled UI without reinstalling
+  } else if (useLiveDist()) {
+    // Development only: load the latest compiled UI from the workspace
     loadedDistMtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
     mainWindow.loadFile(LIVE_DIST_INDEX);
   } else {
@@ -128,13 +136,21 @@ function createWindow() {
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error('[GradeSplit] Renderer crashed:', details.reason);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (fs.existsSync(LIVE_DIST_INDEX)) {
-        mainWindow.loadFile(LIVE_DIST_INDEX);
-      } else {
-        mainWindow.reload();
-      }
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    // bounded: a renderer that keeps crashing must not reload forever
+    if (rendererRecoveries >= MAX_RENDERER_RECOVERIES) {
+      dialog.showErrorBox('GradeSplit', `La interfaz se cerró ${rendererRecoveries + 1} veces seguidas (${details.reason}). Reinicia GradeSplit.`);
+      return;
     }
+    rendererRecoveries++;
+    if (useLiveDist()) mainWindow.loadFile(LIVE_DIST_INDEX);
+    else mainWindow.reload();
+  });
+
+  // Never open new windows or navigate away from the app's own UI
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://') && !url.startsWith('http://localhost:5173')) event.preventDefault();
   });
 
   mainWindow.on('closed', () => {
@@ -150,7 +166,21 @@ process.on('uncaughtException', (err) => {
   console.error('[GradeSplit] Uncaught exception:', err);
 });
 
+// One GradeSplit at a time: several instances each polled Resolve and made it refuse scripting calls
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return; // second instance: the first one was focused, this one is quitting
   // Handle gradesplit-media://local?path=... with HTTP Range support for instant video scrubbing
   protocol.handle('gradesplit-media', async (request) => {
     try {
@@ -323,9 +353,13 @@ ipcMain.handle('dialog:openLogo', async () => {
   };
 });
 
+const READABLE_STILL = /\.(png|jpe?g|webp|tiff?|bmp|dpx|exr)$/i;
+const MAX_STILL_BYTES = 768 * 1024 * 1024;
 ipcMain.handle('fs:readFile', async (_event, filePath: string) => {
-  if (!filePath || !fs.existsSync(filePath)) return null;
+  // Only stills, and never a whole multi-GB video into memory (that can take the app down)
+  if (!filePath || !READABLE_STILL.test(filePath) || !fs.existsSync(filePath)) return null;
   const stat = fs.statSync(filePath);
+  if (!stat.isFile() || stat.size > MAX_STILL_BYTES) return null;
   const data = fs.readFileSync(filePath);
   return {
     filePath,
@@ -482,11 +516,12 @@ ipcMain.handle('shell:showInFolder', async (_event, filePath: string) => {
 });
 
 ipcMain.handle('session:getPreloadedStills', async () => {
-  const candidates = [
-    path.join('C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit', 'session_stills'),
-    path.join(__dirname, '..', 'session_stills'),
-    path.join(process.resourcesPath || '', 'session_stills'),
-  ];
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath || '', 'session_stills')]
+    : [
+        path.join('C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit', 'session_stills'),
+        path.join(__dirname, '..', 'session_stills'),
+      ];
   const baseDir = candidates.find((p) => p && fs.existsSync(p));
   if (!baseDir) return { refs: [], shots: [] };
 
@@ -519,7 +554,7 @@ ipcMain.handle('session:getPreloadedStills', async () => {
 ipcMain.handle('app:getUpdateInfo', async () => {
   const currentVersion = app.getVersion();
   let hotUpdateAvailable = false;
-  if (fs.existsSync(LIVE_DIST_INDEX) && loadedDistMtime > 0) {
+  if (useLiveDist() && loadedDistMtime > 0) {
     const mtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
     if (mtime > loadedDistMtime + 500) {
       hotUpdateAvailable = true;
@@ -537,7 +572,7 @@ ipcMain.handle('app:getUpdateInfo', async () => {
 });
 
 ipcMain.handle('app:reloadLiveUpdate', async () => {
-  if (!mainWindow || !fs.existsSync(LIVE_DIST_INDEX)) {
+  if (!mainWindow || !useLiveDist()) {
     return { ok: false };
   }
   loadedDistMtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
@@ -545,7 +580,10 @@ ipcMain.handle('app:reloadLiveUpdate', async () => {
   return { ok: true };
 });
 
-ipcMain.handle('app:applyUpdate', async (_event, installerPath: string) => {
+ipcMain.handle('app:applyUpdate', async () => {
+  // Ignore any path from the renderer: only the newer installer found by the main process may run
+  const update = findLatestLocalUpdate();
+  const installerPath = update?.installerPath;
   if (!installerPath || !fs.existsSync(installerPath)) {
     return { ok: false, error: 'No se encontró el archivo de actualización.' };
   }
