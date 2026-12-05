@@ -456,8 +456,12 @@ ipcMain.handle(
       if (!fs.existsSync(targetDir)) {
         fs.mkdirSync(targetDir, { recursive: true });
       }
-      const cleanName = options.fileName.replace(/\.cube$/i, '');
-      const fullPath = path.join(targetDir, `${cleanName}.cube`);
+      const cleanName =
+        path.basename(String(options.fileName || '')).replace(/\.cube$/i, '').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim() ||
+        'GradeSplit_LUT';
+      // a Resolve grade may already use a LUT with this name: write a numbered copy instead of changing it
+      let fullPath = path.join(targetDir, `${cleanName}.cube`);
+      for (let n = 2; fs.existsSync(fullPath); n++) fullPath = path.join(targetDir, `${cleanName}_${n}.cube`);
       fs.writeFileSync(fullPath, options.content, 'utf-8');
       lastLutDir = targetDir;
       return { ok: true, filePath: fullPath };
@@ -708,7 +712,9 @@ ipcMain.handle(
       let savedCount = 0;
       let firstPath: string | undefined;
       for (const f of options.files) {
-        const dest = path.join(targetDir, f.fileName);
+        const name = path.basename(String(f.fileName || '')).replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_');
+        if (!name || name === '.' || name === '..') continue;
+        const dest = path.join(targetDir, name);
         if (f.bytes) {
           fs.writeFileSync(dest, Buffer.from(f.bytes));
           savedCount++;
@@ -1368,8 +1374,13 @@ ipcMain.handle(
       if (!fs.existsSync(scriptsDir)) {
         fs.mkdirSync(scriptsDir, { recursive: true });
       }
-      const safeName = options.fileName.replace(/[<>:"/\\|?*]+/g, '_');
+      const safeName = path.basename(String(options.fileName || '')).replace(/[<>:"/\\|?*]+/g, '_');
       const finalName = safeName.toLowerCase().endsWith('.py') ? safeName : `${safeName}.py`;
+      // shortcut: the script text still comes from the renderer (generator lives in src/engine); we only accept
+      // GradeSplit's own PowerGrade scripts in its own name space. Move the generator to main if the UI ever loads remote content.
+      if (!/^GradeSplit_[A-Za-z0-9_\-]+\.py$/.test(finalName) || !String(options.scriptContent || '').includes('GradeSplit -> DaVinci Resolve PowerGrade Studio')) {
+        return { ok: false, error: 'Script no reconocido como paquete de GradeSplit.' };
+      }
       const fullPath = path.join(scriptsDir, finalName);
       fs.writeFileSync(fullPath, options.scriptContent, 'utf-8');
       return { ok: true, scriptPath: fullPath };

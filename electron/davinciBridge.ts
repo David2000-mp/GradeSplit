@@ -386,9 +386,14 @@ export async function sendGradeToDaVinci(req: DaVinciBridgeSendRequest): Promise
 
   const albumName = (req.albumName || 'AUTOMATCH').trim() || 'AUTOMATCH';
   const safeAlbum = albumName.replace(/[^a-zA-Z0-9_\-]+/g, '_') || 'AUTOMATCH';
+  // The LUTs go exactly where the node paths point (<album>/<grade>_<tag>), so renderer and bridge can't diverge
+  const relDir = (req.masterLutRel || '').split('/').slice(0, -1);
+  const safeSeg = (s: string) => s.replace(/[^a-zA-Z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '');
   const safeFolder =
-    req.gradeName.replace(/[^a-zA-Z0-9_\-]+/g, '_').replace(/^_+|_+$/g, '') || 'GradeSplit_Look';
-  const exportDir = path.join(lutRoot, safeAlbum, safeFolder);
+    relDir.length === 2 && safeSeg(relDir[1])
+      ? safeSeg(relDir[1])
+      : safeSeg(req.gradeName) || 'GradeSplit_Look';
+  const exportDir = path.join(lutRoot, relDir.length === 2 && safeSeg(relDir[0]) ? safeSeg(relDir[0]) : safeAlbum, safeFolder);
 
   // 1. Write all modular node LUTs, Master LUT, CDL, and manifest.json to DaVinci LUT root
   try {

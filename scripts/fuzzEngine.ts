@@ -4,6 +4,7 @@ import { extractSceneProfilesFromRgba, rankReferenceBuffersForClip, compareLight
 import { applyPhotochemicalStagesRgb, DEFAULT_PHOTOCHEMICAL_LAB, rec709G24ToCineon } from '../src/engine/photochemicalEngine';
 import { applyInputCstRgb, applyDwgToRec709Rgb, applyInputCstToDwgRgb, INPUT_COLOR_SPACES } from '../src/engine/colorSpaceEngine';
 import { adviseNodeOrder } from '../src/engine/nodeOrderAdvisor';
+import { lutContentTag } from '../src/engine/powerGradeEngine';
 
 let fail = 0;
 const report = (name: string, ok: boolean, detail = '') => {
@@ -129,6 +130,13 @@ try {
   report('asesor de nodos con entradas vacías', true);
 } catch (e) {
   report('asesor de nodos con entradas vacías', false, (e as Error).message);
+}
+
+// 7. LUT folder tag: same content → same folder, any change → new folder
+{
+  const a = lutContentTag(['LUT_3D_SIZE 2\n0 0 0\n', 'x']);
+  report('carpeta de LUT: misma huella con el mismo contenido', a === lutContentTag(['LUT_3D_SIZE 2\n0 0 0\n', 'x']) && /^[0-9a-f]{6}$/.test(a));
+  report('carpeta de LUT: huella distinta si cambia un valor o el reparto', a !== lutContentTag(['LUT_3D_SIZE 2\n0 0 1\n', 'x']) && a !== lutContentTag(['LUT_3D_SIZE 2\n0 0 0\nx']));
 }
 
 console.log(fail ? `\n${fail} FALLO(S)` : '\nTODO EL FUZZ PASÓ');

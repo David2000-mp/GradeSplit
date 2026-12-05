@@ -397,6 +397,11 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const autoFollowClip = followResolve;
   const bridgePollBusyRef = useRef(false);
   const lastFollowedClipKeyRef = useRef<string>('');
+  // A clip the user opened by hand stays until they pull from Resolve, close it, or turn "Seguir" back on
+  const manualClipRef = useRef(false);
+  useEffect(() => {
+    if (followResolve) manualClipRef.current = false;
+  }, [followResolve]);
   const pendingSeekSecRef = useRef<number | null>(null);
   const [activeLookSlot, setActiveLookSlot] = useState<LookSlotKey | null>(null);
   const [showScopes, setShowScopes] = useState(false);
@@ -561,6 +566,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     if (!window.electronAPI?.openVideoDialog) return;
     const picked = await window.electronAPI.openVideoDialog();
     if (!picked) return;
+    manualClipRef.current = true;
 
     const useFfmpeg = Boolean(picked.isProFormat);
     const codecLabel = [picked.codec?.toUpperCase(), picked.pixFmt].filter(Boolean).join(' · ');
@@ -652,7 +658,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         if (!silent && window.electronAPI.getDaVinciSyncHistory) {
           setBridgeHistory(await window.electronAPI.getDaVinciSyncHistory());
         }
-        if (autoFollowClip && st.connected && st.clipFilePath) {
+        if (autoFollowClip && !manualClipRef.current && st.connected && st.clipFilePath) {
           const clipKey = `${st.clipUniqueId || st.clipName || ''}::${st.clipFilePath}`;
           if (clipKey !== lastFollowedClipKeyRef.current) {
             lastFollowedClipKeyRef.current = clipKey;
@@ -682,11 +688,13 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       await refreshBridgeStatus(false);
       return;
     }
+    manualClipRef.current = false;
     lastFollowedClipKeyRef.current = `${bridgeStatus.clipUniqueId || bridgeStatus.clipName || ''}::${bridgeStatus.clipFilePath}`;
     await loadDaVinciClipByPath(bridgeStatus.clipFilePath, bridgeStatus.clipPlayheadSec);
   }, [bridgeStatus, loadDaVinciClipByPath, refreshBridgeStatus]);
 
   const handleCloseVideo = useCallback(() => {
+    manualClipRef.current = false;
     setVideoFrameStill(null);
     setVideoState((prev) => {
       if (prev?.isBlobUrl) URL.revokeObjectURL(prev.src);
@@ -2033,6 +2041,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         (f) => /\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i.test(f.name) || f.type.startsWith('video/')
       );
       if (videoFile) {
+        manualClipRef.current = true;
         const nativePath = (videoFile as File & { path?: string }).path;
         if (nativePath && window.electronAPI?.probeVideoFfmpeg) {
           const probe = await window.electronAPI.probeVideoFfmpeg(nativePath);

@@ -691,7 +691,7 @@ export default function App() {
           if (direct.ok && direct.filePath) {
             showToast(
               {
-                message: `"${cleanTitle}.cube" guardada en IGUALAR (pulsa Update Lists en DaVinci)`,
+                message: `"${direct.filePath.split(/[\\/]/).pop()}" guardada en IGUALAR (pulsa Update Lists en DaVinci)`,
                 type: 'success',
                 filePath: direct.filePath,
               },

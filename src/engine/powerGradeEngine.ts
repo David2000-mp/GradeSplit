@@ -1505,11 +1505,13 @@ export async function generatePowerGradePackageFiles(params: {
     }
   }
 
+  const lutFolder = `${safeFolder}_${lutContentTag(lutFiles.map((f) => f.text))}`;
+
   // DaVinci Resolve Python Script (both saved in folder AND ready for 1-click menu install!)
   const pythonScriptFileName = `GradeSplit_${safeFolder}.py`;
   const pythonScript = buildDaVinciPythonScript({
     blueprint,
-    lutSubfolderName: safeFolder,
+    lutSubfolderName: lutFolder,
     enabledNodes,
     masterCubeName,
     lutParentFolder: safeParent,
@@ -1536,12 +1538,12 @@ export async function generatePowerGradePackageFiles(params: {
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<!-- GradeSplit PowerGrade Descriptor (.drx) — Album DaVinci: ${safeAlbum} -->`,
     `<SM_GalleryStill name="${blueprint.name.replace(/"/g, '')}" album="${safeAlbum}" still="${safeFolder}.png" workingSpace="${isDwg ? 'DaVinci Wide Gamut' : 'Rec.709'}" cubeSize="${cubeSize}">`,
-    `  <MasterLUT>${safeParent}/${safeFolder}/${masterCubeName}</MasterLUT>`,
+    `  <MasterLUT>${safeParent}/${lutFolder}/${masterCubeName}</MasterLUT>`,
     `  <CDL slope="${blueprint.cdl.slope.join(' ')}" offset="${blueprint.cdl.offset.join(' ')}" power="${blueprint.cdl.power.join(' ')}" saturation="${blueprint.cdl.saturation}" />`,
     '  <Nodes>',
     ...enabledNodes.map(
       (n) =>
-        `    <Node index="${n.index}" id="${n.id}" label="${n.label}" lut="${n.cubeFileName ? `${safeParent}/${safeFolder}/${n.cubeFileName}` : ''}" />`
+        `    <Node index="${n.index}" id="${n.id}" label="${n.label}" lut="${n.cubeFileName ? `${safeParent}/${lutFolder}/${n.cubeFileName}` : ''}" />`
     ),
     '  </Nodes>',
     '</SM_GalleryStill>',
@@ -1575,7 +1577,7 @@ export async function generatePowerGradePackageFiles(params: {
           '  OFX CST Salida  -> Output: Rec.709 / Gamma 2.4 (Tone Mapping: DaVinci, Saturation Mapping)',
         ]
       : []),
-    `LUT Maestro 1-Nodo (${cubeSize}³): IGUALAR/${safeFolder}/${masterCubeName}`,
+    `LUT Maestro 1-Nodo (${cubeSize}³): ${safeParent}/${lutFolder}/${masterCubeName}`,
     `Script automático DaVinci: Workspace -> Scripts -> Utility -> ${pythonScriptFileName.replace(/\.py$/i, '')}`,
     ...(config.filmTexture &&
     ((config.filmTexture.halationEnabled && config.filmTexture.halation > 0.01) ||
@@ -1603,7 +1605,7 @@ export async function generatePowerGradePackageFiles(params: {
   ];
   for (const n of enabledNodes) {
     txtLines.push(`[NODO ${n.code}] ${n.label} — ${n.subtitle}`);
-    if (n.cubeFileName) txtLines.push(`  Archivo LUT: IGUALAR/${safeFolder}/${n.cubeFileName}`);
+    if (n.cubeFileName) txtLines.push(`  Archivo LUT: ${safeParent}/${lutFolder}/${n.cubeFileName}`);
     if (n.id === 'balance') txtLines.push('  Archivo CDL: 02_Balance.cdl');
     for (const p of n.params) txtLines.push(`  - ${p.name}: ${p.value}`);
     txtLines.push('');
@@ -1613,7 +1615,25 @@ export async function generatePowerGradePackageFiles(params: {
     text: txtLines.join('\r\n'),
   });
 
-  return { safeFolder, pythonScriptFileName, pythonScript, lutFiles, companionFiles };
+  return { safeFolder: lutFolder, pythonScriptFileName, pythonScript, lutFiles, companionFiles };
+}
+
+/**
+ * Short FNV-1a fingerprint of the generated LUT texts. Each distinct grade gets its own LUT folder
+ * (<name>_<tag>): re-sending a grade with the same name used to overwrite the LUTs that older Resolve
+ * versions still point to, silently changing them. Identical content maps to the same folder.
+ */
+export function lutContentTag(texts: string[]): string {
+  let hash = 2166136261;
+  for (const t of texts) {
+    for (let i = 0; i < t.length; i++) {
+      hash ^= t.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 0x1f;
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0').slice(0, 6);
 }
 
 /** Deterministic lightweight fingerprint of the current GradeSplit grade for Sync / Change detection */
@@ -1992,13 +2012,16 @@ export function buildDaVinciLiveBridgeRequest(params: {
     }
   }
 
+  const finalPrefix = `${safeAlbum}/${safeFolder}_${lutContentTag(filesToWrite.map((f) => f.text))}`;
+  const relocate = (rel: string) => finalPrefix + rel.slice(relPrefix.length);
+
   return {
     mode,
     gradeName,
     versionName: versionName || `GS_${safeFolder}`,
     albumName,
-    masterLutRel: `${relPrefix}/${masterFileName}`,
-    nodes,
+    masterLutRel: relocate(`${relPrefix}/${masterFileName}`),
+    nodes: nodes.map((n) => (n.lutRel ? { ...n, lutRel: relocate(n.lutRel) } : n)),
     filesToWrite,
     savePowerGrade: savePowerGrade || mode === 'apply_powergrade',
     ofxEffectsNote,
