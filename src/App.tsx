@@ -3,6 +3,7 @@ import { rankReferencesForClip } from './engine/referenceMatcher';
 import { useSceneProfilesReady } from './components/useSceneProfilesReady';
 import { usePrintFilmLut } from './components/usePrintFilmLut';
 import { VisorLightMatchBox } from './components/VisorLightMatchBox';
+import { ResolveIndicator } from './components/ResolveIndicator';
 import {
   Copy,
   Download,
@@ -22,6 +23,7 @@ import {
   NormalizedROI,
   ProjectFileData,
   SavedPreset,
+  DaVinciBridgeStatus,
 } from './types';
 import {
   createDemoStillPair,
@@ -477,14 +479,19 @@ export default function App() {
     [addToGallery, showToast]
   );
 
-  // Visor "Seguir Resolve": poll the read-only bridge status; when the clip or playhead changes and then stays
-  // put for two polls (so playback doesn't trigger a capture storm), pull that frame as Final.
-  const [followResolve, setFollowResolve] = useState(false);
+  // One Resolve link for the whole app (top-bar indicator + follow toggle, remembered between sessions).
+  // PowerGrade polls the bridge itself and reports its status up; elsewhere the app polls here: every 1.5 s
+  // while the Visor follows Resolve, every 4 s otherwise. Followed frames replace Final once the playhead
+  // has stayed put for two polls (playback must not trigger a capture storm).
+  const [followResolve, setFollowResolve] = useState<boolean>(() => localStorage.getItem('gs.followResolve') !== '0');
+  useEffect(() => localStorage.setItem('gs.followResolve', followResolve ? '1' : '0'), [followResolve]);
+  const [resolveStatus, setResolveStatus] = useState<DaVinciBridgeStatus | null>(null);
   const followKeyRef = useRef('');
   const followPendingRef = useRef('');
   const followBusyRef = useRef(false);
   useEffect(() => {
-    if (!followResolve || workspaceView !== 'viewer' || !window.electronAPI?.getDaVinciBridgeStatus) return;
+    if (workspaceView === 'powergrade' || !window.electronAPI?.getDaVinciBridgeStatus) return;
+    const visorFollow = followResolve && workspaceView === 'viewer';
     let stopped = false;
     followKeyRef.current = '';
     followPendingRef.current = '';
@@ -493,7 +500,9 @@ export default function App() {
       followBusyRef.current = true;
       try {
         const st = await window.electronAPI!.getDaVinciBridgeStatus();
-        if (stopped || !st.connected || !(st.clipUniqueId || st.clipName)) return;
+        if (stopped) return;
+        setResolveStatus(st);
+        if (!visorFollow || !st.connected || !(st.clipUniqueId || st.clipName)) return;
         const key = `${st.clipUniqueId ?? st.clipName}@${st.timecode ?? ''}`;
         if (key === followKeyRef.current) return;
         if (key !== followPendingRef.current) {
@@ -509,7 +518,7 @@ export default function App() {
       }
     };
     void tick();
-    const id = window.setInterval(() => void tick(), 1500);
+    const id = window.setInterval(() => void tick(), visorFollow ? 1500 : 4000);
     return () => {
       stopped = true;
       window.clearInterval(id);
@@ -1605,6 +1614,7 @@ export default function App() {
 
         {/* Right: Match %, Export, Cinema Mode, Inspector Toggle */}
         <div className="topbar-right">
+          <ResolveIndicator status={resolveStatus} follow={followResolve} onToggleFollow={() => setFollowResolve((v) => !v)} />
           {similarityReport && workspaceView === 'viewer' && !(showRightPanel && inspectorTab === 'match') && (
             <button
               className="match-pill-btn"
@@ -1675,6 +1685,8 @@ export default function App() {
       <main className="workspace">
         {workspaceView === 'powergrade' ? (
           <PowerGradeStudio
+            followResolve={followResolve}
+            onBridgeStatus={setResolveStatus}
             gallery={gallery}
             refLibrary={galleryRefs}
             initialClipStill={finalStill ?? gallery[0] ?? null}
@@ -1697,8 +1709,6 @@ export default function App() {
             {leftVisible && (
               <LeftSidebar
                 onPullFromResolve={handlePullResolveFrame}
-                followResolve={followResolve}
-                onToggleFollowResolve={() => setFollowResolve((v) => !v)}
                 pullingSlot={pullingResolveSlot}
                 refStill={refStill}
                 finalStill={finalStill}

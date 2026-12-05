@@ -533,20 +533,30 @@ def cmd_apply_grade(payload):
         if not master_lut_rel:
             return {"ok": False, "connected": True, "error": "Falta la ruta del LUT Maestro (.cube)."}
 
+        # Always a NEW version (same rule as the 13-node modes). The block below runs ResetAllGrades, so if the
+        # version can't be created we must stop: before, a failed AddVersion went on and wiped the original grade.
         active_version = previous_version
-        if protect_original and not is_already_gs_version:
-            try:
-                existing = item.GetVersionNameList(0) or []
-                cand = f"GS_LUT_{grade_name[:20]}"
-                suffix = 2
-                while cand in existing:
-                    cand = f"GS_LUT_{grade_name[:17]}_{suffix}"
-                    suffix += 1
-                if item.AddVersion(cand, 0):
-                    active_version = cand
-                    graph = item.GetNodeGraph()
-            except Exception as ex:
-                warnings.append(f"AddVersion aviso: {ex}")
+        created = False
+        try:
+            existing = item.GetVersionNameList(0) or []
+            cand = f"GS_LUT_{grade_name[:20]}"
+            suffix = 2
+            while cand in existing:
+                cand = f"GS_LUT_{grade_name[:17]}_{suffix}"
+                suffix += 1
+            if item.AddVersion(cand, 0):
+                active_version = cand
+                graph = item.GetNodeGraph()
+                created = True
+        except Exception as ex:
+            warnings.append(f"AddVersion aviso: {ex}")
+        if not created:
+            return {
+                "ok": False,
+                "connected": True,
+                "bridgeState": "APPLY_FAILED",
+                "error": f"No se pudo crear una versión nueva en Resolve; no se tocó '{previous_version}'.",
+            }
 
         if not graph:
             graph = item.GetNodeGraph()

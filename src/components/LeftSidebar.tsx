@@ -37,8 +37,6 @@ interface LeftSidebarProps {
   /** Pull the frame currently shown in DaVinci Resolve (with its grade) into a slot */
   onPullFromResolve?: (slot: 'ref' | 'final') => void;
   pullingSlot?: 'ref' | 'final' | null;
-  followResolve?: boolean;
-  onToggleFollowResolve?: () => void;
 }
 
 const StillSlotMinimal: React.FC<{
@@ -150,8 +148,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   onDeletePreset,
   onPullFromResolve,
   pullingSlot = null,
-  followResolve = false,
-  onToggleFollowResolve,
 }) => {
   const [showPresets, setShowPresets] = useState(false);
   const [presetName, setPresetName] = useState('');
@@ -181,17 +177,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           </button>
         </div>
 
-        {onToggleFollowResolve && (
-          <button
-            className={`follow-resolve-btn ${followResolve ? 'on' : ''}`}
-            onClick={onToggleFollowResolve}
-            aria-pressed={followResolve}
-            title="Trae automáticamente como Final el cuadro que estás viendo en DaVinci Resolve (con su grade)"
-          >
-            <span className="follow-resolve-dot" />
-            {followResolve ? 'Siguiendo Resolve' : 'Seguir Resolve'}
-          </button>
-        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <StillSlotMinimal

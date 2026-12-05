@@ -3822,3 +3822,44 @@ input[type='range']::-webkit-slider-thumb:hover {
 
 .node-order-moves { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--text-secondary); }
 .node-order-moves strong { color: var(--text-primary); font-weight: 500; }
+
+/* Top-bar Resolve link */
+.resolve-ind {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  margin-right: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 99px;
+  max-width: 360px;
+}
+.resolve-ind-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+.resolve-ind.ok .resolve-ind-dot { background: var(--success); }
+.resolve-ind.warn .resolve-ind-dot { background: var(--accent); }
+.resolve-ind-name { color: var(--text-primary); font-weight: 500; }
+.resolve-ind-clip { display: inline-flex; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resolve-ind-tc { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.resolve-ind-follow {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 9px; flex-shrink: 0;
+  font-size: 10.5px; color: var(--text-secondary);
+  background: transparent; border: 1px solid var(--border-strong); border-radius: 99px; cursor: pointer;
+  transition: color 0.14s, border-color 0.14s, background-color 0.14s;
+}
+.resolve-ind-follow:hover { color: var(--text-primary); }
+.resolve-ind-follow.on { color: var(--success); border-color: rgba(95, 184, 120, 0.45); background: rgba(95, 184, 120, 0.08); }
+/* Log hint: a quiet corner note, not a pill over the middle of the picture */
+.pg-log-hint-pill {
+  top: 46px;
+  bottom: auto;
+  left: 14px;
+  transform: none;
+  padding: 4px 6px 4px 10px;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-sm);
+}

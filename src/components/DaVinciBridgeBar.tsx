@@ -5,7 +5,6 @@ import {
   Download,
   History,
   Layers,
-  Link2,
   RefreshCw,
   RotateCcw,
   Send,
@@ -28,8 +27,6 @@ interface DaVinciBridgeBarProps {
   lastResult: DaVinciBridgeApplyResult | null;
   history: DaVinciSyncRecord[];
   albumName: string;
-  autoFollowClip: boolean;
-  onToggleAutoFollowClip: () => void;
   onPullActiveClip: () => void;
   onRefreshStatus: () => void;
   onSend: (mode: DaVinciSendMode) => void;
@@ -46,8 +43,6 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
   lastResult,
   history,
   albumName,
-  autoFollowClip,
-  onToggleAutoFollowClip,
   onPullActiveClip,
   onRefreshStatus,
   onSend,
@@ -73,8 +68,11 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
   const connected = Boolean(status?.connected);
   const procRunning = Boolean(status?.processRunning);
   const isSynced = Boolean(lastSyncedHash && lastSyncedHash === currentGradeHash);
+  // only sends to THIS clip count: history from other clips used to show a "restore" that targeted them
+  const sameClip = (r: { clipUniqueId?: string | null; clipName?: string | null } | null | undefined) =>
+    Boolean(r && status && (r.clipUniqueId ? r.clipUniqueId === status.clipUniqueId : r.clipName === status.clipName));
   const hasPreviousVersion = Boolean(
-    lastResult?.previousVersion || history.find((h) => h.previousVersion)?.previousVersion
+    (sameClip(lastResult) && lastResult?.previousVersion) || history.find((h) => sameClip(h) && h.previousVersion)
   );
 
   const dotClass = connected ? 'ok' : procRunning ? 'warn' : 'off';
@@ -88,10 +86,10 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
         : null;
 
   const stateChip = (() => {
-    if (lastResult?.bridgeState === 'VERIFIED') return { label: 'VERIFIED', cls: 'synced' };
-    if (lastResult?.bridgeState === 'APPLY_FAILED') return { label: 'APPLY FAILED', cls: 'err' };
+    if (lastResult?.bridgeState === 'VERIFIED') return { label: 'Enviado', cls: 'synced' };
+    if (lastResult?.bridgeState === 'APPLY_FAILED') return { label: 'Error al enviar', cls: 'err' };
     if (lastResult?.bridgeState === 'TEMPLATE_INVALID' || status?.templateState === 'TEMPLATE_INVALID') {
-      return { label: 'TEMPLATE INVALID', cls: 'err' };
+      return { label: 'Plantilla inválida', cls: 'err' };
     }
     if (
       connected &&
@@ -99,10 +97,10 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
         status?.templateState === 'TEMPLATE_REQUIRED' ||
         status?.hasTemplateDrx === false)
     ) {
-      return { label: 'TEMPLATE REQUIRED', cls: 'dirty' };
+      return { label: 'Falta plantilla', cls: 'dirty' };
     }
     if (lastSyncedHash) {
-      return isSynced ? { label: 'VERIFIED', cls: 'synced' } : { label: 'Cambios sin enviar', cls: 'dirty' };
+      return isSynced ? { label: 'Enviado', cls: 'synced' } : { label: 'Cambios sin enviar', cls: 'dirty' };
     }
     return null;
   })();
@@ -131,15 +129,6 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
         </div>
 
         <div className="dvr-bridge-actions">
-          <button
-            className={`btn btn-sm dvr-sec-btn ${autoFollowClip ? 'active-follow' : ''}`}
-            onClick={onToggleAutoFollowClip}
-            title="Detectar y cargar automáticamente en GradeSplit el clip en el que estás en DaVinci Resolve"
-          >
-            <Link2 size={11} />
-            {autoFollowClip ? 'Siguiendo clip' : 'Seguir clip'}
-          </button>
-
           {connected && status?.clipFilePath && (
             <button
               className="btn btn-ghost btn-sm dvr-icon-btn"
@@ -178,9 +167,9 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
               className="btn btn-sm dvr-sec-btn"
               onClick={onRestorePrevious}
               disabled={isSending || !connected}
-              title="Restaurar la versión anterior del clip en DaVinci Resolve"
+              title="Vuelve a activar en Resolve la versión que tenía el clip antes de enviar"
             >
-              <RotateCcw size={11} /> Restore
+              <RotateCcw size={11} /> Volver a mi versión
             </button>
           )}
 
@@ -192,7 +181,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
               title="Envía los 13 nodos a DaVinci Resolve en una versión nueva del clip (nunca sobrescribe tus versiones)"
             >
               <Send size={11} />
-              {isSending ? 'Enviando…' : 'SEND MODULAR POWERGRADE'}
+              {isSending ? 'Enviando…' : 'Enviar a Resolve'}
             </button>
             <button
               className="btn btn-primary btn-sm dvr-send-caret"
@@ -201,7 +190,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
                 setHistoryOpen(false);
               }}
               disabled={isSending}
-              title="Modos de transferencia y gestión de plantilla 13 nodos"
+              title="Más opciones de envío y plantilla de 13 nodos"
             >
               <ChevronDown size={11} />
             </button>
@@ -215,14 +204,36 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           {lastResult.ok ? (
             <>
               <CheckCircle2 size={11} style={{ flexShrink: 0, color: 'var(--success)' }} />
-              <span>
-                {lastResult.mode === 'apply_master_lut' ? 'Master LUT aplicado' : 'PowerGrade Modular (13 nodos) verificado'} en{' '}
-                <strong>{lastResult.clipName || 'clip'}</strong>
-                {lastResult.activeVersion ? ` (${lastResult.activeVersion})` : ''} ·{' '}
-                {lastResult.appliedNodes?.filter((n) => n.ok).length ?? 0}/{lastResult.appliedNodes?.length ?? 0} nodos OK
-                {lastResult.powerGradeSaved ? ` · Guardado en ${lastResult.albumName}` : ''}
-                {lastResult.warnings && lastResult.warnings.length > 0 ? ` — ${lastResult.warnings[0]}` : ''}
-              </span>
+              {lastResult.mode ? (
+                <span style={{ flex: 1 }}>
+                  Enviado a <strong>{lastResult.clipName || 'clip'}</strong>
+                  {lastResult.activeVersion ? (
+                    <>
+                      {' '}· nueva versión <strong>{lastResult.activeVersion}</strong>
+                    </>
+                  ) : null}
+                  {lastResult.appliedNodes?.length
+                    ? ` · ${lastResult.appliedNodes.filter((n) => n.ok).length}/${lastResult.appliedNodes.length} nodos`
+                    : ''}
+                  {lastResult.powerGradeSaved ? ` · guardado en ${lastResult.albumName}` : ''}
+                </span>
+              ) : (
+                <span style={{ flex: 1 }}>
+                  {lastResult.warnings?.[0] ?? 'Listo'}
+                  {lastResult.activeVersion ? ` · activa: ${lastResult.activeVersion}` : ''}
+                </span>
+              )}
+              {lastResult.mode && lastResult.previousVersion && lastResult.previousVersion !== lastResult.activeVersion && (
+                <button
+                  className="btn btn-sm"
+                  style={{ padding: '2px 8px', fontSize: 10.5 }}
+                  onClick={onRestorePrevious}
+                  disabled={isSending || !connected}
+                  title={`Activa de nuevo "${lastResult.previousVersion}" en Resolve (la versión nueva se conserva)`}
+                >
+                  Volver a {lastResult.previousVersion}
+                </button>
+              )}
             </>
           ) : (
             <>
@@ -235,7 +246,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
                   onClick={onCaptureTemplate}
                   disabled={isSending}
                 >
-                  Capturar Plantilla 13 Nodos
+                  Capturar plantilla de 13 nodos
                 </button>
               )}
             </>
@@ -246,7 +257,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
       {/* Action Menu Popup — Strict Mode Separation: Modular 13 Nodes vs Master LUT */}
       {menuOpen && (
         <div className="dvr-popover">
-          <div className="dvr-pop-head">MODO B — MODULAR POWERGRADE (13 NODOS)</div>
+          <div className="dvr-pop-head">Enviar a Resolve (13 nodos)</div>
           <button
             className="dvr-pop-item"
             onClick={() => {
@@ -256,7 +267,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           >
             <Layers size={12} />
             <div>
-              <strong>SEND MODULAR POWERGRADE</strong>
+              <strong>Enviar a Resolve</strong>
               <span>Aplica los 13 nodos en una versión nueva del clip</span>
             </div>
           </button>
@@ -270,13 +281,13 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           >
             <Layers size={12} />
             <div>
-              <strong>Apply PowerGrade ({albumName || 'AUTOMATCH'})</strong>
-              <span>Envía 13 nodos + guarda PowerGrade y .drx nativo en {albumName || 'AUTOMATCH'}</span>
+              <strong>Enviar y guardar PowerGrade</strong>
+              <span>Además guarda el PowerGrade y su .drx en la galería {albumName || 'AUTOMATCH'}</span>
             </div>
           </button>
 
           <div className="dvr-pop-sep" />
-          <div className="dvr-pop-head">MODO A — MASTER LUT (1 NODO RÁPIDO)</div>
+          <div className="dvr-pop-head">Envío rápido (1 nodo)</div>
 
           <button
             className="dvr-pop-item"
@@ -287,8 +298,8 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           >
             <Sparkles size={12} />
             <div>
-              <strong>APPLY MASTER LUT</strong>
-              <span>Transferencia rápida consolidada en 1 solo nodo</span>
+              <strong>Enviar como LUT única</strong>
+              <span>Todo el grade en un solo nodo, en una versión nueva</span>
             </div>
           </button>
 
@@ -325,8 +336,8 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           >
             <RotateCcw size={12} />
             <div>
-              <strong>Restore Previous Grade</strong>
-              <span>Vuelve a la versión anterior del clip en DaVinci</span>
+              <strong>Volver a mi versión</strong>
+              <span>Activa la versión que tenía el clip antes de enviar</span>
             </div>
           </button>
         </div>
@@ -335,7 +346,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
       {/* Sync Version History Popup */}
       {historyOpen && (
         <div className="dvr-popover dvr-history-pop">
-          <div className="dvr-pop-head">Historial Live Bridge ({history.length})</div>
+          <div className="dvr-pop-head">Historial de envíos ({history.length})</div>
           {history.slice(0, 8).map((h) => (
             <div className="dvr-hist-row" key={h.id}>
               <div>

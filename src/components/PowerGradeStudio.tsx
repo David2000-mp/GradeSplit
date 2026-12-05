@@ -154,6 +154,10 @@ interface PowerGradeStudioProps {
   onLoadFileAsClip: () => void;
   onLoadFileAsRef: () => void;
   onLoadRefFolder?: () => void;
+  /** App-wide "follow Resolve" toggle (top bar) */
+  followResolve?: boolean;
+  /** Reports each bridge status read so the top-bar indicator stays live without a second poller */
+  onBridgeStatus?: (st: DaVinciBridgeStatus) => void;
   onDropFilesAsClip: (files: File[]) => void;
   onDropFilesAsRef: (files: File[]) => void;
   onExportPowerGrade: (params: {
@@ -251,6 +255,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   onLoadFileAsClip,
   onLoadFileAsRef,
   onLoadRefFolder,
+  followResolve = true,
+  onBridgeStatus,
   onDropFilesAsClip,
   onDropFilesAsRef,
   onExportPowerGrade,
@@ -388,7 +394,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [bridgeLastResult, setBridgeLastResult] = useState<DaVinciBridgeApplyResult | null>(null);
   const [bridgeLastSyncedHash, setBridgeLastSyncedHash] = useState<string | null>(null);
   const [bridgeHistory, setBridgeHistory] = useState<DaVinciSyncRecord[]>([]);
-  const [autoFollowClip, setAutoFollowClip] = useState(true);
+  const autoFollowClip = followResolve;
   const bridgePollBusyRef = useRef(false);
   const lastFollowedClipKeyRef = useRef<string>('');
   const pendingSeekSecRef = useRef<number | null>(null);
@@ -466,12 +472,13 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
   // Auto-Log histogram detector (fallback when filename doesn't specify camera)
   const logHint = useMemo(() => {
-    if (!clipStill || inputSpace !== 'rec709' || dismissedLogHintForId === clipStill.id) {
+    // a camera detected from metadata (Sony XML, DJI name...) is authoritative: no histogram guess on top
+    if (!clipStill || inputSpace !== 'rec709' || dismissedLogHintForId === clipStill.id || detectedCamera) {
       return null;
     }
     const res = detectLogProfileHint(clipStill);
     return res.isLikelyLog ? res : null;
-  }, [clipStill, inputSpace, dismissedLogHintForId]);
+  }, [clipStill, inputSpace, dismissedLogHintForId, detectedCamera]);
 
   // Matching conversion LUTs on user's PC for the detected camera
   const cameraSuggestedLuts = useMemo(() => {
@@ -641,6 +648,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       try {
         const st = await window.electronAPI.getDaVinciBridgeStatus();
         setBridgeStatus(st);
+        onBridgeStatus?.(st);
         if (!silent && window.electronAPI.getDaVinciSyncHistory) {
           setBridgeHistory(await window.electronAPI.getDaVinciSyncHistory());
         }
@@ -656,7 +664,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         if (!silent) setBridgeChecking(false);
       }
     },
-    [autoFollowClip, loadDaVinciClipByPath]
+    [autoFollowClip, loadDaVinciClipByPath, onBridgeStatus]
   );
 
   // Initial check + lightweight 2.5s read-only Live Bridge clip detector (never modifies DaVinci!)
@@ -1196,9 +1204,12 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
   const handleRestorePreviousInDaVinci = useCallback(async () => {
     if (!window.electronAPI?.restoreDaVinciVersion) return;
+    // restore only within the clip that is active in Resolve now
+    const sameClip = (r: { clipUniqueId?: string | null; clipName?: string | null } | null | undefined) =>
+      Boolean(r && bridgeStatus && (r.clipUniqueId ? r.clipUniqueId === bridgeStatus.clipUniqueId : r.clipName === bridgeStatus.clipName));
     const prevVer =
-      bridgeLastResult?.previousVersion ||
-      bridgeHistory.find((h) => h.previousVersion)?.previousVersion;
+      (sameClip(bridgeLastResult) ? bridgeLastResult?.previousVersion : null) ||
+      bridgeHistory.find((h) => sameClip(h) && h.previousVersion)?.previousVersion;
     if (!prevVer) return;
     setBridgeSending(true);
     try {
@@ -1216,7 +1227,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     } finally {
       setBridgeSending(false);
     }
-  }, [bridgeLastResult, bridgeHistory, refreshBridgeStatus]);
+  }, [bridgeLastResult, bridgeHistory, bridgeStatus, refreshBridgeStatus]);
 
   const handleCapture10NodeTemplate = useCallback(async () => {
     if (!window.electronAPI?.captureDaVinciTemplate) return;
@@ -2787,7 +2798,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
           {logHint && !wbPickMode && (
             <div className="pg-log-hint-pill" onClick={(e) => e.stopPropagation()}>
-              <span>Archivo Log detectado ({logHint.reason})</span>
+              <span title={logHint.reason}>Parece material Log</span>
               <button
                 className="btn btn-primary btn-sm"
                 style={{ padding: '2px 8px', fontSize: 10.5 }}
@@ -2797,7 +2808,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                   setDisabledNodes((p) => ({ ...p, cst: false }));
                 }}
               >
-                Activar Log + DWG
+                Tratar como Log
               </button>
               <button
                 className="btn btn-ghost btn-icon"
@@ -2907,8 +2918,6 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           lastResult={bridgeLastResult}
           history={bridgeHistory}
           albumName={pgAlbumName}
-          autoFollowClip={autoFollowClip}
-          onToggleAutoFollowClip={() => setAutoFollowClip((v) => !v)}
           onPullActiveClip={handlePullActiveDaVinciClip}
           onRefreshStatus={() => refreshBridgeStatus(false)}
           onSend={handleSendToDaVinci}
@@ -3412,7 +3421,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             {isExporting
               ? 'Guardando en AUTOMATCH…'
               : davinciLutDir
-                ? `Guardar en DaVinci (${pgAlbumName || 'AUTOMATCH'})`
+                ? 'Guardar PowerGrade + LUT'
                 : 'Guardar PowerGrade + LUT'}
           </button>
         </div>
