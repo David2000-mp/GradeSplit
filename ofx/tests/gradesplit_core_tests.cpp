@@ -110,6 +110,39 @@ int main() {
   check(clipFails == 0, "Zero hard highlight clip up to +8 EV across all 10 film stocks");
   check(maxDirNeutralDrift < 1e-6f, "DIR coupling 100% neutral-axis invariant");
 
+  // Emit 6 golden Macbeth/skin/foliage/gray/highlight reference patches for cross-language TS <-> C++/CUDA check
+  {
+    KernelParams cp{};
+    cp.filmEnabled = 1;
+    cp.filmProfileIdx = 2; // gs-tungsten-500t
+    cp.pushPullEv = 0.4f;
+    cp.dirCouplerStrength = 1.2f;
+    cp.cmyEnabled = 1;
+    cp.cmyCyan = 0.12f;
+    cp.cmyYellow = 0.08f;
+    cp.printEnabled = 1;
+    cp.printProfileIdx = 0; // gs-print-cinema-d65
+    cp.printerLightR = 2.0f;
+
+    const Vec3 patches[6] = {
+      {0.18f, 0.18f, 0.18f}, // dark gray
+      {0.50f, 0.50f, 0.50f}, // mid gray
+      {0.85f, 0.85f, 0.85f}, // highlight gray
+      {0.76f, 0.56f, 0.44f}, // skin tone
+      {0.24f, 0.48f, 0.22f}, // foliage green
+      {0.26f, 0.48f, 0.78f}, // sky blue
+    };
+    for (int i = 0; i < 6; ++i) {
+      const Vec3 lin = evaluateFilmColorStageToLinear(patches[i], cp);
+      const Vec3 disp = {
+        linearToDisplayRec709Ch(lin.x),
+        linearToDisplayRec709Ch(lin.y),
+        linearToDisplayRec709Ch(lin.z)
+      };
+      std::printf("  GOLDEN_COLOR[%d]=%.6f,%.6f,%.6f\n", i, disp.x, disp.y, disp.z);
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 2. BIT-EXACT PCG32 DETERMINISM
   // -------------------------------------------------------------------------

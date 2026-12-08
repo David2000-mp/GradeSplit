@@ -24,6 +24,8 @@ endif()
 # Optional CUDA support (auto-verified for Blackwell sm_120)
 set(GSF_CUDA_ENABLED FALSE)
 if(GSF_ENABLE_CUDA)
+  # MUST be set before enable_language(CUDA) so CMake does not default to legacy sm_52!
+  set(CMAKE_CUDA_ARCHITECTURES "86;89;120-real;120-virtual" CACHE STRING "CUDA SM targets" FORCE)
   include(CheckLanguage)
   check_language(CUDA)
   if(CMAKE_CUDA_COMPILER)
@@ -31,8 +33,6 @@ if(GSF_ENABLE_CUDA)
     find_package(CUDAToolkit REQUIRED)
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-    # Target Ampere (86), Ada (89), and Blackwell RTX 5060 (120) + PTX forward-compat
-    set(CMAKE_CUDA_ARCHITECTURES "86;89;120-real;120-virtual" CACHE STRING "CUDA SM targets")
     set(GSF_CUDA_ENABLED TRUE)
     message(STATUS "[GradeSplitFilm] CUDA enabled: ${CMAKE_CUDA_COMPILER} (Toolkit ${CUDAToolkit_VERSION}), arches=${CMAKE_CUDA_ARCHITECTURES}")
   else()
@@ -82,6 +82,7 @@ if(GSF_CUDA_ENABLED)
   target_compile_definitions(GradeSplitFilm PRIVATE GSF_ENABLE_CUDA=1)
   # Link static CUDA runtime so GradeSplitFilm.ofx has ZERO external cudart DLL version conflicts!
   target_link_libraries(GradeSplitFilm PRIVATE CUDA::cudart_static)
+  set_target_properties(GradeSplitFilm PROPERTIES CUDA_ARCHITECTURES "86;89;120-real;120-virtual")
 endif()
 
 if(MSVC)
@@ -125,6 +126,7 @@ target_compile_definitions(gradesplit_core_tests PRIVATE
 if(GSF_CUDA_ENABLED)
   target_compile_definitions(gradesplit_core_tests PRIVATE GSF_ENABLE_CUDA=1)
   target_link_libraries(gradesplit_core_tests PRIVATE CUDA::cudart_static)
+  set_target_properties(gradesplit_core_tests PROPERTIES CUDA_ARCHITECTURES "86;89;120-real;120-virtual")
 endif()
 if(MSVC)
   target_compile_options(gradesplit_core_tests PRIVATE
