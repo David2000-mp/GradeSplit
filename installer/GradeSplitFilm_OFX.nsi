@@ -1,5 +1,5 @@
-; GradeSplitFilm OpenFX Plugin — Windows NSIS Installer (Apache-2.0)
-; Installs GradeSplitFilm.ofx.bundle into C:\Program Files\Common Files\OFX\Plugins\
+; GradeSplitFilm OpenFX Plugin - Windows NSIS Installer (Apache-2.0)
+; Installs GradeSplitFilm.ofx.bundle into C:\Program Files\Common Files\OFX\Plugins
 
 !include "MUI2.nsh"
 !include "x64.nsh"
@@ -29,15 +29,24 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "Spanish"
 !insertmacro MUI_LANGUAGE "English"
 
-Section "GradeSplitFilm OpenFX Bundle (x64 CUDA + CPU)" SecMain
+Section "GradeSplitFilm OpenFX Bundle (x64 CUDA sm_120 + CPU)" SecMain
   SectionIn RO
+
+  ; OpenFX 1.4 Win64 binary
   SetOutPath "$INSTDIR\Contents\Win64"
   File "..\ofx\build\GradeSplitFilm.ofx.bundle\Contents\Win64\GradeSplitFilm.ofx"
 
-  SetOutPath "$INSTDIR"
+  ; OpenFX 1.4 bundle metadata & license
+  SetOutPath "$INSTDIR\Contents"
+  File "..\ofx\Info.plist"
   File "..\LICENSE"
   File "..\docs\OFX_INSTALLATION.md"
 
+  ; OpenFX plugin icon for DaVinci Resolve Effects browser
+  SetOutPath "$INSTDIR\Contents\Resources"
+  File "/oname=com.gradesplit.film.engine.png" "..\build\icon.png"
+
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   SetRegView 64
@@ -51,11 +60,15 @@ Section "GradeSplitFilm OpenFX Bundle (x64 CUDA + CPU)" SecMain
 SectionEnd
 
 Section "Uninstall"
+  ; Strictly removes only GradeSplitFilm files; never deletes parent OFX\Plugins or sibling plugins
   Delete "$INSTDIR\Contents\Win64\GradeSplitFilm.ofx"
   RMDir "$INSTDIR\Contents\Win64"
+  Delete "$INSTDIR\Contents\Resources\com.gradesplit.film.engine.png"
+  RMDir "$INSTDIR\Contents\Resources"
+  Delete "$INSTDIR\Contents\Info.plist"
+  Delete "$INSTDIR\Contents\LICENSE"
+  Delete "$INSTDIR\Contents\OFX_INSTALLATION.md"
   RMDir "$INSTDIR\Contents"
-  Delete "$INSTDIR\LICENSE"
-  Delete "$INSTDIR\OFX_INSTALLATION.md"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 
