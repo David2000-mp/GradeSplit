@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && npm run build:electron && electron . --dev\"",
     "sync:params": "esbuild specs/sync_params.ts --bundle --platform=node --outfile=scripts/sync_params.cjs && node scripts/sync_params.cjs",
+    "sync:profiles": "esbuild specs/sync_profiles_cpp.ts --bundle --platform=node --outfile=scripts/sync_profiles_cpp.cjs && node scripts/sync_profiles_cpp.cjs",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json && node -e \"require('fs').copyFileSync('electron/resolve_bridge.py','dist-electron/resolve_bridge.py')\"",
     "build": "npm run build:renderer && npm run build:electron",
