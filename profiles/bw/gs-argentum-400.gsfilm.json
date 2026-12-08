@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-argentum-400",
+  "name": "GradeSplit Argentum 400 (B&W Panchromatic)",
+  "shortName": "Argentum 400",
+  "description": "Emulsión pancromática de haluro de plata ISO 400 en blanco y negro: curva S clásica, negros ricos y medios plateados equilibrados.",
+  "category": "negative-bw",
+  "iso": 400,
+  "balancedKelvin": 5500,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Respuesta espectral pancromática original (0.28R + 0.59G + 0.13B) y curva H&D de plata",
+  "legacyAlias": "silver-400-bw",
+  "hdCurves": {
+    "r": { "dMin": 0.14, "dMax": 2.45, "gamma": 0.74, "logEOffset": 0.0, "toeSoftness": 0.32, "shoulderSoftness": 0.42 },
+    "g": { "dMin": 0.14, "dMax": 2.45, "gamma": 0.74, "logEOffset": 0.0, "toeSoftness": 0.32, "shoulderSoftness": 0.42 },
+    "b": { "dMin": 0.14, "dMax": 2.45, "gamma": 0.74, "logEOffset": 0.0, "toeSoftness": 0.32, "shoulderSoftness": 0.42 }
+  },
+  "dirMatrix": [
+    1.0, 0.0, 0.0,
+    0.0, 1.0, 0.0,
+    0.0, 0.0, 1.0
+  ],
+  "subtractiveDensity": 0.0,
+  "saturation": 0.0,
+  "spectralSensitivity": [0.28, 0.59, 0.13],
+  "zoneTint": {
+    "shadows": [0.0, 0.0, 0.0],
+    "midtones": [0.0, 0.0, 0.0],
+    "highlights": [0.0, 0.0, 0.0]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 400,
+    "amount": 0.38,
+    "size": 1.15,
+    "roughness": 0.60,
+    "chroma": 0.0
+  }
+}

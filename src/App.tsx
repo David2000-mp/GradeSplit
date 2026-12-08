@@ -494,6 +494,8 @@ export default function App() {
   const followKeyRef = useRef('');
   const followPendingRef = useRef('');
   const followBusyRef = useRef(false);
+  // while the Lote reads the timeline the playhead jumps clip to clip: "Seguir" must not capture those frames
+  const timelineReadingRef = useRef(false);
   const finalStillRef = useRef(finalStill);
   finalStillRef.current = finalStill;
   useEffect(() => {
@@ -503,7 +505,7 @@ export default function App() {
     followKeyRef.current = '';
     followPendingRef.current = '';
     const tick = async () => {
-      if (stopped || document.hidden || followBusyRef.current) return;
+      if (stopped || document.hidden || followBusyRef.current || timelineReadingRef.current) return;
       followBusyRef.current = true;
       try {
         const st = await window.electronAPI!.getDaVinciBridgeStatus();
@@ -1057,6 +1059,7 @@ export default function App() {
     const api = window.electronAPI;
     if (!api?.readTimelineFrames || timelineProgress) return;
     setTimelineProgress({ done: 0, total: 0 });
+    timelineReadingRef.current = true;
     const loaded: LoadedStill[] = [];
     const info: Record<string, TimelineFrameItem> = {};
     let failed = 0;
@@ -1076,7 +1079,8 @@ export default function App() {
           }
           const still = {
             ...(await loadStillFromBytes({ bytes: it.bytes, name: `${(it.name ?? 'Clip').replace(/\.[^.]+$/, '')} @ ${it.timecode ?? ''}.png` })),
-            format: 'RESOLVE',
+            // its own mark: "Seguir" may replace a followed frame, never a timeline clip opened from the Lote
+            format: 'RESOLVE_TIMELINE',
           };
           const { bytes: _b, ...meta } = it;
           info[still.id] = meta;
@@ -1095,6 +1099,7 @@ export default function App() {
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : 'No se pudo leer la línea de tiempo.', type: 'error' });
     } finally {
+      timelineReadingRef.current = false;
       setTimelineProgress(null);
     }
   }, [timelineProgress, showToast]);
@@ -1838,7 +1843,7 @@ export default function App() {
       <main className="workspace">
         {workspaceView === 'powergrade' ? (
           <PowerGradeStudio
-            followResolve={followResolve}
+            followResolve={followResolve && !timelineProgress}
             onBridgeStatus={setResolveStatus}
             gallery={gallery}
             refLibrary={galleryRefs}

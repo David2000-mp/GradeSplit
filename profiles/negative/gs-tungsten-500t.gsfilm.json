@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-tungsten-500t",
+  "name": "GradeSplit Tungsten 500T (Night Cine)",
+  "shortName": "Tungsten 500T",
+  "description": "Negativo tungsteno de 500 ISO: sombras verde-azuladas limpias, gran latitud en bajas luces, altas cálidas y separación cromática nocturna.",
+  "category": "negative-color",
+  "iso": 500,
+  "balancedKelvin": 3200,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Modelo sensitométrico H&D original tungsteno 3200K adaptado a D65",
+  "legacyAlias": "tungsten-500t",
+  "hdCurves": {
+    "r": { "dMin": 0.18, "dMax": 2.26, "gamma": 0.62, "logEOffset": 0.0, "toeSoftness": 0.48, "shoulderSoftness": 0.56 },
+    "g": { "dMin": 0.18, "dMax": 2.26, "gamma": 0.62, "logEOffset": 0.0, "toeSoftness": 0.48, "shoulderSoftness": 0.56 },
+    "b": { "dMin": 0.18, "dMax": 2.26, "gamma": 0.62, "logEOffset": 0.0, "toeSoftness": 0.48, "shoulderSoftness": 0.56 }
+  },
+  "dirMatrix": [
+    1.09, -0.06, -0.03,
+    -0.04, 1.04, 0.0,
+    -0.03, -0.06, 1.09
+  ],
+  "subtractiveDensity": 0.22,
+  "saturation": 0.99,
+  "zoneTint": {
+    "shadows": [-0.012, 0.005, 0.014],
+    "midtones": [-0.003, 0.002, 0.003],
+    "highlights": [0.013, 0.004, -0.011]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 500,
+    "amount": 0.36,
+    "size": 1.18,
+    "roughness": 0.58,
+    "chroma": 0.34
+  }
+}

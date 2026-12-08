@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-aurelia-200",
+  "name": "GradeSplit Aurelia 200 (Golden Foliage)",
+  "shortName": "Aurelia 200",
+  "description": "Negativo cálido de 200 ISO para exteriores y follaje: verdes oliváceos orgánicos, dorados ricos en piel y contraste nostálgico.",
+  "category": "negative-color",
+  "iso": 200,
+  "balancedKelvin": 5200,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Curva H&D daylight cálida original con acoplamiento rojo-amarillo moderado",
+  "legacyAlias": "autumn-gold-200",
+  "hdCurves": {
+    "r": { "dMin": 0.15, "dMax": 2.34, "gamma": 0.67, "logEOffset": 0.0, "toeSoftness": 0.35, "shoulderSoftness": 0.45 },
+    "g": { "dMin": 0.15, "dMax": 2.34, "gamma": 0.67, "logEOffset": 0.0, "toeSoftness": 0.35, "shoulderSoftness": 0.45 },
+    "b": { "dMin": 0.15, "dMax": 2.34, "gamma": 0.67, "logEOffset": 0.0, "toeSoftness": 0.35, "shoulderSoftness": 0.45 }
+  },
+  "dirMatrix": [
+    1.07, -0.03, -0.04,
+    0.02, 1.01, -0.03,
+    -0.02, -0.03, 1.05
+  ],
+  "subtractiveDensity": 0.18,
+  "saturation": 1.05,
+  "zoneTint": {
+    "shadows": [-0.003, 0.001, 0.004],
+    "midtones": [0.006, 0.002, -0.006],
+    "highlights": [0.011, 0.005, -0.009]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 200,
+    "amount": 0.22,
+    "size": 0.96,
+    "roughness": 0.45,
+    "chroma": 0.26
+  }
+}

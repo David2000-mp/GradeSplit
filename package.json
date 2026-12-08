@@ -3,9 +3,11 @@
   "version": "2.7.8",
   "description": "Aplicación de escritorio para comparar stills de corrección de color y exportar comparativas",
   "author": "GradeSplit",
+  "license": "Apache-2.0",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && npm run build:electron && electron . --dev\"",
+    "sync:params": "esbuild specs/sync_params.ts --bundle --platform=node --outfile=scripts/sync_params.cjs && node scripts/sync_params.cjs",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json && node -e \"require('fs').copyFileSync('electron/resolve_bridge.py','dist-electron/resolve_bridge.py')\"",
     "build": "npm run build:renderer && npm run build:electron",
@@ -14,7 +16,8 @@
     "dist:win": "npm run build && electron-builder --win",
     "test:color": "esbuild scripts/runColorBenchmark.ts --bundle --platform=node --outfile=scripts/runColorBenchmark.cjs && node scripts/runColorBenchmark.cjs",
     "test:pipeline": "esbuild scripts/runFivePhotoValidation.ts --bundle --platform=node --outfile=scripts/runFivePhotoValidation.cjs && node scripts/runFivePhotoValidation.cjs",
-    "test:resolve": "esbuild scripts/runResolveValidationSuite.ts --bundle --platform=node --outfile=scripts/runResolveValidationSuite.cjs && node scripts/runResolveValidationSuite.cjs"
+    "test:resolve": "esbuild scripts/runResolveValidationSuite.ts --bundle --platform=node --outfile=scripts/runResolveValidationSuite.cjs && node scripts/runResolveValidationSuite.cjs",
+    "test:film": "esbuild scripts/testFilmResponse.ts --bundle --platform=node --outfile=scripts/testFilmResponse.cjs && node scripts/testFilmResponse.cjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

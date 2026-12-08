@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-print-matte-editorial",
+  "name": "GradeSplit Matte Editorial Print (Papel)",
+  "shortName": "Matte Editorial",
+  "description": "Emulación de papel fotográfico mate de menor densidad máxima Dmax: negros aterciopelados, contraste moderado y altas luces suaves.",
+  "category": "print",
+  "whitePointKelvin": 5800,
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Curva H&D de papel fotográfico mate de reflectancia controlada",
+  "legacyAlias": "matte-fade-print",
+  "hdCurves": {
+    "r": { "dMin": 0.10, "dMax": 1.85, "gamma": 1.48, "logEOffset": 0.0, "toeSoftness": 0.55, "shoulderSoftness": 0.52 },
+    "g": { "dMin": 0.10, "dMax": 1.85, "gamma": 1.48, "logEOffset": 0.0, "toeSoftness": 0.55, "shoulderSoftness": 0.52 },
+    "b": { "dMin": 0.10, "dMax": 1.85, "gamma": 1.48, "logEOffset": 0.0, "toeSoftness": 0.55, "shoulderSoftness": 0.52 }
+  },
+  "dirMatrix": [
+    1.02, -0.01, -0.01,
+    -0.01, 1.02, -0.01,
+    -0.01, -0.01, 1.02
+  ],
+  "blackFloor": 0.014,
+  "whiteClip": 0.962,
+  "saturation": 0.92,
+  "subtractiveDensity": 0.10,
+  "shadowSplitRgb": [-0.005, 0.003, 0.007],
+  "highlightSplitRgb": [0.009, 0.004, -0.007]
+}

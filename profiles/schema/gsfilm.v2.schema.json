@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gradesplit.dev/schemas/gsfilm.v2.schema.json",
+  "title": "GradeSplitFilm Profile v2 (.gsfilm.json)",
+  "description": "Open-source mathematical sensitometric film stock or print stock specification for GradeSplitFilm (Apache-2.0).",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "shortName",
+    "description",
+    "category",
+    "version",
+    "author",
+    "license",
+    "calibrationSource",
+    "hdCurves",
+    "dirMatrix",
+    "subtractiveDensity",
+    "saturation"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "2.0.0" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{2,63}$" },
+    "name": { "type": "string", "minLength": 3, "maxLength": 96 },
+    "shortName": { "type": "string", "minLength": 2, "maxLength": 32 },
+    "description": { "type": "string", "minLength": 8, "maxLength": 400 },
+    "category": { "enum": ["negative-color", "negative-bw", "slide", "print"] },
+    "iso": { "type": "integer", "minimum": 12, "maximum": 6400 },
+    "balancedKelvin": { "type": "integer", "minimum": 2500, "maximum": 7500 },
+    "whitePointKelvin": { "type": "integer", "minimum": 4000, "maximum": 7500 },
+    "format": { "enum": ["8mm", "16mm", "35mm", "65mm"] },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "author": { "type": "string", "minLength": 2 },
+    "license": { "const": "Apache-2.0" },
+    "calibrationSource": { "type": "string", "minLength": 5 },
+    "legacyAlias": { "type": "string" },
+    "hdCurves": {
+      "type": "object",
+      "required": ["r", "g", "b"],
+      "properties": {
+        "r": { "$ref": "#/$defs/hdChannelCurve" },
+        "g": { "$ref": "#/$defs/hdChannelCurve" },
+        "b": { "$ref": "#/$defs/hdChannelCurve" }
+      }
+    },
+    "dirMatrix": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": { "type": "number", "minimum": -0.5, "maximum": 1.6 }
+    },
+    "subtractiveDensity": { "type": "number", "minimum": 0, "maximum": 0.6 },
+    "saturation": { "type": "number", "minimum": 0, "maximum": 1.5 },
+    "spectralSensitivity": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "zoneTint": {
+      "type": "object",
+      "required": ["shadows", "midtones", "highlights"],
+      "properties": {
+        "shadows": { "$ref": "#/$defs/rgbTuple" },
+        "midtones": { "$ref": "#/$defs/rgbTuple" },
+        "highlights": { "$ref": "#/$defs/rgbTuple" }
+      }
+    },
+    "grain": {
+      "type": "object",
+      "required": ["defaultFormat", "recommendedIso", "amount", "size", "roughness", "chroma"],
+      "properties": {
+        "defaultFormat": { "enum": ["8mm", "16mm", "35mm", "65mm"] },
+        "recommendedIso": { "type": "integer", "minimum": 25, "maximum": 3200 },
+        "amount": { "type": "number", "minimum": 0, "maximum": 1 },
+        "size": { "type": "number", "minimum": 0.4, "maximum": 2.5 },
+        "roughness": { "type": "number", "minimum": 0, "maximum": 1 },
+        "chroma": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "blackFloor": { "type": "number", "minimum": 0, "maximum": 0.12 },
+    "whiteClip": { "type": "number", "minimum": 0.85, "maximum": 1.0 },
+    "shadowSplitRgb": { "$ref": "#/$defs/rgbTuple" },
+    "highlightSplitRgb": { "$ref": "#/$defs/rgbTuple" }
+  },
+  "$defs": {
+    "hdChannelCurve": {
+      "type": "object",
+      "required": ["dMin", "dMax", "gamma", "logEOffset", "toeSoftness", "shoulderSoftness"],
+      "properties": {
+        "dMin": { "type": "number", "minimum": 0.01, "maximum": 0.6 },
+        "dMax": { "type": "number", "minimum": 1.0, "maximum": 4.0 },
+        "gamma": { "type": "number", "minimum": 0.3, "maximum": 3.5 },
+        "logEOffset": { "type": "number", "minimum": -0.5, "maximum": 0.5 },
+        "toeSoftness": { "type": "number", "minimum": 0.02, "maximum": 0.95 },
+        "shoulderSoftness": { "type": "number", "minimum": 0.02, "maximum": 0.95 }
+      }
+    },
+    "rgbTuple": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": -0.1, "maximum": 0.1 }
+    }
+  }
+}

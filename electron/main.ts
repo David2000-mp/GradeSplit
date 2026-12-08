@@ -33,10 +33,11 @@ let activeWatcher: fs.FSWatcher | null = null;
 const watchKnownFiles = new Set<string>();
 const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
 
-const UPDATE_RELEASE_DIR = 'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\release';
+const APP_ROOT_DIR = path.resolve(__dirname, '..');
+const UPDATE_RELEASE_DIR = process.env.GRADESPLIT_RELEASE_DIR || path.join(APP_ROOT_DIR, 'release');
 // The installed app must run what its installer shipped. The dev workspace UI is only used for unpackaged
 // runs: before, an installed app silently loaded whatever was last built in the workspace.
-const LIVE_DIST_INDEX = 'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\dist\\index.html';
+const LIVE_DIST_INDEX = path.join(APP_ROOT_DIR, 'dist', 'index.html');
 const useLiveDist = () => !app.isPackaged && fs.existsSync(LIVE_DIST_INDEX);
 const MAX_RENDERER_RECOVERIES = 3;
 let rendererRecoveries = 0;
@@ -526,8 +527,8 @@ ipcMain.handle('session:getPreloadedStills', async () => {
   const candidates = app.isPackaged
     ? [path.join(process.resourcesPath || '', 'session_stills')]
     : [
-        path.join('C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit', 'session_stills'),
-        path.join(__dirname, '..', 'session_stills'),
+        path.join(APP_ROOT_DIR, 'session_stills'),
+        path.join(process.cwd(), 'session_stills'),
       ];
   const baseDir = candidates.find((p) => p && fs.existsSync(p));
   if (!baseDir) return { refs: [], shots: [] };
@@ -1177,6 +1178,30 @@ function detectCameraFromProbe(
 }
 
 // Helper: Probe cinema video via ffprobe (supports ProRes, MXF, 10-bit H.265/XAVC, MOV, MP4)
+const videoColorMetaCache = new Map<string, { inMatrix: string; inRange?: 'tv' | 'pc' }>();
+
+function resolveFfmpegColorMeta(stream: Record<string, unknown>): { inMatrix: string; inRange?: 'tv' | 'pc' } {
+  const cs = String(stream.color_space || '').toLowerCase();
+  const cr = String(stream.color_range || '').toLowerCase();
+  const w = Number(stream.width) || 0;
+  const h = Number(stream.height) || 0;
+
+  let inMatrix = 'bt709';
+  if (cs.includes('2020')) inMatrix = 'bt2020';
+  else if (cs.includes('470bg') || cs.includes('601') || cs.includes('170m')) inMatrix = 'bt601';
+  else if (cs.includes('709')) inMatrix = 'bt709';
+  else if (w > 0 && h > 0 && w < 1000 && h < 600) inMatrix = 'bt601';
+
+  const inRange: 'tv' | 'pc' | undefined =
+    cr === 'pc' || cr === 'jpeg' || cr === 'full'
+      ? 'pc'
+      : cr === 'tv' || cr === 'mpeg' || cr === 'limited'
+        ? 'tv'
+        : undefined;
+
+  return { inMatrix, inRange };
+}
+
 function probeVideoWithFfprobe(filePath: string): Promise<{
   ok: boolean;
   duration?: number;
@@ -1184,6 +1209,8 @@ function probeVideoWithFfprobe(filePath: string): Promise<{
   height?: number;
   codec?: string;
   pixFmt?: string;
+  colorSpace?: string;
+  colorRange?: string;
   isProFormat?: boolean;
   detectedCamera?: string;
   detectedInputSpace?: string;
@@ -1222,6 +1249,7 @@ function probeVideoWithFfprobe(filePath: string): Promise<{
             ext === '.avi' ||
             ext === '.mts';
           const cam = detectCameraFromProbe(filePath, parsed);
+          videoColorMetaCache.set(filePath, resolveFfmpegColorMeta(stream));
           resolve({
             ok: true,
             duration,
@@ -1229,6 +1257,8 @@ function probeVideoWithFfprobe(filePath: string): Promise<{
             height: Number(stream.height) || undefined,
             codec: codec || undefined,
             pixFmt: pixFmt || undefined,
+            colorSpace: stream.color_space ? String(stream.color_space) : undefined,
+            colorRange: stream.color_range ? String(stream.color_range) : undefined,
             isProFormat: is10BitOrPro,
             ...cam,
           });
@@ -1316,14 +1346,20 @@ ipcMain.handle(
     if (!filePath || !fs.existsSync(filePath)) {
       return { ok: false, error: 'Archivo de video no encontrado.' };
     }
+    let colorMeta = videoColorMetaCache.get(filePath);
+    if (!colorMeta) {
+      await probeVideoWithFfprobe(filePath);
+      colorMeta = videoColorMetaCache.get(filePath) ?? { inMatrix: 'bt709' };
+    }
+    const rangeClause = colorMeta.inRange ? `:in_range=${colorMeta.inRange}` : '';
     return new Promise((resolve) => {
       const t = Math.max(0, Number(timeSec) || 0).toFixed(3);
       const args = [
         '-ss', t,
         '-i', filePath,
         '-frames:v', '1',
-        // accurate_rnd + full-res chroma: swscale's fast YUV->RGB path adds a ~+2cv green bias vs Resolve (ΔE 1.69 -> 0.51 measured live)
-        '-vf', `scale='min(${maxWidth},iw)':-2:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp`,
+        // accurate_rnd + full-res chroma + explicit YUV->RGB matrix/range (matches DaVinci Resolve BT.709 decoder!)
+        '-vf', `scale='min(${maxWidth},iw)':-2:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp:in_color_matrix=${colorMeta.inMatrix}:out_color_matrix=bt709${rangeClause}:out_range=full`,
         '-f', 'image2pipe',
         '-vcodec', 'png',
         'pipe:1',

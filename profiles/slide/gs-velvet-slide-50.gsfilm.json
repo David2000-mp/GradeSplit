@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-velvet-slide-50",
+  "name": "GradeSplit Velvet Slide 50 (Landscape)",
+  "shortName": "Velvet Slide 50",
+  "description": "Diapositiva daylight de 50 ISO diseñada para paisajes y naturaleza: azules y verdes cristalinos con densidad sustractiva profunda.",
+  "category": "slide",
+  "iso": 50,
+  "balancedKelvin": 5500,
+  "format": "65mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Modelo H&D reversible ISO 50 original orientado a fidelidad de paisaje",
+  "hdCurves": {
+    "r": { "dMin": 0.09, "dMax": 3.05, "gamma": 0.88, "logEOffset": 0.0, "toeSoftness": 0.16, "shoulderSoftness": 0.22 },
+    "g": { "dMin": 0.09, "dMax": 3.05, "gamma": 0.88, "logEOffset": 0.0, "toeSoftness": 0.16, "shoulderSoftness": 0.22 },
+    "b": { "dMin": 0.09, "dMax": 3.05, "gamma": 0.88, "logEOffset": 0.0, "toeSoftness": 0.16, "shoulderSoftness": 0.22 }
+  },
+  "dirMatrix": [
+    1.15, -0.09, -0.06,
+    -0.06, 1.13, -0.07,
+    -0.04, -0.08, 1.12
+  ],
+  "subtractiveDensity": 0.34,
+  "saturation": 1.22,
+  "zoneTint": {
+    "shadows": [-0.005, 0.001, 0.008],
+    "midtones": [0.002, 0.001, -0.001],
+    "highlights": [0.005, 0.002, -0.004]
+  },
+  "grain": {
+    "defaultFormat": "65mm",
+    "recommendedIso": 50,
+    "amount": 0.10,
+    "size": 0.65,
+    "roughness": 0.30,
+    "chroma": 0.16
+  }
+}

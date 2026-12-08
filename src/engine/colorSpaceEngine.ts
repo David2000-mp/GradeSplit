@@ -535,6 +535,60 @@ function decodeInputToSceneLinear(v: number, space: InputColorSpaceId): number {
   }
 }
 
+/**
+ * Decodes an input camera RGB triplet [0..1] into unclamped scene-linear Rec.709-primaries RGB.
+ * Preserves full HDR specular headroom (> 1.0 linear) for physical H&D film sensitometry.
+ */
+export function decodeInputToSceneLinearRgb(
+  r: number,
+  g: number,
+  b: number,
+  space: InputColorSpaceId
+): [number, number, number] {
+  if (space === 'rec709' || space === 'custom_cst_lut') {
+    return [
+      rec709DisplayToLinear(clamp01(r)),
+      rec709DisplayToLinear(clamp01(g)),
+      rec709DisplayToLinear(clamp01(b)),
+    ];
+  }
+  const lr = decodeInputToSceneLinear(r, space);
+  const lg = decodeInputToSceneLinear(g, space);
+  const lb = decodeInputToSceneLinear(b, space);
+  const mat = TO_REC709_MAT[space] ?? TO_REC709_MAT.rec709;
+  return applyMat3(mat, lr, lg, lb);
+}
+
+/**
+ * Converts unclamped scene-linear Rec.709 RGB directly into DaVinci Wide Gamut / Intermediate [0..1].
+ */
+export function sceneLinearRec709ToDwg(
+  rLin: number,
+  gLin: number,
+  bLin: number
+): [number, number, number] {
+  const [rd, gd, bd] = applyMat3(REC709_TO_DWG_MAT, rLin, gLin, bLin);
+  return [
+    linearToDaVinciIntermediate(Math.max(-0.007, rd)),
+    linearToDaVinciIntermediate(Math.max(-0.007, gd)),
+    linearToDaVinciIntermediate(Math.max(-0.007, bd)),
+  ];
+}
+
+/**
+ * Converts DaVinci Wide Gamut / Intermediate [0..1] into unclamped scene-linear Rec.709 RGB.
+ */
+export function dwgToSceneLinearRec709(
+  rDwg: number,
+  gDwg: number,
+  bDwg: number
+): [number, number, number] {
+  const lr = daVinciIntermediateToLinear(rDwg);
+  const lg = daVinciIntermediateToLinear(gDwg);
+  const lb = daVinciIntermediateToLinear(bDwg);
+  return applyMat3(DWG_TO_REC709_MAT, lr, lg, lb);
+}
+
 // ============================================================================
 // LUMINANCE-PRESERVING DAVINCI DRT TONE MAPPING + SOFT GAMUT COMPRESSION
 // Preserves skin tones & hue angles (no red->orange or blue->purple skew!)

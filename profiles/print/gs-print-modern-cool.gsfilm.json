@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-print-modern-cool",
+  "name": "GradeSplit Modern Print Cool (Limpio)",
+  "shortName": "Modern Cool",
+  "description": "Copia positiva contemporánea de blancos puros y separación limpia en sombras frías para ficción y documental moderno.",
+  "category": "print",
+  "whitePointKelvin": 6500,
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Densitometría positiva neutra moderna D65",
+  "legacyAlias": "cool-print-modern",
+  "hdCurves": {
+    "r": { "dMin": 0.07, "dMax": 2.60, "gamma": 1.74, "logEOffset": 0.0, "toeSoftness": 0.32, "shoulderSoftness": 0.40 },
+    "g": { "dMin": 0.07, "dMax": 2.60, "gamma": 1.74, "logEOffset": 0.0, "toeSoftness": 0.32, "shoulderSoftness": 0.40 },
+    "b": { "dMin": 0.07, "dMax": 2.60, "gamma": 1.74, "logEOffset": 0.0, "toeSoftness": 0.32, "shoulderSoftness": 0.40 }
+  },
+  "dirMatrix": [
+    1.03, -0.02, -0.01,
+    -0.02, 1.03, -0.01,
+    -0.01, -0.02, 1.03
+  ],
+  "blackFloor": 0.002,
+  "whiteClip": 0.994,
+  "saturation": 1.02,
+  "subtractiveDensity": 0.14,
+  "shadowSplitRgb": [-0.011, 0.002, 0.014],
+  "highlightSplitRgb": [0.0, 0.001, 0.002]
+}

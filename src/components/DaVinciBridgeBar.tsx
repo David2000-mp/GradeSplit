@@ -31,6 +31,7 @@ interface DaVinciBridgeBarProps {
   onRefreshStatus: () => void;
   onSend: (mode: DaVinciSendMode) => void;
   onRestorePrevious: () => void;
+  onSwitchVersion?: (versionName: string) => void;
   onCaptureTemplate: () => void;
 }
 
@@ -47,6 +48,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
   onRefreshStatus,
   onSend,
   onRestorePrevious,
+  onSwitchVersion,
   onCaptureTemplate,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -126,6 +128,33 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           <span className={`dvr-dot ${dotClass}`} />
           <span className="dvr-bridge-title">Resolve</span>
           {stateChip && <span className={`dvr-sync-chip ${stateChip.cls}`}>{stateChip.label}</span>}
+          {connected && onSwitchVersion && status?.versions && status.versions.length > 1 && (
+            <select
+              className="select-input"
+              style={{
+                height: 22,
+                padding: '0 6px',
+                fontSize: 10.5,
+                maxWidth: 165,
+                background: 'rgba(255,255,255,0.04)',
+                borderColor: 'rgba(255,255,255,0.12)',
+              }}
+              value={status.currentVersion || ''}
+              disabled={isSending}
+              title="Cambiar la versión de color activa del clip en DaVinci Resolve"
+              onChange={(e) => {
+                if (e.target.value && e.target.value !== status.currentVersion) {
+                  onSwitchVersion(e.target.value);
+                }
+              }}
+            >
+              {status.versions.map((ver) => (
+                <option key={ver} value={ver}>
+                  {ver}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="dvr-bridge-actions">

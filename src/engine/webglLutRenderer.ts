@@ -2,6 +2,7 @@ import { CompiledLut3D } from './lutGenerator';
 import { LoadedStill } from '../types';
 
 export type FilmGrainFormat = '8mm' | '16mm' | '35mm' | '65mm';
+export type SemanticMaskOverlayMode = 'off' | 'all' | 'skin' | 'vegetation' | 'earth' | 'shadows';
 
 export interface FilmTextureSettings {
   // Independent Film Grain module (8mm / 16mm / 35mm / 65mm)
@@ -168,6 +169,9 @@ uniform float uDamageAging;
 // Vignette / Power Window uniforms
 uniform vec4 uVignette; // x=exposureEv, y=radius, z=feather, w=enabled(0/1)
 uniform vec2 uVigCenter;
+
+// Semantic OKLCh Mask QC Overlay (0=off, 1=all, 2=skin, 3=vegetation, 4=earth, 5=shadows)
+uniform int uMaskOverlay;
 
 in vec2 vUv;
 out vec4 outColor;
@@ -360,6 +364,80 @@ vec3 applyOpticalAndFilmModules(vec3 baseGraded, vec2 clipUv) {
   return clamp(col, 0.0, 1.0);
 }
 
+// Exact GPU OKLab/OKLCh Semantic Mask Visualization (matches semanticColorEngine.ts)
+float srgbToLinCh(float c) {
+  return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+
+vec3 rgbToOklabGpu(vec3 c) {
+  float r = srgbToLinCh(clamp(c.r, 0.0, 1.0));
+  float g = srgbToLinCh(clamp(c.g, 0.0, 1.0));
+  float b = srgbToLinCh(clamp(c.b, 0.0, 1.0));
+  float l = pow(max(0.0, 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b), 1.0 / 3.0);
+  float m = pow(max(0.0, 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b), 1.0 / 3.0);
+  float s = pow(max(0.0, 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b), 1.0 / 3.0);
+  return vec3(
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+  );
+}
+
+float angDiffDeg(float a, float b) {
+  float d = mod(a - b + 540.0, 360.0) - 180.0;
+  return d;
+}
+
+float gaussGpu(float x, float sig) {
+  float t = x / max(0.0001, sig);
+  return exp(-0.5 * t * t);
+}
+
+vec3 applySemanticMaskOverlay(vec3 rgb) {
+  if (uMaskOverlay == 0) return rgb;
+  vec3 lab = rgbToOklabGpu(rgb);
+  float L = lab.x;
+  float C = length(lab.yz);
+  float h = degrees(atan(lab.z, lab.y));
+  if (h < 0.0) h += 360.0;
+
+  float skinW = gaussGpu(angDiffDeg(h, 44.0), 13.5)
+    * clamp((C - 0.024) / 0.025, 0.0, 1.0) * clamp((0.175 - C) / 0.045, 0.0, 1.0)
+    * clamp((L - 0.26) / 0.12, 0.0, 1.0) * clamp((0.88 - L) / 0.12, 0.0, 1.0);
+
+  float vegW = gaussGpu(angDiffDeg(h, 136.0), 22.0)
+    * clamp((C - 0.025) / 0.028, 0.0, 1.0)
+    * clamp((L - 0.12) / 0.10, 0.0, 1.0) * clamp((0.88 - L) / 0.14, 0.0, 1.0);
+
+  float earthW = gaussGpu(angDiffDeg(h, 68.0), 17.0)
+    * clamp((C - 0.018) / 0.022, 0.0, 1.0) * clamp((0.155 - C) / 0.045, 0.0, 1.0)
+    * clamp((L - 0.14) / 0.10, 0.0, 1.0) * clamp((0.68 - L) / 0.14, 0.0, 1.0)
+    * (1.0 - skinW * 0.72);
+
+  float shW = L < 0.36 ? pow(clamp((0.36 - L) / 0.30, 0.0, 1.0), 1.4) : 0.0;
+
+  float mono = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+  vec3 base = vec3(mono * 0.42);
+
+  vec3 colSkin = vec3(1.0, 0.38, 0.44);
+  vec3 colVeg = vec3(0.18, 0.90, 0.48);
+  vec3 colEarth = vec3(0.96, 0.68, 0.24);
+  vec3 colSh = vec3(0.26, 0.56, 1.0);
+
+  if (uMaskOverlay == 2) return mix(base, mix(rgb, colSkin, 0.72), smoothstep(0.08, 0.65, skinW));
+  if (uMaskOverlay == 3) return mix(base, mix(rgb, colVeg, 0.72), smoothstep(0.08, 0.65, vegW));
+  if (uMaskOverlay == 4) return mix(base, mix(rgb, colEarth, 0.72), smoothstep(0.08, 0.65, earthW));
+  if (uMaskOverlay == 5) return mix(base, mix(rgb, colSh, 0.72), smoothstep(0.12, 0.70, shW));
+
+  // Mode 1: Combined 4-Region Semantic QC Overlay
+  vec3 acc = base;
+  acc = mix(acc, colSh, smoothstep(0.18, 0.75, shW) * 0.52);
+  acc = mix(acc, colEarth, smoothstep(0.15, 0.65, earthW) * 0.72);
+  acc = mix(acc, colVeg, smoothstep(0.15, 0.65, vegW) * 0.78);
+  acc = mix(acc, colSkin, smoothstep(0.15, 0.65, skinW) * 0.85);
+  return clamp(acc, 0.0, 1.0);
+}
+
 void main() {
   // Subtle reproducible Gate Weave jitter when Film Damage is active
   vec2 weave = vec2(0.0);
@@ -376,7 +454,7 @@ void main() {
     return;
   }
 
-  vec3 graded = applyOpticalAndFilmModules(sampleLutTetrahedral(clipRgb), clipUv);
+  vec3 graded = applySemanticMaskOverlay(applyOpticalAndFilmModules(sampleLutTetrahedral(clipRgb), clipUv));
 
   if (uCompareMode == 2) {
     outColor = vec4(graded, 1.0);
@@ -484,6 +562,7 @@ export class WebGLLutStageRenderer {
       'uDamageAging',
       'uVignette',
       'uVigCenter',
+      'uMaskOverlay',
     ];
     for (const n of names) {
       this.loc[n] = gl.getUniformLocation(prog, n);
@@ -612,6 +691,7 @@ export class WebGLLutStageRenderer {
     splitPos: number;
     compareMode: 0 | 1 | 2 | 3;
     filmTexture?: FilmTextureSettings;
+    maskOverlay?: SemanticMaskOverlayMode;
   }): void {
     const gl = this.gl;
     if (!gl || !this.program) return;
@@ -692,6 +772,16 @@ export class WebGLLutStageRenderer {
       ft.vignetteEnabled ? 1 : 0
     );
     gl.uniform2f(this.loc.uVigCenter, ft.vignetteCenterX, ft.vignetteCenterY);
+
+    const maskMap: Record<SemanticMaskOverlayMode, number> = {
+      off: 0,
+      all: 1,
+      skin: 2,
+      vegetation: 3,
+      earth: 4,
+      shadows: 5,
+    };
+    gl.uniform1i(this.loc.uMaskOverlay, maskMap[params.maskOverlay ?? 'off'] ?? 0);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }

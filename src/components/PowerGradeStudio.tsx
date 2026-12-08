@@ -15,6 +15,7 @@ import {
   FolderPlus,
   GitBranch,
   ImagePlus,
+  Layers,
   Pause,
   Pipette,
   Play,
@@ -81,6 +82,7 @@ import {
   DEFAULT_FILM_TEXTURE,
   FilmTextureSettings,
   isFilmTextureActive,
+  SemanticMaskOverlayMode,
   WebGLLutStageRenderer,
 } from '../engine/webglLutRenderer';
 import {
@@ -136,7 +138,8 @@ import {
   isSixColorIdentity,
   SixColorHueMap,
 } from './HueVectorsMini';
-import { FilmLabTab, OpticalEffectsTab } from './PhotochemicalLabPanel';
+import { OpticalEffectsTab } from './PhotochemicalLabPanel';
+import { FilmStudioDeck } from './studio/FilmStudioDeck';
 import { MatchForensicsPanel } from './MatchForensicsPanel';
 import { ScopesDock } from './ScopesDock';
 import { DaVinciBridgeBar } from './DaVinciBridgeBar';
@@ -429,6 +432,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [compareView, setCompareView] = useState<StageCompareView>('before-after');
   const [splitPos, setSplitPos] = useState<number>(0.5);
   const [isBypassHeld, setIsBypassHeld] = useState(false);
+  const [maskOverlay, setMaskOverlay] = useState<SemanticMaskOverlayMode>('off');
   const [gpuActive, setGpuActive] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   const glCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -1237,6 +1241,29 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     }
   }, [bridgeLastResult, bridgeHistory, bridgeStatus, refreshBridgeStatus]);
 
+  const handleSwitchDaVinciVersion = useCallback(
+    async (versionName: string) => {
+      if (!window.electronAPI?.restoreDaVinciVersion || !versionName) return;
+      setBridgeSending(true);
+      try {
+        const res = await window.electronAPI.restoreDaVinciVersion({ versionName });
+        setBridgeLastResult({
+          ok: res.ok,
+          connected: res.connected,
+          clipName: res.clipName,
+          activeVersion: res.activeVersion,
+          warnings: res.ok ? [`Versión activa cambiada a '${versionName}'.`] : [],
+          error: res.error,
+        });
+        if (res.ok) setBridgeLastSyncedHash(null);
+        await refreshBridgeStatus();
+      } finally {
+        setBridgeSending(false);
+      }
+    },
+    [refreshBridgeStatus]
+  );
+
   const handleCapture10NodeTemplate = useCallback(async () => {
     if (!window.electronAPI?.captureDaVinciTemplate) return;
     setBridgeSending(true);
@@ -1535,6 +1562,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         splitPos,
         compareMode: modeNum,
         filmTexture,
+        maskOverlay: isBypassHeld ? 'off' : maskOverlay,
       });
       return;
     }
@@ -1557,6 +1585,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     splitPos,
     isBypassHeld,
     filmTexture,
+    maskOverlay,
   ]);
 
   // White-Balance Eyedropper
@@ -2742,6 +2771,14 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             )}
 
             <button
+              className={`btn btn-sm ${maskOverlay !== 'off' ? 'btn-primary' : ''}`}
+              onClick={() => setMaskOverlay((m) => (m === 'off' ? 'all' : 'off'))}
+              title="Vista de máscaras semánticas OKLCh (Piel, Vegetación, Tierra, Sombras)"
+            >
+              <Layers size={12} />
+            </button>
+
+            <button
               className={`btn btn-sm ${showScopes ? 'btn-primary' : ''}`}
               onClick={() => setShowScopes((v) => !v)}
               title="Scopes en vivo"
@@ -2839,6 +2876,51 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </div>
           )}
 
+          {maskOverlay !== 'off' && !isBypassHeld && (
+            <div
+              className="pg-log-hint-pill"
+              style={{ bottom: 12, top: 'auto', gap: 6, flexWrap: 'wrap' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span style={{ fontSize: 10.5, fontWeight: 600 }}>Máscaras OKLCh:</span>
+              {(
+                [
+                  ['all', 'Todas', '#e2e2e2'],
+                  ['skin', 'Piel', '#ff6170'],
+                  ['vegetation', 'Verdes', '#2ee67a'],
+                  ['earth', 'Tierra', '#f5ad3d'],
+                  ['shadows', 'Sombras', '#428fff'],
+                ] as const
+              ).map(([id, lbl, dotCol]) => (
+                <button
+                  key={id}
+                  className={`btn btn-sm ${maskOverlay === id ? 'btn-primary' : ''}`}
+                  style={{ padding: '2px 7px', fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  onClick={() => setMaskOverlay(id)}
+                >
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: dotCol,
+                      display: 'inline-block',
+                    }}
+                  />
+                  {lbl}
+                </button>
+              ))}
+              <button
+                className="btn btn-ghost btn-icon"
+                style={{ padding: 2 }}
+                onClick={() => setMaskOverlay('off')}
+                title="Cerrar vista de máscaras"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
+
           {!isBypassHeld && compareView !== 'after-only' && (
             <>
               <span className="pg-corner-badge left">
@@ -2931,6 +3013,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           onRefreshStatus={() => refreshBridgeStatus(false)}
           onSend={handleSendToDaVinci}
           onRestorePrevious={handleRestorePreviousInDaVinci}
+          onSwitchVersion={handleSwitchDaVinciVersion}
           onCaptureTemplate={handleCapture10NodeTemplate}
         />
 
@@ -3348,7 +3431,44 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           )}
 
           {rightTab === 'film' && (
-            <FilmLabTab lab={photochemicalLab} onChange={setPhotochemicalLab} printLutStatus={printLutStatus} />
+            <FilmStudioDeck
+              initialSection="film"
+              inputSpace={inputSpace}
+              workingSpace={workingSpace}
+              primary={primary}
+              onInputSpaceChange={setInputSpace}
+              onWorkingSpaceChange={setWorkingSpace}
+              onPrimaryChange={(patch) => setPrimary((p) => ({ ...p, ...patch }))}
+              lab={photochemicalLab}
+              onLabChange={setPhotochemicalLab}
+              printLutStatus={printLutStatus}
+              filmTexture={filmTexture}
+              onFilmTextureChange={setFilmTexture}
+              maskOverlay={maskOverlay}
+              onMaskOverlayChange={setMaskOverlay}
+              skinProtection={baseLutSettings.skinProtection}
+              onSkinProtectionChange={
+                onLutSettingsChange
+                  ? (val: number) => onLutSettingsChange({ skinProtection: val })
+                  : undefined
+              }
+              chromaticSeparation={{
+                ...DEFAULT_CHROMATIC_SEPARATION,
+                ...(baseLutSettings.chromaticSeparation ?? {}),
+              }}
+              onChromaticSeparationChange={
+                onLutSettingsChange
+                  ? (patch: Partial<ChromaticSeparationConfig>) =>
+                      onLutSettingsChange({
+                        chromaticSeparation: {
+                          ...DEFAULT_CHROMATIC_SEPARATION,
+                          ...(baseLutSettings.chromaticSeparation ?? {}),
+                          ...patch,
+                        },
+                      })
+                  : undefined
+              }
+            />
           )}
 
           {rightTab === 'optics' && (

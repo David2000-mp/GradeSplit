@@ -212,18 +212,11 @@ function findResolvePython(): string | null {
 }
 
 function findBridgeScriptPath(): string {
-  // Always prefer live workspace dist-electron\resolve_bridge.py when present so hot-reloaded UI
-  // NEVER talks to a stale resolve_bridge.py inside an older installed app.asar.unpacked!
-  const liveWorkspaceScript = path.join(
-    'C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit',
-    'dist-electron',
-    'resolve_bridge.py'
-  );
-  // the installed app uses its own bridge; the workspace copy is for development runs only
+  // Packaged apps always use their bundled app.asar.unpacked bridge; dev runs use dist-electron/ or electron/
   const candidates = [
-    ...(app.isPackaged ? [] : [liveWorkspaceScript]),
     path.join(__dirname.replace(/app\.asar/i, 'app.asar.unpacked'), 'resolve_bridge.py'),
     path.join(__dirname, 'resolve_bridge.py'),
+    path.join(__dirname, '..', 'dist-electron', 'resolve_bridge.py'),
     path.join(__dirname, '..', 'electron', 'resolve_bridge.py'),
     path.join(process.resourcesPath || '', 'app.asar.unpacked', 'dist-electron', 'resolve_bridge.py'),
   ];
