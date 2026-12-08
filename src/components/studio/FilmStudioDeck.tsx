@@ -136,16 +136,31 @@ export const FilmStudioDeck: React.FC<FilmStudioDeckProps> = ({
           gap: 6,
         }}
       >
-        <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.06em', color: '#c4b5fd' }}>
-          GRADESPLITFILM · 8 MÓDULOS
+        <span
+          style={{
+            fontSize: 9.5,
+            fontWeight: 700,
+            letterSpacing: '0.05em',
+            color: '#c4b5fd',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          FILM ENGINE · 8 MÓDULOS
         </span>
         <button
           className="text-link"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10 }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            fontSize: 9.5,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
           onClick={handleExportSsotPreset}
           title="Exportar estado completo en formato SSOT (.gsfilm-preset.json)"
         >
-          <Download size={10} /> Preset SSOT
+          <Download size={10} /> SSOT
         </button>
       </div>
 

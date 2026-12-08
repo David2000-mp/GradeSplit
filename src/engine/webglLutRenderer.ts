@@ -1,5 +1,7 @@
 import { CompiledLut3D } from './lutGenerator';
 import { LoadedStill } from '../types';
+import { WebGLOpticalPipeline } from './webglOpticalPipeline';
+import type { GpuMemoryStats } from './webglBufferPool';
 
 export type FilmGrainFormat = '8mm' | '16mm' | '35mm' | '65mm';
 export type SemanticMaskOverlayMode = 'off' | 'all' | 'skin' | 'vegetation' | 'earth' | 'shadows';
@@ -14,6 +16,9 @@ export interface FilmTextureSettings {
   grainMidtones: number; // 0..1
   grainHighlights: number; // 0..1
   grainChroma: number; // 0..1
+  grainIso?: number; // 50..3200 ISO (Stage 2 SSOT, default 250)
+  grainRoughness?: number; // 0..1 clumping roughness (Stage 2 SSOT, default 0.5)
+  grainSeed?: number; // deterministic PCG32 base seed (Stage 2 SSOT, default 1337)
   // Independent Halation module
   halationEnabled: boolean;
   halation: number; // 0..1 impact
@@ -41,6 +46,9 @@ export interface FilmTextureSettings {
   vignetteFeather: number; // 0.15..1.0
   vignetteCenterX: number; // 0.2..0.8
   vignetteCenterY: number; // 0.2..0.8
+  // Stage 2 Lens Optics (SSOT)
+  chromaticAberration?: number; // 0..1 lateral radial CA
+  softFocus?: number; // 0..1 Pro-Mist optical diffusion
   // Reproducible temporal frame index
   frameIndex: number;
 }
@@ -54,6 +62,9 @@ export const DEFAULT_FILM_TEXTURE: FilmTextureSettings = {
   grainMidtones: 0.9,
   grainHighlights: 0.3,
   grainChroma: 0.35,
+  grainIso: 250,
+  grainRoughness: 0.5,
+  grainSeed: 1337,
 
   halationEnabled: false,
   halation: 0.35,
@@ -81,6 +92,8 @@ export const DEFAULT_FILM_TEXTURE: FilmTextureSettings = {
   vignetteFeather: 0.55,
   vignetteCenterX: 0.5,
   vignetteCenterY: 0.5,
+  chromaticAberration: 0,
+  softFocus: 0,
 
   frameIndex: 1,
 };
@@ -91,6 +104,8 @@ export function isFilmTextureActive(ft?: FilmTextureSettings | null): boolean {
     (ft.grainEnabled && ft.grain > 0.005) ||
       (ft.halationEnabled && ft.halation > 0.005) ||
       (ft.bloomEnabled && ft.bloom > 0.005) ||
+      (ft.chromaticAberration ?? 0) > 0.005 ||
+      (ft.softFocus ?? 0) > 0.005 ||
       (ft.damageEnabled &&
         (ft.damageDust > 0.005 ||
           ft.damageScratches > 0.005 ||
@@ -491,6 +506,7 @@ export class WebGLLutStageRenderer {
   private lutSize = 17;
   private clipAspect = 16 / 9;
   private leftAspect = 16 / 9;
+  private opticalPipeline: WebGLOpticalPipeline | null = null;
 
   private loc: Record<string, WebGLUniformLocation | null> = {};
 
@@ -702,6 +718,38 @@ export class WebGLLutStageRenderer {
     }
 
     const ft = params.filmTexture ?? DEFAULT_FILM_TEXTURE;
+
+    // Route through Stage 2 Multi-Pass RGBA16F Optical Pipeline whenever any optical effect is active!
+    if (isFilmTextureActive(ft) && this.clipTex && this.leftTex && this.lutTex) {
+      if (!this.opticalPipeline) {
+        try {
+          this.opticalPipeline = new WebGLOpticalPipeline(gl);
+        } catch (err) {
+          console.warn('[WebGLLutStageRenderer] RGBA16F optical pipeline init fallback:', err);
+          this.opticalPipeline = null;
+        }
+      }
+      if (this.opticalPipeline) {
+        this.opticalPipeline.render({
+          width: params.width,
+          height: params.height,
+          origTexture: this.clipTex,
+          refTexture: this.leftTex,
+          lutTexture: this.lutTex,
+          lutSize: this.lutSize,
+          hasLut: true,
+          lutIntensity: 1.0,
+          compareMode: params.compareMode,
+          splitPos: params.splitPos,
+          clipAspect: this.clipAspect,
+          leftAspect: this.leftAspect,
+          maskOverlay: params.maskOverlay ?? 'off',
+          filmTexture: ft,
+        });
+        return;
+      }
+    }
+
     const stockScaleMap: Record<FilmGrainFormat, number> = {
       '8mm': 2.6,
       '16mm': 1.75,
@@ -786,9 +834,17 @@ export class WebGLLutStageRenderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
+  public getOpticalGpuMemoryStats(): GpuMemoryStats | null {
+    return this.opticalPipeline ? this.opticalPipeline.getMemoryStats() : null;
+  }
+
   public dispose(): void {
     const gl = this.gl;
     if (!gl) return;
+    if (this.opticalPipeline) {
+      this.opticalPipeline.dispose();
+      this.opticalPipeline = null;
+    }
     if (this.clipTex) gl.deleteTexture(this.clipTex);
     if (this.leftTex) gl.deleteTexture(this.leftTex);
     if (this.lutTex) gl.deleteTexture(this.lutTex);

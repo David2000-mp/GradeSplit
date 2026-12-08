@@ -17,7 +17,8 @@
     "test:color": "esbuild scripts/runColorBenchmark.ts --bundle --platform=node --outfile=scripts/runColorBenchmark.cjs && node scripts/runColorBenchmark.cjs",
     "test:pipeline": "esbuild scripts/runFivePhotoValidation.ts --bundle --platform=node --outfile=scripts/runFivePhotoValidation.cjs && node scripts/runFivePhotoValidation.cjs",
     "test:resolve": "esbuild scripts/runResolveValidationSuite.ts --bundle --platform=node --outfile=scripts/runResolveValidationSuite.cjs && node scripts/runResolveValidationSuite.cjs",
-    "test:film": "esbuild scripts/testFilmResponse.ts --bundle --platform=node --outfile=scripts/testFilmResponse.cjs && node scripts/testFilmResponse.cjs"
+    "test:film": "esbuild scripts/testFilmResponse.ts --bundle --platform=node --outfile=scripts/testFilmResponse.cjs && node scripts/testFilmResponse.cjs",
+    "test:optics": "esbuild scripts/testOpticalEngine.ts --bundle --platform=node --outfile=scripts/testOpticalEngine.cjs && node scripts/testOpticalEngine.cjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

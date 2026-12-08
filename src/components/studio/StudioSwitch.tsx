@@ -19,25 +19,38 @@ export const StudioSectionHeader: React.FC<{
   onReset?: () => void;
   resetTitle?: string;
 }> = ({ title, badge, enabled, onToggle, onReset, resetTitle }) => (
-  <div className="pg-sec-head">
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      {title}
+  <div className="pg-sec-head" style={{ gap: 6 }}>
+    <span
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        minWidth: 0,
+        flex: 1,
+        overflow: 'hidden',
+      }}
+    >
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {title}
+      </span>
       {badge && (
         <span
           style={{
-            fontSize: 9,
-            padding: '1px 5px',
+            fontSize: 8.5,
+            padding: '1px 4px',
             borderRadius: 4,
             background: 'rgba(139, 92, 246, 0.16)',
             color: '#c4b5fd',
             fontWeight: 600,
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
           }}
         >
           {badge}
         </span>
       )}
     </span>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
       {onReset && (
         <button className="text-link" onClick={onReset} title={resetTitle ?? `Restablecer ${title}`}>
           <RotateCcw size={10} />

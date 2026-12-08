@@ -87,6 +87,33 @@ export const GrainSection: React.FC<{
         </div>
         <div className="slider-row">
           <div className="slider-head">
+            <span>ISO Simulado · Agrupamiento (PCG32)</span>
+            <span className="slider-val">
+              ISO {ft.grainIso ?? 250} · {Math.round((ft.grainRoughness ?? 0.5) * 100)}%
+            </span>
+          </div>
+          <div className="field-grid-2">
+            <input
+              type="range"
+              className="range-input"
+              min={50}
+              max={3200}
+              step={50}
+              value={ft.grainIso ?? 250}
+              onChange={(e) => onChange({ ...ft, grainIso: Number(e.target.value) })}
+            />
+            <input
+              type="range"
+              className="range-input"
+              min={0}
+              max={100}
+              value={Math.round((ft.grainRoughness ?? 0.5) * 100)}
+              onChange={(e) => onChange({ ...ft, grainRoughness: Number(e.target.value) / 100 })}
+            />
+          </div>
+        </div>
+        <div className="slider-row">
+          <div className="slider-head">
             <span>Sombras / Medios / Altas</span>
             <span className="slider-val">
               {Math.round(ft.grainShadows * 100)}/{Math.round(ft.grainMidtones * 100)}/
