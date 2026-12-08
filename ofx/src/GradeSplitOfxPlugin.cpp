@@ -141,7 +141,7 @@ public:
   // Override process() so CPU fallback runs full-frame once (instead of splitting into horizontal strips
   // which would slice Halation/Bloom/Vignette spatially).
   void processSmart() {
-    if (_isEnabledCUDA) {
+    if (_isEnabledCudaRender) {
 #ifdef GSF_ENABLE_CUDA
       processImagesCUDA();
       return;
@@ -256,14 +256,19 @@ public:
   }
 
   gsfilm::KernelParams readParamsAtTime(double t) const {
+    auto readChoice = [t](OFX::ChoiceParam* p) -> int32_t {
+      int v = 0;
+      p->getValueAtTime(t, v);
+      return static_cast<int32_t>(v);
+    };
     gsfilm::KernelParams kp{};
-    kp.inputSpaceIdx = m_InputSpace->getValueAtTime(t);
+    kp.inputSpaceIdx = readChoice(m_InputSpace);
     kp.exposureEv = static_cast<float>(m_ExposureEv->getValueAtTime(t));
     kp.tempShift = static_cast<float>(m_TempShift->getValueAtTime(t));
     kp.tintShift = static_cast<float>(m_TintShift->getValueAtTime(t));
 
     kp.filmEnabled = m_FilmEnabled->getValueAtTime(t) ? 1 : 0;
-    kp.filmProfileIdx = m_FilmProfile->getValueAtTime(t);
+    kp.filmProfileIdx = readChoice(m_FilmProfile);
     kp.pushPullEv = static_cast<float>(m_PushPullEv->getValueAtTime(t));
     kp.filmDensity = static_cast<float>(m_FilmDensity->getValueAtTime(t));
     kp.dirCouplerStrength = static_cast<float>(m_DirStrength->getValueAtTime(t));
@@ -293,7 +298,7 @@ public:
     kp.cmyDensityComp = m_CmyDComp->getValueAtTime(t) ? 1 : 0;
 
     kp.printEnabled = m_PrintEnabled->getValueAtTime(t) ? 1 : 0;
-    kp.printProfileIdx = m_PrintProfile->getValueAtTime(t);
+    kp.printProfileIdx = readChoice(m_PrintProfile);
     kp.printExposureEv = static_cast<float>(m_PrintExpEv->getValueAtTime(t));
     kp.printerLightR = static_cast<float>(m_PrintLightR->getValueAtTime(t));
     kp.printerLightG = static_cast<float>(m_PrintLightG->getValueAtTime(t));
@@ -304,7 +309,7 @@ public:
     kp.printMix = static_cast<float>(m_PrintMix->getValueAtTime(t));
 
     kp.grainEnabled = m_GrainEnabled->getValueAtTime(t) ? 1 : 0;
-    kp.grainFormatIdx = m_GrainFormat->getValueAtTime(t);
+    kp.grainFormatIdx = readChoice(m_GrainFormat);
     kp.grainIso = m_GrainIso->getValueAtTime(t);
     kp.grainAmount = static_cast<float>(m_GrainAmount->getValueAtTime(t));
     kp.grainSize = static_cast<float>(m_GrainSize->getValueAtTime(t));

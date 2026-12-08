@@ -40,8 +40,17 @@ if(GSF_ENABLE_CUDA)
   endif()
 endif()
 
-# OpenFX C++ Support Library sources (shipped with DaVinci Resolve SDK)
-file(GLOB OFX_SUPPORT_SOURCES "${OFX_SUPPORT_LIB}/*.cpp")
+# OpenFX C++ Support Library sources (exact 8 core files used by DaVinci Resolve GainPlugin, excluding unused ofxsHWNDInteract.cpp)
+set(OFX_SUPPORT_SOURCES
+    "${OFX_SUPPORT_LIB}/ofxsCore.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsImageEffect.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsInteract.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsLog.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsMultiThread.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsParams.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsProperty.cpp"
+    "${OFX_SUPPORT_LIB}/ofxsPropertyValidation.cpp"
+)
 
 # Build GradeSplitFilm.ofx (OpenFX bundle DLL)
 set(OFX_PLUGIN_SOURCES
