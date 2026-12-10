@@ -105,11 +105,13 @@ GSF_HOST_DEVICE inline float sampleClusterLattice(float cx, float cy, uint32_t f
   return top + (bot - top) * uy;
 }
 
-GSF_HOST_DEVICE inline Vec3 applyGrainPixel(Vec3 cLin, int x, int y, const KernelParams& p) {
+GSF_HOST_DEVICE inline Vec3 applyGrainPixel(Vec3 cLin, int x, int y, int height, const KernelParams& p) {
   if (!p.grainEnabled || p.grainAmount <= 0.001f) return cLin;
   const float px = static_cast<float>(x) + 0.5f;
   const float py = static_cast<float>(y) + 0.5f;
-  const float pitch = grainPitchForFormat(p.grainFormatIdx, p.grainSize);
+  // Resolution-independent physical gauge pitch (normalized to 1080p reference height)
+  const float resScale = fmaxf(0.5f, static_cast<float>(height) / 1080.0f);
+  const float pitch = grainPitchForFormat(p.grainFormatIdx, p.grainSize) * resScale;
   const uint32_t fIdx = p.frameIndex > 0u ? p.frameIndex : 1u;
   const uint32_t seed = p.grainSeed;
   const float wCoarse = 0.28f + (0.58f - 0.28f) * clamp01(p.grainRoughness);
@@ -209,10 +211,13 @@ GSF_HOST_DEVICE inline Vec3 applyOpticsPixel(
 
   if (p.softFocus > 0.001f && diffuseHalfRgba != nullptr) {
     const Vec3 diff = sampleBilinearRGBA4(diffuseHalfRgba, w2, h2, u, v);
-    const float mixK = clamp01(p.softFocus) * 0.45f;
-    c.x += fmaxf(0.0f, diff.x) * 0.28f * mixK;
-    c.y += fmaxf(0.0f, diff.y) * 0.28f * mixK;
-    c.z += fmaxf(0.0f, diff.z) * 0.28f * mixK;
+    const float k = clamp01(p.softFocus) * 0.34f;
+    // Energy-conserving Pro-Mist diffusion: softens micro-detail while halating bright tones softly
+    const float hiBoost = 1.0f + clamp01(luma709(diff) * 1.4f) * 0.35f;
+    const float blend = k * 0.55f;
+    c.x = fmaxf(0.0f, c.x * (1.0f - blend) + fmaxf(0.0f, diff.x) * (blend * hiBoost));
+    c.y = fmaxf(0.0f, c.y * (1.0f - blend) + fmaxf(0.0f, diff.y) * (blend * hiBoost));
+    c.z = fmaxf(0.0f, c.z * (1.0f - blend) + fmaxf(0.0f, diff.z) * (blend * hiBoost));
   }
 
   if (p.vignetteEnabled && fabsf(p.vignetteExposure) > 0.002f) {

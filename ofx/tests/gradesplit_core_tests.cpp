@@ -25,6 +25,7 @@
 #include "gradesplit_params.h"
 #include "gradesplit_profiles.h"
 #include "gradesplit_cpu_pipeline.hpp"
+#include "gradesplit_refmatch.hpp"
 
 #ifdef GSF_ENABLE_CUDA
 #include <cuda_runtime.h>
@@ -32,7 +33,14 @@ extern "C" bool RunGradeSplitCudaPipeline(
     void* p_Stream, int width, int height,
     const gsfilm::KernelParams* paramsPtr,
     const float* d_InputRgba, float* d_OutputRgba);
+extern "C" bool RunGradeSplitCudaPipelineStrided(
+    void* p_Stream, int width, int height,
+    ptrdiff_t srcRowBytes, ptrdiff_t dstRowBytes,
+    const gsfilm::KernelParams* paramsPtr,
+    const float* d_InputRgba, float* d_OutputRgba);
 extern "C" size_t GetGradeSplitCudaPoolBytes();
+extern "C" void RetainGradeSplitCudaPool();
+extern "C" void ReleaseGradeSplitCudaPoolRef();
 extern "C" void ReleaseGradeSplitCudaPool();
 #endif
 
@@ -330,6 +338,217 @@ int main() {
     check(freed != 0, "FreeLibrary(GradeSplitFilm.ofx) unloaded cleanly");
   }
 #endif
+
+  // -------------------------------------------------------------------------
+  // 5. QUICK LOOK PRESETS, MASTER MIX & REFERENCE AUTO-MATCH SOLVER (WIC)
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 5. Quick Look Presets, Master Mix & Reference Auto-Match ===\n");
+  {
+    // 5a. All 7 curated presets preserve user Input Color Space (e.g. 7 = DJI D-Log M)
+    bool allPresetsOk = true;
+    for (int idx = 1; idx < gsfilm::kQuickLookCount; ++idx) {
+      const gsfilm::KernelParams pr = gsfilm::makeQuickLookPreset(idx, 7);
+      if (pr.inputSpaceIdx != 7 || pr.filmEnabled != 1 || pr.printEnabled != 1 ||
+          pr.filmProfileIdx < 0 || pr.filmProfileIdx >= gsfilm::kFilmProfileCount ||
+          pr.printProfileIdx < 0 || pr.printProfileIdx >= gsfilm::kPrintProfileCount) {
+        allPresetsOk = false;
+      }
+    }
+    check(allPresetsOk, "All 7 Quick Look presets preserve Input Space & populate valid 8-module recipes");
+
+    // 5b. Master Look Mix = 0.0 on Rec.709 is exact identity; 0.5 is exact midpoint
+    const int mw = 32, mh = 24;
+    std::vector<float> mSrc(mw * mh * 4), mOut0(mw * mh * 4), mOut5(mw * mh * 4), mOut1(mw * mh * 4);
+    for (int i = 0; i < mw * mh; ++i) {
+      mSrc[i * 4 + 0] = 0.2f + 0.6f * static_cast<float>(i % mw) / mw;
+      mSrc[i * 4 + 1] = 0.25f + 0.5f * static_cast<float>(i / mw) / mh;
+      mSrc[i * 4 + 2] = 0.3f + 0.4f * static_cast<float>((i * 7) % mw) / mw;
+      mSrc[i * 4 + 3] = 1.0f;
+    }
+    gsfilm::KernelParams pm0 = gsfilm::makeQuickLookPreset(1, 0);
+    pm0.exposureEv = 0.0f; pm0.tempShift = 0.0f; pm0.tintShift = 0.0f; pm0.masterMix = 0.0f;
+    gsfilm::runCpuFullPipelineRGBA(mSrc.data(), mOut0.data(), mw, mh, pm0);
+    float maxIdErr = 0.0f;
+    for (int i = 0; i < mw * mh * 4; ++i) maxIdErr = std::fmax(maxIdErr, std::fabs(mSrc[i] - mOut0[i]));
+    check(maxIdErr < 1e-4f, "Master Look Mix = 0.0 on Rec.709 produces exact identity");
+
+    gsfilm::KernelParams pm1 = pm0; pm1.masterMix = 1.0f;
+    gsfilm::KernelParams pm5 = pm0; pm5.masterMix = 0.5f;
+    gsfilm::runCpuFullPipelineRGBA(mSrc.data(), mOut1.data(), mw, mh, pm1);
+    gsfilm::runCpuFullPipelineRGBA(mSrc.data(), mOut5.data(), mw, mh, pm5);
+    float maxMidErr = 0.0f;
+    for (int i = 0; i < mw * mh * 4; ++i) {
+      const float expected = 0.5f * (mOut0[i] + mOut1[i]);
+      maxMidErr = std::fmax(maxMidErr, std::fabs(mOut5[i] - expected));
+    }
+    check(maxMidErr < 1e-4f, "Master Look Mix = 0.5 produces exact linear midpoint");
+
+    // 5c. Synthetic reference classification (B&W Noir, Cool Teal Night, Warm Golden)
+    auto makeSolidRef = [](uint8_t r, uint8_t g, uint8_t b, int n) {
+      std::vector<uint8_t> buf(static_cast<size_t>(n) * 3u);
+      for (int i = 0; i < n; ++i) {
+        const float k = 0.35f + 0.65f * static_cast<float>(i % 64) / 63.0f;
+        buf[i * 3 + 0] = static_cast<uint8_t>(std::min(255.0f, r * k));
+        buf[i * 3 + 1] = static_cast<uint8_t>(std::min(255.0f, g * k));
+        buf[i * 3 + 2] = static_cast<uint8_t>(std::min(255.0f, b * k));
+      }
+      return buf;
+    };
+    const auto bwRef = makeSolidRef(180, 180, 180, 64 * 48);
+    const auto bwMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(bwRef.data(), 64, 48), 7);
+    check(bwMatch.ok && bwMatch.analysis.isMonochrome && (bwMatch.recipe.filmProfileIdx == 8 || bwMatch.recipe.filmProfileIdx == 9) &&
+          bwMatch.recipe.grainChroma == 0.0f && bwMatch.recipe.inputSpaceIdx == 7,
+          "Reference Solver detects B&W monochrome -> Argentum/Ortho & preserves Input Space");
+
+    const auto coolRef = makeSolidRef(55, 110, 140, 64 * 48);
+    const auto coolMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(coolRef.data(), 64, 48), 1);
+    check(coolMatch.ok && (coolMatch.recipe.filmProfileIdx == 2 || coolMatch.recipe.filmProfileIdx == 5) && coolMatch.recipe.inputSpaceIdx == 1,
+          "Reference Solver detects Cool/Teal Night -> Tungsten 500T / Nocturne 800T");
+
+    const auto warmRef = makeSolidRef(210, 155, 95, 64 * 48);
+    const auto warmMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(warmRef.data(), 64, 48), 7);
+    check(warmMatch.ok && warmMatch.recipe.filmProfileIdx == 3 && warmMatch.recipe.printProfileIdx == 1,
+          "Reference Solver detects Warm Golden -> Aurelia 200 + Warm Enlarger D55");
+
+#ifdef _WIN32
+    // 5d. Real Windows WIC decode + solve on a real PNG reference still (if present in workspace)
+    const char* realRefPath = "C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\test_output\\resolve_ofx_val\\00_baseline_before.png";
+    if (GetFileAttributesA(realRefPath) != INVALID_FILE_ATTRIBUTES) {
+      const auto t0 = std::chrono::steady_clock::now();
+      const auto realMatch = gsfilm::matchReferenceImageFile(realRefPath, 7);
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      std::printf("  WIC Real PNG Match (%.1f ms): %s\n", ms, realMatch.summary.c_str());
+      check(realMatch.ok && realMatch.recipe.inputSpaceIdx == 7 && ms < 250.0,
+            "Windows WIC decodes real PNG reference & solves 8-module recipe cleanly");
+    }
+#endif
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. HARDENING VERIFICATION (STRIDE, POOL HIGH-WATER-MARK, REFCOUNT, PRO-MIST, BORDER TRIM)
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 6. Hardening Verification (Stride, High-Water Pool, Pro-Mist, Border Trim) ===\n");
+  {
+    // 6a. Letterbox border trimming on Reference Auto-Match
+    const int rw = 80, rh = 60;
+    std::vector<uint8_t> lbRef(static_cast<size_t>(rw * rh) * 3u, 0);
+    for (int y = 10; y < rh - 10; ++y) {
+      for (int x = 12; x < rw - 12; ++x) {
+        const float k = 0.35f + 0.65f * static_cast<float>(x - 12) / static_cast<float>(rw - 24);
+        const int idx = (y * rw + x) * 3;
+        lbRef[idx + 0] = static_cast<uint8_t>(std::min(255.0f, 210.0f * k));
+        lbRef[idx + 1] = static_cast<uint8_t>(std::min(255.0f, 155.0f * k));
+        lbRef[idx + 2] = static_cast<uint8_t>(std::min(255.0f, 95.0f * k));
+      }
+    }
+    const auto lbMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(lbRef.data(), rw, rh), 7);
+    check(lbMatch.ok && lbMatch.recipe.filmProfileIdx == 3 && lbMatch.recipe.printProfileIdx == 1,
+          "Letterboxed warm reference trims black margins & still selects Aurelia 200 + Warm D55");
+
+    // 6b. Decoupled Pro-Mist Optical Diffusion works even when Bloom is completely OFF
+    const int dw = 64, dh = 48;
+    std::vector<float> edgeIn(dw * dh * 4, 0.0f), edgeNoDiff(dw * dh * 4), edgeDiff(dw * dh * 4);
+    for (int y = 0; y < dh; ++y) {
+      for (int x = 0; x < dw; ++x) {
+        const float val = (x >= dw / 2) ? 0.90f : 0.12f;
+        const int o = (y * dw + x) * 4;
+        edgeIn[o + 0] = val; edgeIn[o + 1] = val; edgeIn[o + 2] = val; edgeIn[o + 3] = 1.0f;
+      }
+    }
+    gsfilm::KernelParams pNoDiff{}; pNoDiff.bloomEnabled = 0; pNoDiff.softFocus = 0.0f;
+    gsfilm::KernelParams pDiff{};   pDiff.bloomEnabled = 0;   pDiff.softFocus = 0.65f;
+    gsfilm::runCpuFullPipelineRGBA(edgeIn.data(), edgeNoDiff.data(), dw, dh, pNoDiff);
+    gsfilm::runCpuFullPipelineRGBA(edgeIn.data(), edgeDiff.data(), dw, dh, pDiff);
+    const int probeOff = ((dh / 2) * dw + (dw / 2 - 2)) * 4;
+    check(edgeDiff[probeOff] > edgeNoDiff[probeOff] + 0.01f,
+          "Decoupled Pro-Mist Optical Diffusion softens edge softly with Bloom OFF");
+
+#ifdef GSF_ENABLE_CUDA
+    int devCnt = 0;
+    if (cudaGetDeviceCount(&devCnt) == cudaSuccess && devCnt > 0) {
+      cudaStream_t st = nullptr;
+      cudaStreamCreate(&st);
+
+      // 6c. Padded rowBytes stride parity (CPU vs CUDA + padding sentinels untouched!)
+      const int sw = 64, sh = 48;
+      const int srcStridePx = sw + 13;
+      const int dstStridePx = sw + 9;
+      const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(srcStridePx) * 4 * sizeof(float);
+      const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(dstStridePx) * 4 * sizeof(float);
+      std::vector<float> hSrc(srcStridePx * sh * 4, -99.0f);
+      std::vector<float> hCpuDst(dstStridePx * sh * 4, 77.0f);
+      std::vector<float> hGpuDst(dstStridePx * sh * 4, 77.0f);
+      for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+          const int o = (y * srcStridePx + x) * 4;
+          hSrc[o + 0] = 0.15f + 0.7f * static_cast<float>(x) / sw;
+          hSrc[o + 1] = 0.20f + 0.5f * static_cast<float>(y) / sh;
+          hSrc[o + 2] = 0.35f;
+          hSrc[o + 3] = 1.0f;
+        }
+      }
+      gsfilm::KernelParams sp = gsfilm::makeQuickLookPreset(1, 0);
+      sp.softFocus = 0.40f;
+      sp.masterMix = 0.75f;
+      gsfilm::runCpuFullPipelineRGBA(hSrc.data(), hCpuDst.data(), sw, sh, sp, srcRowBytes, dstRowBytes);
+
+      float* dS = nullptr; float* dD = nullptr;
+      cudaMalloc(&dS, hSrc.size() * sizeof(float));
+      cudaMalloc(&dD, hGpuDst.size() * sizeof(float));
+      cudaMemcpy(dS, hSrc.data(), hSrc.size() * sizeof(float), cudaMemcpyHostToDevice);
+      cudaMemcpy(dD, hGpuDst.data(), hGpuDst.size() * sizeof(float), cudaMemcpyHostToDevice);
+
+      RetainGradeSplitCudaPool();
+      RetainGradeSplitCudaPool();
+      bool okStrided = RunGradeSplitCudaPipelineStrided(st, sw, sh, srcRowBytes, dstRowBytes, &sp, dS, dD);
+      cudaStreamSynchronize(st);
+      cudaMemcpy(hGpuDst.data(), dD, hGpuDst.size() * sizeof(float), cudaMemcpyDeviceToHost);
+
+      float maxStridedDiff = 0.0f;
+      bool sentinelIntact = true;
+      for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+          const int o = (y * dstStridePx + x) * 4;
+          for (int c = 0; c < 4; ++c) {
+            maxStridedDiff = std::fmax(maxStridedDiff, std::fabs(hCpuDst[o + c] - hGpuDst[o + c]));
+          }
+        }
+        for (int x = sw; x < dstStridePx; ++x) {
+          const int o = (y * dstStridePx + x) * 4;
+          if (hGpuDst[o] != 77.0f || hCpuDst[o] != 77.0f) sentinelIntact = false;
+        }
+      }
+      std::printf("  Strided CPU vs CUDA Parity (64x48, padded rowBytes): MaxDiff = %.6f | Sentinels = %s\n",
+          maxStridedDiff, sentinelIntact ? "OK" : "CORRUPT");
+      check(okStrided && maxStridedDiff < 1e-4f && sentinelIntact,
+            "Padded rowBytes stride matches CPU<->CUDA & keeps padding sentinels intact");
+
+      // 6d. High-water-mark pool: grow to 1920x1080 then render 360x202 thumbnail -> zero shrink/realloc!
+      float* dBig = nullptr; float* dBigOut = nullptr;
+      cudaMalloc(&dBig, 1920u * 1080u * 4u * sizeof(float));
+      cudaMalloc(&dBigOut, 1920u * 1080u * 4u * sizeof(float));
+      cudaMemset(dBig, 0, 1920u * 1080u * 4u * sizeof(float));
+      RunGradeSplitCudaPipeline(st, 1920, 1080, &sp, dBig, dBigOut);
+      const size_t bytesAt1080 = GetGradeSplitCudaPoolBytes();
+      RunGradeSplitCudaPipeline(st, 360, 202, &sp, dBig, dBigOut);
+      const size_t bytesAfterThumb = GetGradeSplitCudaPoolBytes();
+      check(bytesAt1080 > 0 && bytesAfterThumb == bytesAt1080,
+            "CUDA high-water-mark pool reuses VRAM on 360x202 thumbnail with zero realloc thrashing");
+
+      // 6e. Multi-instance ref-counting: releasing 1 of 2 instances keeps pool alive; 2nd frees cleanly
+      ReleaseGradeSplitCudaPoolRef();
+      const size_t bytesWithOneRef = GetGradeSplitCudaPoolBytes();
+      ReleaseGradeSplitCudaPoolRef();
+      const size_t bytesWithZeroRefs = GetGradeSplitCudaPoolBytes();
+      check(bytesWithOneRef == bytesAt1080 && bytesWithZeroRefs == 0,
+            "CUDA pool ref-counting preserves VRAM across active nodes & frees on last instance");
+
+      cudaFree(dBig); cudaFree(dBigOut);
+      cudaFree(dS); cudaFree(dD);
+      cudaStreamDestroy(st);
+    }
+#endif
+  }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;

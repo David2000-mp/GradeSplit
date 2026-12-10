@@ -29,6 +29,20 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "Spanish"
 !insertmacro MUI_LANGUAGE "English"
 
+; Guard against replacing GradeSplitFilm.ofx while DaVinci Resolve still holds the DLL loaded
+Function .onInit
+  CheckResolve:
+    nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq Resolve.exe" /NH | find /I "Resolve.exe"'
+    Pop $0
+    Pop $1
+    StrCmp $0 "0" 0 DoneCheck
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+        "DaVinci Resolve (Resolve.exe) sigue abierto en segundo plano.$\r$\n$\r$\nCierra DaVinci Resolve por completo, espera unos segundos y presiona Reintentar." \
+        IDRETRY CheckResolve
+      Abort
+  DoneCheck:
+FunctionEnd
+
 Section "GradeSplitFilm OpenFX Bundle (x64 CUDA sm_120 + CPU)" SecMain
   SectionIn RO
 

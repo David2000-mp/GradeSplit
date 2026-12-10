@@ -34,6 +34,14 @@ interface ParamDef {
   description: string;
 }
 
+interface OfxUiParamDef {
+  key: string;
+  ofxId: string;
+  type: string;
+  label: string;
+  description: string;
+}
+
 interface SchemaFile {
   schemaVersion: string;
   ecosystem: string;
@@ -46,6 +54,7 @@ interface SchemaFile {
     versionMajor: number;
     versionMinor: number;
   };
+  ofxUiParameters?: OfxUiParamDef[];
   sections: SectionDef[];
   parameters: ParamDef[];
 }
@@ -88,6 +97,16 @@ function assertValidSchema(schema: SchemaFile): void {
     if (p.type === 'enum' && (!p.enumValues || !p.enumValues.includes(String(p.default)))) {
       throw new Error(`Enum parameter "${p.key}" default must be in enumValues`);
     }
+  }
+
+  for (const u of schema.ofxUiParameters ?? []) {
+    if (seenOfxIds.has(u.ofxId)) {
+      throw new Error(`Duplicate OpenFX UI parameter ID: ${u.ofxId}`);
+    }
+    if (u.ofxId.length > 32 || !/^[a-z0-9_]+$/.test(u.ofxId)) {
+      throw new Error(`Invalid OpenFX UI parameter ID "${u.ofxId}"`);
+    }
+    seenOfxIds.add(u.ofxId);
   }
 }
 
@@ -314,6 +333,9 @@ function generateCppHeader(schema: SchemaFile): string {
   lines.push(`constexpr int32_t kPluginVersionMinor = ${schema.plugin.versionMinor};`);
   lines.push('');
   lines.push('// Canonical OpenFX parameter IDs (<= 32 ASCII chars)');
+  for (const u of schema.ofxUiParameters ?? []) {
+    lines.push(`constexpr const char* kParam_${toUpperSnake(u.key)} = "${u.ofxId}";`);
+  }
   for (const p of schema.parameters) {
     lines.push(`constexpr const char* kParam_${toUpperSnake(p.key)} = "${p.ofxId}";`);
   }

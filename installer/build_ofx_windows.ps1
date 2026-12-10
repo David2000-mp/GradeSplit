@@ -52,7 +52,9 @@ if ($Clean -and (Test-Path $BuildDir)) {
 
 $cudaFlag = if ($CpuOnly) { "-DGSF_ENABLE_CUDA=OFF" } else { "-DGSF_ENABLE_CUDA=ON" }
 
-$cmd = "`"$vcvars`" && cmake -S `"$OfxDir`" -B `"$BuildDir`" -G Ninja -DCMAKE_BUILD_TYPE=Release $cudaFlag && cmake --build `"$BuildDir`" --config Release"
+# Force English MSVC diagnostics (/showIncludes -> "Note: including file:") so Ninja tracks .hpp changes reliably
+$env:VSLANG = "1033"
+$cmd = "set VSLANG=1033 && `"$vcvars`" && cmake -S `"$OfxDir`" -B `"$BuildDir`" -G Ninja -DCMAKE_BUILD_TYPE=Release $cudaFlag && cmake --build `"$BuildDir`" --config Release"
 Write-Host "[GradeSplitFilm] Compilando GradeSplitFilm.ofx.bundle + gradesplit_core_tests.exe ..." -ForegroundColor Yellow
 cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0) {

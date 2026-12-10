@@ -23,18 +23,22 @@
 #include "gradesplit_params.h"
 #include "gradesplit_profiles.h"
 #include "gradesplit_cpu_pipeline.hpp"
+#include "gradesplit_refmatch.hpp"
 
 using namespace OFX;
 
 #ifdef GSF_ENABLE_CUDA
-extern "C" bool RunGradeSplitCudaPipeline(
+extern "C" bool RunGradeSplitCudaPipelineStrided(
     void* p_Stream,
     int width,
     int height,
+    ptrdiff_t srcRowBytes,
+    ptrdiff_t dstRowBytes,
     const gsfilm::KernelParams* paramsPtr,
     const float* d_InputRgba,
     float* d_OutputRgba);
-extern "C" void ReleaseGradeSplitCudaPool();
+extern "C" void RetainGradeSplitCudaPool();
+extern "C" void ReleaseGradeSplitCudaPoolRef();
 #endif
 
 namespace {
@@ -116,25 +120,34 @@ public:
 
 #ifdef GSF_ENABLE_CUDA
   virtual void processImagesCUDA() override {
-    const OfxRectI& bounds = _srcImg->getBounds();
-    const int width = bounds.x2 - bounds.x1;
-    const int height = bounds.y2 - bounds.y1;
+    const OfxRectI& sBounds = _srcImg->getBounds();
+    const OfxRectI& dBounds = _dstImg->getBounds();
+    const int width = std::min(sBounds.x2 - sBounds.x1, dBounds.x2 - dBounds.x1);
+    const int height = std::min(sBounds.y2 - sBounds.y1, dBounds.y2 - dBounds.y1);
     const float* input = static_cast<const float*>(_srcImg->getPixelData());
     float* output = static_cast<float*>(_dstImg->getPixelData());
-    RunGradeSplitCudaPipeline(_pCudaStream, width, height, &_params, input, output);
+    const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
+    const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
+    if (input && output && width > 0 && height > 0) {
+      RunGradeSplitCudaPipelineStrided(
+          _pCudaStream, width, height, srcRowBytes, dstRowBytes, &_params, input, output);
+    }
   }
 #endif
 
   virtual void multiThreadProcessImages(OfxRectI /*procWindow*/) override {
-    // Spatial multi-pass effects (Halation/Bloom/CA) require full-frame contiguous processing on CPU
+    // Spatial multi-pass effects (Halation/Bloom/CA/Diffusion) require full-frame processing on CPU
     if (!_srcImg || !_dstImg) return;
-    const OfxRectI& bounds = _srcImg->getBounds();
-    const int width = bounds.x2 - bounds.x1;
-    const int height = bounds.y2 - bounds.y1;
+    const OfxRectI& sBounds = _srcImg->getBounds();
+    const OfxRectI& dBounds = _dstImg->getBounds();
+    const int width = std::min(sBounds.x2 - sBounds.x1, dBounds.x2 - dBounds.x1);
+    const int height = std::min(sBounds.y2 - sBounds.y1, dBounds.y2 - dBounds.y1);
     const float* input = static_cast<const float*>(_srcImg->getPixelData());
     float* output = static_cast<float*>(_dstImg->getPixelData());
+    const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
+    const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
     if (input && output && width > 0 && height > 0) {
-      gsfilm::runCpuFullPipelineRGBA(input, output, width, height, _params);
+      gsfilm::runCpuFullPipelineRGBA(input, output, width, height, _params, srcRowBytes, dstRowBytes);
     }
   }
 
@@ -164,8 +177,18 @@ class GradeSplitFilmEffect : public OFX::ImageEffect {
 public:
   explicit GradeSplitFilmEffect(OfxImageEffectHandle handle)
       : ImageEffect(handle) {
+#ifdef GSF_ENABLE_CUDA
+    RetainGradeSplitCudaPool();
+#endif
     m_DstClip = fetchClip(kOfxImageEffectOutputClipName);
     m_SrcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
+
+    // 0. Quick Look & Reference Auto-Match
+    m_QuickLook = fetchChoiceParam(gsfilm::kParam_UX_QUICKLOOK);
+    m_MasterMix = fetchDoubleParam(gsfilm::kParam_UX_MASTERMIX);
+    m_RefPath = fetchStringParam(gsfilm::kParam_UX_REFPATH);
+    m_RefMatchBtn = fetchPushButtonParam(gsfilm::kParam_UX_REFMATCHBTN);
+    m_RefStatus = fetchStringParam(gsfilm::kParam_UX_REFSTATUS);
 
     // Input
     m_InputSpace = fetchChoiceParam(gsfilm::kParam_INPUT_INPUTSPACE);
@@ -251,8 +274,127 @@ public:
 
   ~GradeSplitFilmEffect() override {
 #ifdef GSF_ENABLE_CUDA
-    ReleaseGradeSplitCudaPool();
+    ReleaseGradeSplitCudaPoolRef();
 #endif
+  }
+
+  void applyRecipeToParams(const gsfilm::KernelParams& r, double /*t*/, const char* editLabel) {
+    beginEditBlock(editLabel);
+    // Deliberately preserve user's Input Color Space (m_InputSpace)!
+    m_ExposureEv->setValue(static_cast<double>(r.exposureEv));
+    m_TempShift->setValue(static_cast<double>(r.tempShift));
+    m_TintShift->setValue(static_cast<double>(r.tintShift));
+
+    m_FilmEnabled->setValue(r.filmEnabled != 0);
+    m_FilmProfile->setValue(static_cast<int>(r.filmProfileIdx));
+    m_PushPullEv->setValue(static_cast<double>(r.pushPullEv));
+    m_FilmDensity->setValue(static_cast<double>(r.filmDensity));
+    m_DirStrength->setValue(static_cast<double>(r.dirCouplerStrength));
+
+    m_DevEnabled->setValue(r.developerEnabled != 0);
+    m_DevContrast->setValue(static_cast<double>(r.developerContrast));
+    m_DevGamma->setValue(static_cast<double>(r.developerGamma));
+    m_ColorSep->setValue(static_cast<double>(r.colorSeparation));
+    m_ColorBoost->setValue(static_cast<double>(r.colorBoost));
+
+    m_CmpEnabled->setValue(r.compressionEnabled != 0);
+    m_CmpRollOff->setValue(static_cast<double>(r.compressionRollOff));
+    m_CmpShoulder->setValue(static_cast<double>(r.compressionShoulder));
+    m_CmpWhite->setValue(static_cast<double>(r.compressionWhitePoint));
+    m_CmpShProt->setValue(static_cast<double>(r.compressionShadowProtect));
+
+    m_ExpEnabled->setValue(r.expandEnabled != 0);
+    m_ExpBlack->setValue(static_cast<double>(r.expandBlackPoint));
+    m_ExpWhite->setValue(static_cast<double>(r.expandWhitePoint));
+    m_ExpShRec->setValue(static_cast<double>(r.expandShadowRecovery));
+    m_ExpHiRec->setValue(static_cast<double>(r.expandHighlightRecovery));
+
+    m_CmyEnabled->setValue(r.cmyEnabled != 0);
+    m_CmyCyan->setValue(static_cast<double>(r.cmyCyan));
+    m_CmyMagenta->setValue(static_cast<double>(r.cmyMagenta));
+    m_CmyYellow->setValue(static_cast<double>(r.cmyYellow));
+    m_CmyDComp->setValue(r.cmyDensityComp != 0);
+
+    m_PrintEnabled->setValue(r.printEnabled != 0);
+    m_PrintProfile->setValue(static_cast<int>(r.printProfileIdx));
+    m_PrintExpEv->setValue(static_cast<double>(r.printExposureEv));
+    m_PrintLightR->setValue(static_cast<double>(r.printerLightR));
+    m_PrintLightG->setValue(static_cast<double>(r.printerLightG));
+    m_PrintLightB->setValue(static_cast<double>(r.printerLightB));
+    m_PrintContrast->setValue(static_cast<double>(r.printContrast));
+    m_PrintDensity->setValue(static_cast<double>(r.printDensity));
+    m_PrintSat->setValue(static_cast<double>(r.printSaturation));
+    m_PrintMix->setValue(static_cast<double>(r.printMix));
+
+    m_GrainEnabled->setValue(r.grainEnabled != 0);
+    m_GrainFormat->setValue(static_cast<int>(r.grainFormatIdx));
+    m_GrainIso->setValue(static_cast<int>(r.grainIso));
+    m_GrainAmount->setValue(static_cast<double>(r.grainAmount));
+    m_GrainSize->setValue(static_cast<double>(r.grainSize));
+    m_GrainRough->setValue(static_cast<double>(r.grainRoughness));
+    m_GrainChroma->setValue(static_cast<double>(r.grainChroma));
+
+    m_HalEnabled->setValue(r.halationEnabled != 0);
+    m_HalAmount->setValue(static_cast<double>(r.halationAmount));
+    m_HalThresh->setValue(static_cast<double>(r.halationThreshold));
+    m_HalRadius->setValue(static_cast<double>(r.halationRadius));
+    m_HalHue->setValue(static_cast<double>(r.halationHue));
+
+    m_BloomEnabled->setValue(r.bloomEnabled != 0);
+    m_BloomAmount->setValue(static_cast<double>(r.bloomAmount));
+    m_BloomThresh->setValue(static_cast<double>(r.bloomThreshold));
+    m_BloomRadius->setValue(static_cast<double>(r.bloomRadius));
+    m_BloomWarmth->setValue(static_cast<double>(r.bloomWarmth));
+
+    m_VigEnabled->setValue(r.vignetteEnabled != 0);
+    const double vigUiAmt = std::max(0.0, std::min(1.0, static_cast<double>(-r.vignetteExposure) / 1.5));
+    const double vigUiMid = std::max(0.2, std::min(0.9, static_cast<double>(r.vignetteRadius) / 1.15));
+    m_VigAmount->setValue(vigUiAmt);
+    m_VigMidpoint->setValue(vigUiMid);
+    m_ChromaticAberr->setValue(static_cast<double>(r.chromaticAberration));
+    m_SoftFocus->setValue(static_cast<double>(r.softFocus));
+    m_GateWeave->setValue(static_cast<double>(r.damageGateWeave));
+    endEditBlock();
+  }
+
+  void changedParam(const InstanceChangedArgs& args, const std::string& paramName) override {
+    if (args.reason != eChangeUserEdit) return;
+
+    int curInputSpace = 0;
+    m_InputSpace->getValueAtTime(args.time, curInputSpace);
+
+    if (paramName == gsfilm::kParam_UX_QUICKLOOK) {
+      int presetIdx = 0;
+      m_QuickLook->getValueAtTime(args.time, presetIdx);
+      if (presetIdx > 0 && presetIdx < gsfilm::kQuickLookCount) {
+        const gsfilm::KernelParams recipe = gsfilm::makeQuickLookPreset(presetIdx, curInputSpace);
+        applyRecipeToParams(recipe, args.time, "Apply Quick Look Preset");
+        m_RefStatus->setValue(std::string("Preset: ") + gsfilm::kQuickLookNames[presetIdx]);
+      }
+      return;
+    }
+
+    if (paramName == gsfilm::kParam_UX_REFMATCHBTN || paramName == gsfilm::kParam_UX_REFPATH) {
+      std::string path;
+      m_RefPath->getValue(path);
+      if (path.empty()) {
+        if (paramName == gsfilm::kParam_UX_REFMATCHBTN) {
+          m_RefStatus->setValue("Select a .jpg/.png reference image first");
+        }
+        return;
+      }
+#ifdef _WIN32
+      const gsfilm::ReferenceMatchResult match = gsfilm::matchReferenceImageFile(path, curInputSpace);
+      if (match.ok) {
+        applyRecipeToParams(match.recipe, args.time, "Match Reference Image");
+        m_QuickLook->setValue(0); // Custom (Reference Matched)
+        m_RefStatus->setValue(match.summary);
+      } else {
+        m_RefStatus->setValue(std::string("Error: ") + match.summary);
+      }
+#endif
+      return;
+    }
   }
 
   gsfilm::KernelParams readParamsAtTime(double t) const {
@@ -262,6 +404,7 @@ public:
       return static_cast<int32_t>(v);
     };
     gsfilm::KernelParams kp{};
+    kp.masterMix = static_cast<float>(m_MasterMix->getValueAtTime(t));
     kp.inputSpaceIdx = readChoice(m_InputSpace);
     kp.exposureEv = static_cast<float>(m_ExposureEv->getValueAtTime(t));
     kp.tempShift = static_cast<float>(m_TempShift->getValueAtTime(t));
@@ -348,8 +491,15 @@ public:
 
   bool isIdentity(const IsIdentityArguments& args, Clip*& identityClip, double& identityTime) override {
     const gsfilm::KernelParams p = readParamsAtTime(args.time);
+    const bool anyInput =
+        p.inputSpaceIdx != 0 || fabsf(p.exposureEv) > 1e-4f || fabsf(p.tempShift) > 1e-4f || fabsf(p.tintShift) > 1e-4f;
+    if (p.masterMix <= 1e-4f && !anyInput) {
+      identityClip = m_SrcClip;
+      identityTime = args.time;
+      return true;
+    }
     const bool anyActive =
-        p.inputSpaceIdx != 0 || fabsf(p.exposureEv) > 1e-4f || fabsf(p.tempShift) > 1e-4f || fabsf(p.tintShift) > 1e-4f ||
+        anyInput ||
         p.filmEnabled || p.developerEnabled || p.compressionEnabled || p.expandEnabled || p.cmyEnabled ||
         p.printEnabled || (p.grainEnabled && p.grainAmount > 0.001f) ||
         (p.halationEnabled && p.halationAmount > 0.001f) || (p.bloomEnabled && p.bloomAmount > 0.001f) ||
@@ -388,6 +538,12 @@ public:
 private:
   Clip* m_DstClip;
   Clip* m_SrcClip;
+
+  ChoiceParam* m_QuickLook;
+  DoubleParam* m_MasterMix;
+  StringParam* m_RefPath;
+  PushButtonParam* m_RefMatchBtn;
+  StringParam* m_RefStatus;
 
   ChoiceParam* m_InputSpace;
   DoubleParam* m_ExposureEv;
@@ -517,9 +673,51 @@ public:
 
     PageParamDescriptor* page = desc.definePageParam("Controls");
 
+    // 0. QUICK LOOK & REFERENCE AUTO-MATCH (Open by default for 1-click user experience!)
+    GroupParamDescriptor* gUx = desc.defineGroupParam("grp_quicklook");
+    gUx->setLabels("0. Quick Look & Reference Match", "0. Quick Look", "Quick Look");
+    gUx->setOpen(true);
+    ChoiceParamDescriptor* ql = addChoice(
+        desc, page, gUx, gsfilm::kParam_UX_QUICKLOOK,
+        "Quick Look Preset", "1-click curated 8-module film look (preserves Input Color Space)", 1);
+    for (int i = 0; i < gsfilm::kQuickLookCount; ++i) ql->appendOption(gsfilm::kQuickLookNames[i]);
+    addDouble(
+        desc, page, gUx, gsfilm::kParam_UX_MASTERMIX,
+        "Master Look Mix", "Overall film & optics intensity (0 = Input CST only, 1 = 100% look)",
+        1.0, 0.0, 1.0, 0.01);
+    StringParamDescriptor* refPath = desc.defineStringParam(gsfilm::kParam_UX_REFPATH);
+    refPath->setLabels("Reference Image (.jpg/.png)", "Reference Image", "Reference Image");
+    refPath->setScriptName(gsfilm::kParam_UX_REFPATH);
+    refPath->setHint("Choose any movie still or photo to auto-configure all 8 film modules");
+    refPath->setStringType(eStringTypeFilePath);
+    refPath->setFilePathExists(true);
+    refPath->setDefault("");
+    refPath->setAnimates(false);
+    refPath->setParent(*gUx);
+    page->addChild(*refPath);
+
+    PushButtonParamDescriptor* refBtn = desc.definePushButtonParam(gsfilm::kParam_UX_REFMATCHBTN);
+    refBtn->setLabels("Match Reference Image", "Match Reference", "Match Reference");
+    refBtn->setScriptName(gsfilm::kParam_UX_REFMATCHBTN);
+    refBtn->setHint("Analyze the reference image and auto-populate all 8 photochemical modules");
+    refBtn->setParent(*gUx);
+    page->addChild(*refBtn);
+
+    StringParamDescriptor* refStatus = desc.defineStringParam(gsfilm::kParam_UX_REFSTATUS);
+    refStatus->setLabels("Match Status", "Status", "Status");
+    refStatus->setScriptName(gsfilm::kParam_UX_REFSTATUS);
+    refStatus->setHint("Shows the active preset or reference auto-match summary");
+    refStatus->setStringType(eStringTypeSingleLine);
+    refStatus->setDefault("Preset: Prime 35mm Cinema (Daylight 250D + D65 Print)");
+    refStatus->setAnimates(false);
+    refStatus->setEnabled(false);
+    refStatus->setParent(*gUx);
+    page->addChild(*refStatus);
+
     // 1. INPUT
     GroupParamDescriptor* gIn = desc.defineGroupParam("grp_input");
     gIn->setLabels("1. Input & Exposure", "1. Input", "Input");
+    gIn->setOpen(true);
     ChoiceParamDescriptor* inSpace = addChoice(desc, page, gIn, gsfilm::kParam_INPUT_INPUTSPACE, "Input Color Space", "Camera Log/Rec.709 decode", 0);
     const char* spaceLabels[] = {
       "Rec.709 (Display 2.4)", "Sony S-Log3 / S-Gamut3.Cine", "Blackmagic Film Gen 5",
@@ -528,35 +726,36 @@ public:
       "DaVinci Wide Gamut / Intermediate", "Generic Film Log"
     };
     for (const char* lbl : spaceLabels) inSpace->appendOption(lbl);
-    addDouble(desc, page, gIn, gsfilm::kParam_INPUT_EXPOSUREEV, "Scene Exposure (EV)", "Linear exposure stops", 0.0, -4.0, 4.0, 0.05);
-    addDouble(desc, page, gIn, gsfilm::kParam_INPUT_TEMPSHIFT, "Temperature", "Warm/Cool balance", 0.0, -1.0, 1.0, 0.01);
-    addDouble(desc, page, gIn, gsfilm::kParam_INPUT_TINTSHIFT, "Tint", "Green/Magenta balance", 0.0, -1.0, 1.0, 0.01);
+    addDouble(desc, page, gIn, gsfilm::kParam_INPUT_EXPOSUREEV, "Scene Exposure (EV)", "Linear exposure stops", -0.05, -4.0, 4.0, 0.05);
+    addDouble(desc, page, gIn, gsfilm::kParam_INPUT_TEMPSHIFT, "Temperature", "Warm/Cool balance", 0.06, -1.0, 1.0, 0.01);
+    addDouble(desc, page, gIn, gsfilm::kParam_INPUT_TINTSHIFT, "Tint", "Green/Magenta balance", 0.02, -1.0, 1.0, 0.01);
 
     // 2. FILM NEGATIVE (H&D + DIR)
     GroupParamDescriptor* gFilm = desc.defineGroupParam("grp_film");
     gFilm->setLabels("2. Film Negative (H&D + DIR)", "2. Film", "Film Negative");
+    gFilm->setOpen(false);
     addBool(desc, page, gFilm, gsfilm::kParam_FILM_ENABLED, "Enable Film Negative", "Master film stock switch", true);
     ChoiceParamDescriptor* filmProf = addChoice(desc, page, gFilm, gsfilm::kParam_FILM_PROFILEID, "Film Stock (.gsfilm)", "Original sensitometric film profile", 1);
     for (int i = 0; i < gsfilm::kFilmProfileCount; ++i) filmProf->appendOption(gsfilm::kFilmProfileNames[i]);
     addDouble(desc, page, gFilm, gsfilm::kParam_FILM_PUSHPULLEV, "Push / Pull (EV)", "Push/Pull development shift", 0.0, -2.0, 2.0, 0.1);
-    addDouble(desc, page, gFilm, gsfilm::kParam_FILM_DENSITY, "CMY Optical Density", "Subtractive dye density", 0.5, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gFilm, gsfilm::kParam_FILM_DIRCOUPLERSTRENGTH, "DIR Couplers", "Interlayer DIR coupling strength", 1.0, 0.0, 2.0, 0.02);
+    addDouble(desc, page, gFilm, gsfilm::kParam_FILM_DENSITY, "CMY Optical Density", "Subtractive dye density", 0.60, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gFilm, gsfilm::kParam_FILM_DIRCOUPLERSTRENGTH, "DIR Couplers", "Interlayer DIR coupling strength", 1.15, 0.0, 2.0, 0.02);
 
     // 3. DEVELOPER / COMPRESSION / EXPAND / CMY
     GroupParamDescriptor* gLab = desc.defineGroupParam("grp_lab");
     gLab->setLabels("3. Developer · Compression · CMY", "3. Lab", "Lab");
     gLab->setOpen(false);
-    addBool(desc, page, gLab, gsfilm::kParam_FILM_DEVELOPERENABLED, "Enable Developer", "Developer contrast/gamma", false);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_DEVELOPERCONTRAST, "Developer Contrast", "H&D contrast slope", 0.0, -0.5, 0.6, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_DEVELOPERGAMMA, "Developer Gamma", "Midtone gamma bias", 0.0, -0.4, 0.4, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COLORSEPARATION, "Color Separation", "Subtractive chroma separation", 0.0, -0.5, 0.8, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COLORBOOST, "Color Boost", "Vibrance chromatic lift", 0.0, -0.5, 0.8, 0.01);
+    addBool(desc, page, gLab, gsfilm::kParam_FILM_DEVELOPERENABLED, "Enable Developer", "Developer contrast/gamma", true);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_DEVELOPERCONTRAST, "Developer Contrast", "H&D contrast slope", 0.08, -0.5, 0.6, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_DEVELOPERGAMMA, "Developer Gamma", "Midtone gamma bias", -0.03, -0.4, 0.4, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COLORSEPARATION, "Color Separation", "Subtractive chroma separation", 0.14, -0.5, 0.8, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COLORBOOST, "Color Boost", "Vibrance chromatic lift", 0.04, -0.5, 0.8, 0.01);
 
-    addBool(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONENABLED, "Enable Compression", "Highlight roll-off", false);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONROLLOFF, "Highlight Roll-Off", "Shoulder roll-off strength", 0.45, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONSHOULDER, "Shoulder Knee", "Compression threshold", 0.72, 0.55, 0.92, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONWHITEPOINT, "White Point", "Highlight ceiling", 0.98, 0.85, 1.0, 0.005);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONSHADOWPROTECT, "Shadow Protect", "Toe protection", 0.5, 0.0, 1.0, 0.01);
+    addBool(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONENABLED, "Enable Compression", "Highlight roll-off", true);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONROLLOFF, "Highlight Roll-Off", "Shoulder roll-off strength", 0.55, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONSHOULDER, "Shoulder Knee", "Compression threshold", 0.70, 0.55, 0.92, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONWHITEPOINT, "White Point", "Highlight ceiling", 0.97, 0.85, 1.0, 0.005);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONSHADOWPROTECT, "Shadow Protect", "Toe protection", 0.55, 0.0, 1.0, 0.01);
 
     addBool(desc, page, gLab, gsfilm::kParam_FILM_EXPANDENABLED, "Enable Film Expand", "Black/White point remap", false);
     addDouble(desc, page, gLab, gsfilm::kParam_FILM_EXPANDBLACKPOINT, "Black Point", "Toe black point", 0.0, -0.1, 0.15, 0.005);
@@ -564,67 +763,72 @@ public:
     addDouble(desc, page, gLab, gsfilm::kParam_FILM_EXPANDSHADOWRECOVERY, "Shadow Recovery", "Low-luma lift", 0.0, -0.5, 0.5, 0.01);
     addDouble(desc, page, gLab, gsfilm::kParam_FILM_EXPANDHIGHLIGHTRECOVERY, "Highlight Recovery", "High-luma roll-back", 0.0, -0.5, 0.5, 0.01);
 
-    addBool(desc, page, gLab, gsfilm::kParam_FILM_CMYENABLED, "Enable CMY Color Head", "Beer-Lambert CMY filtration", false);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_CMYCYAN, "Cyan <-> Red", "Subtractive cyan density", 0.0, -1.0, 1.0, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_CMYMAGENTA, "Magenta <-> Green", "Subtractive magenta density", 0.0, -1.0, 1.0, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_CMYYELLOW, "Yellow <-> Blue", "Subtractive yellow density", 0.0, -1.0, 1.0, 0.01);
+    addBool(desc, page, gLab, gsfilm::kParam_FILM_CMYENABLED, "Enable CMY Color Head", "Beer-Lambert CMY filtration", true);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_CMYCYAN, "Cyan <-> Red", "Subtractive cyan density", 0.05, -1.0, 1.0, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_CMYMAGENTA, "Magenta <-> Green", "Subtractive magenta density", 0.04, -1.0, 1.0, 0.01);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_CMYYELLOW, "Yellow <-> Blue", "Subtractive yellow density", 0.07, -1.0, 1.0, 0.01);
     addBool(desc, page, gLab, gsfilm::kParam_FILM_CMYDENSITYCOMP, "Luminance Density Comp", "Preserve neutral exposure", true);
 
     // 4. FILM PRINT
     GroupParamDescriptor* gPr = desc.defineGroupParam("grp_print");
     gPr->setLabels("4. Film Print (Positive)", "4. Print", "Film Print");
-    addBool(desc, page, gPr, gsfilm::kParam_PRINT_ENABLED, "Enable Film Print", "Double-inversion positive print", false);
+    gPr->setOpen(false);
+    addBool(desc, page, gPr, gsfilm::kParam_PRINT_ENABLED, "Enable Film Print", "Double-inversion positive print", true);
     ChoiceParamDescriptor* prProf = addChoice(desc, page, gPr, gsfilm::kParam_PRINT_PROFILEID, "Print Stock (.gsfilm)", "Positive print emulsion", 0);
     for (int i = 0; i < gsfilm::kPrintProfileCount; ++i) prProf->appendOption(gsfilm::kPrintProfileNames[i]);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_EXPOSUREEV, "Printer Exposure (EV)", "Optical printer exposure", 0.0, -1.5, 1.5, 0.05);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_PRINTERLIGHTR, "Printer Light Red (pts)", "Red printer trim (12pts = 0.5EV)", 0.0, -12.0, 12.0, 0.5);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_EXPOSUREEV, "Printer Exposure (EV)", "Optical printer exposure", 0.04, -1.5, 1.5, 0.05);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_PRINTERLIGHTR, "Printer Light Red (pts)", "Red printer trim (12pts = 0.5EV)", 0.5, -12.0, 12.0, 0.5);
     addDouble(desc, page, gPr, gsfilm::kParam_PRINT_PRINTERLIGHTG, "Printer Light Green (pts)", "Green printer trim", 0.0, -12.0, 12.0, 0.5);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_PRINTERLIGHTB, "Printer Light Blue (pts)", "Blue printer trim", 0.0, -12.0, 12.0, 0.5);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_CONTRAST, "Print Contrast", "Positive print gamma slope", 0.0, -0.4, 0.5, 0.01);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_DENSITY, "Print Density (Dmax)", "Print dye density", 0.5, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_SATURATION, "Print Saturation", "Print chroma trim", 0.0, -0.5, 0.5, 0.01);
-    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_LUTMIX, "Print Mix", "Dry/Wet print blend", 1.0, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_PRINTERLIGHTB, "Printer Light Blue (pts)", "Blue printer trim", -0.5, -12.0, 12.0, 0.5);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_CONTRAST, "Print Contrast", "Positive print gamma slope", 0.06, -0.4, 0.5, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_DENSITY, "Print Density (Dmax)", "Print dye density", 0.58, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_SATURATION, "Print Saturation", "Print chroma trim", -0.04, -0.5, 0.5, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_LUTMIX, "Print Mix", "Dry/Wet print blend", 0.85, 0.0, 1.0, 0.01);
 
     // 5. FILM GRAIN (PCG32)
     GroupParamDescriptor* gGrn = desc.defineGroupParam("grp_grain");
     gGrn->setLabels("5. Film Grain (PCG32)", "5. Grain", "Film Grain");
-    addBool(desc, page, gGrn, gsfilm::kParam_GRAIN_ENABLED, "Enable Film Grain", "Deterministic silver-halide grain", false);
+    gGrn->setOpen(false);
+    addBool(desc, page, gGrn, gsfilm::kParam_GRAIN_ENABLED, "Enable Film Grain", "Deterministic silver-halide grain", true);
     ChoiceParamDescriptor* gFmt = addChoice(desc, page, gGrn, gsfilm::kParam_GRAIN_FORMAT, "Film Gauge", "Physical gauge pitch", 2);
     gFmt->appendOption("8mm"); gFmt->appendOption("16mm"); gFmt->appendOption("35mm"); gFmt->appendOption("65mm");
     addInt(desc, page, gGrn, gsfilm::kParam_GRAIN_ISO, "Film ISO", "Emulsion sensitivity", 250, 50, 3200);
-    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_AMOUNT, "Grain Amount", "Density grain strength", 0.25, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_SIZE, "Grain Size", "Crystal cluster multiplier", 1.0, 0.4, 2.5, 0.05);
-    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_ROUGHNESS, "Grain Roughness", "Clumping balance", 0.5, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_CHROMA, "Chroma Grain", "Dye cloud RGB variation", 0.3, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_AMOUNT, "Grain Amount", "Density grain strength", 0.22, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_SIZE, "Grain Size", "Crystal cluster multiplier", 0.95, 0.4, 2.5, 0.05);
+    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_ROUGHNESS, "Grain Roughness", "Clumping balance", 0.45, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gGrn, gsfilm::kParam_GRAIN_CHROMA, "Chroma Grain", "Dye cloud RGB variation", 0.25, 0.0, 1.0, 0.01);
     addInt(desc, page, gGrn, gsfilm::kParam_GRAIN_SEED, "Deterministic Seed", "PCG32 base seed", 1337, 0, 65535);
 
     // 6. HALATION
     GroupParamDescriptor* gHal = desc.defineGroupParam("grp_halation");
     gHal->setLabels("6. Halation (Linear)", "6. Halation", "Halation");
-    addBool(desc, page, gHal, gsfilm::kParam_HALATION_ENABLED, "Enable Halation", "Red-orange backing scatter", false);
-    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_AMOUNT, "Halation Amount", "Scatter intensity", 0.35, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_THRESHOLD, "Threshold", "Highlight extraction knee", 0.72, 0.35, 0.98, 0.01);
-    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_RADIUS, "Radius", "Exponential scatter radius", 0.45, 0.1, 1.0, 0.01);
-    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_HUE, "Red <-> Amber Hue", "Backing spectral hue trim", 0.0, -0.5, 0.5, 0.01);
+    gHal->setOpen(false);
+    addBool(desc, page, gHal, gsfilm::kParam_HALATION_ENABLED, "Enable Halation", "Red-orange backing scatter", true);
+    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_AMOUNT, "Halation Amount", "Scatter intensity", 0.22, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_THRESHOLD, "Threshold", "Highlight extraction knee", 0.78, 0.35, 0.98, 0.01);
+    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_RADIUS, "Radius", "Exponential scatter radius", 0.40, 0.1, 1.0, 0.01);
+    addDouble(desc, page, gHal, gsfilm::kParam_HALATION_HUE, "Red <-> Amber Hue", "Backing spectral hue trim", 0.05, -0.5, 0.5, 0.01);
 
     // 7. BLOOM
     GroupParamDescriptor* gBlm = desc.defineGroupParam("grp_bloom");
     gBlm->setLabels("7. Bloom (Karis Pyramid)", "7. Bloom", "Bloom");
-    addBool(desc, page, gBlm, gsfilm::kParam_BLOOM_ENABLED, "Enable Bloom", "4-level Karis anti-flicker bloom", false);
-    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_AMOUNT, "Bloom Amount", "Highlight veil intensity", 0.25, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_THRESHOLD, "Threshold", "Soft-knee threshold", 0.68, 0.4, 0.98, 0.01);
-    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_RADIUS, "Radius", "Pyramid spread", 0.5, 0.1, 1.0, 0.01);
-    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_WARMTH, "Warmth", "Luminance-neutral warmth tint", 0.1, -0.5, 0.5, 0.01);
+    gBlm->setOpen(false);
+    addBool(desc, page, gBlm, gsfilm::kParam_BLOOM_ENABLED, "Enable Bloom", "4-level Karis anti-flicker bloom", true);
+    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_AMOUNT, "Bloom Amount", "Highlight veil intensity", 0.18, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_THRESHOLD, "Threshold", "Soft-knee threshold", 0.72, 0.4, 0.98, 0.01);
+    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_RADIUS, "Radius", "Pyramid spread", 0.55, 0.1, 1.0, 0.01);
+    addDouble(desc, page, gBlm, gsfilm::kParam_BLOOM_WARMTH, "Warmth", "Luminance-neutral warmth tint", 0.12, -0.5, 0.5, 0.01);
 
     // 8. LENS OPTICS
     GroupParamDescriptor* gOpt = desc.defineGroupParam("grp_optics");
     gOpt->setLabels("8. Lens Optics", "8. Optics", "Optics");
-    addBool(desc, page, gOpt, gsfilm::kParam_OPTICS_VIGNETTEENABLED, "Enable cos^4 Vignette", "Optical corner falloff", false);
-    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_VIGNETTEAMOUNT, "Vignette Amount", "Corner attenuation", 0.28, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_VIGNETTEMIDPOINT, "Vignette Midpoint", "Radial falloff midpoint", 0.55, 0.2, 0.9, 0.01);
-    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_CHROMATICABERRATION, "Chromatic Aberration", "Radial R/B lateral dispersion", 0.0, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_SOFTFOCUS, "Optical Diffusion (Pro-Mist)", "Soft diffuse micro-veil", 0.0, 0.0, 1.0, 0.01);
-    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_GATEWEAVE, "Gate Weave", "Deterministic PCG32 sub-pixel weave", 0.0, 0.0, 1.0, 0.01);
+    gOpt->setOpen(false);
+    addBool(desc, page, gOpt, gsfilm::kParam_OPTICS_VIGNETTEENABLED, "Enable cos^4 Vignette", "Optical corner falloff", true);
+    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_VIGNETTEAMOUNT, "Vignette Amount", "Corner attenuation", 0.20, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_VIGNETTEMIDPOINT, "Vignette Midpoint", "Radial falloff midpoint", 0.60, 0.2, 0.9, 0.01);
+    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_CHROMATICABERRATION, "Chromatic Aberration", "Radial R/B lateral dispersion", 0.07, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_SOFTFOCUS, "Optical Diffusion (Pro-Mist)", "Soft diffuse micro-veil", 0.10, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_GATEWEAVE, "Gate Weave", "Deterministic PCG32 sub-pixel weave", 0.04, 0.0, 1.0, 0.01);
   }
 
   ImageEffect* createInstance(OfxImageEffectHandle handle, ContextEnum /*ctx*/) override {

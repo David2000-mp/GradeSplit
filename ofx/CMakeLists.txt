@@ -78,6 +78,10 @@ target_compile_definitions(GradeSplitFilm PRIVATE
     OFX_SUPPORTS_OPENGLRENDER
 )
 
+if(WIN32)
+  target_link_libraries(GradeSplitFilm PRIVATE ole32 windowscodecs)
+endif()
+
 if(GSF_CUDA_ENABLED)
   target_compile_definitions(GradeSplitFilm PRIVATE GSF_ENABLE_CUDA=1)
   # Link static CUDA runtime so GradeSplitFilm.ofx has ZERO external cudart DLL version conflicts!
@@ -123,6 +127,9 @@ target_compile_definitions(gradesplit_core_tests PRIVATE
     _CRT_SECURE_NO_WARNINGS
     GSF_OFX_BUNDLE_PATH="${BUNDLE_BIN_DIR}/GradeSplitFilm.ofx"
 )
+if(WIN32)
+  target_link_libraries(gradesplit_core_tests PRIVATE ole32 windowscodecs)
+endif()
 if(GSF_CUDA_ENABLED)
   target_compile_definitions(gradesplit_core_tests PRIVATE GSF_ENABLE_CUDA=1)
   target_link_libraries(gradesplit_core_tests PRIVATE CUDA::cudart_static)

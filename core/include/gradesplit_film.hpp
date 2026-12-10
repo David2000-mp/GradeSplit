@@ -247,6 +247,9 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmPrintSceneLinear(
 
 // Runtime POD parameter bundle specifically indexed for C++/CUDA kernels
 struct KernelParams {
+  // Master Look Mix (0.0 = Input CST only, 1.0 = Full 8-module Film + Optical Engine)
+  float masterMix = 1.0f;
+
   // Input
   int32_t inputSpaceIdx = 0;
   float exposureEv = 0.0f;

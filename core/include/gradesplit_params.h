@@ -16,6 +16,11 @@ constexpr int32_t kPluginVersionMajor = 1;
 constexpr int32_t kPluginVersionMinor = 0;
 
 // Canonical OpenFX parameter IDs (<= 32 ASCII chars)
+constexpr const char* kParam_UX_QUICKLOOK = "gsf_quick_look";
+constexpr const char* kParam_UX_MASTERMIX = "gsf_master_mix";
+constexpr const char* kParam_UX_REFPATH = "gsf_ref_path";
+constexpr const char* kParam_UX_REFMATCHBTN = "gsf_ref_match_btn";
+constexpr const char* kParam_UX_REFSTATUS = "gsf_ref_status";
 constexpr const char* kParam_INPUT_INPUTSPACE = "gsf_in_space";
 constexpr const char* kParam_INPUT_WORKINGSPACE = "gsf_in_work_space";
 constexpr const char* kParam_INPUT_EXPOSUREEV = "gsf_in_exp_ev";

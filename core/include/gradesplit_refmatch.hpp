@@ -1,0 +1,802 @@
+// GradeSplitFilm — Quick Look Presets & Reference-to-Film Auto-Match Solver (Apache-2.0)
+//
+// Provides:
+//   1. 7 curated production-ready "Quick Look" presets (full 8-module photochemical + optical recipes)
+//   2. Reference Image Photochemical Analyzer & Solver:
+//        - Decodes .jpg/.png/.bmp/.tif/.webp via native Windows WIC (zero third-party deps)
+//        - Downscales to 160x90 in < 4 ms
+//        - Extracts zonal luminance (toe/mid/shoulder) & shadow/mid/highlight color signatures
+//        - Solves a balanced, non-clipping 8-module GradeSplitFilm recipe (preserving user Input Space!)
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "gradesplit_film.hpp"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <wincodec.h>
+#endif
+
+namespace gsfilm {
+
+constexpr int32_t kQuickLookCount = 8;
+
+inline const char* kQuickLookNames[kQuickLookCount] = {
+  "Custom (Manual)",
+  "Prime 35mm Cinema (Daylight 250D + D65 Print)",
+  "Golden Foliage 200 (Aurelia + Warm Enlarger)",
+  "Midnight Neon 500T (Tungsten + Halation & Bloom)",
+  "Soft Editorial Pastel (Lumen 250 + Matte Print)",
+  "Vivid Landscape Slide (ChromaSlide 100 + Print)",
+  "Classic Noir B&W (Argentum 400 + 35mm Grain)",
+  "High-Speed Grit 16mm (Nocturne 800T + Heavy Grain)",
+};
+
+struct ReferenceAnalysis {
+  int width = 0;
+  int height = 0;
+  float p02 = 0.02f;
+  float p10 = 0.10f;
+  float p50 = 0.43f;
+  float p85 = 0.78f;
+  float p90 = 0.85f;
+  float p98 = 0.96f;
+  float contrastSpan = 0.75f;
+  float highlightEnergy = 0.05f;
+  float peakEnergy = 0.01f;
+  float meanSat = 0.22f;
+  float p85Sat = 0.40f;
+  float chromaDensityBias = 0.30f;
+  float shadowWarmth = 0.0f;
+  float shadowTint = 0.0f;
+  float midWarmth = 0.0f;
+  float midTint = 0.0f;
+  float hiWarmth = 0.0f;
+  float hiTint = 0.0f;
+  bool isMonochrome = false;
+};
+
+struct ReferenceMatchResult {
+  bool ok = false;
+  std::string summary;
+  ReferenceAnalysis analysis{};
+  KernelParams recipe{};
+};
+
+// Build a curated 8-module Quick Look preset while strictly preserving `preserveInputSpaceIdx`.
+inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInputSpaceIdx = 0) {
+  KernelParams p{};
+  p.inputSpaceIdx = preserveInputSpaceIdx;
+  p.masterMix = 1.0f;
+
+  // Baseline clean "Prime 35mm Cinema" foundation
+  p.exposureEv = -0.05f;
+  p.tempShift = 0.06f;
+  p.tintShift = 0.02f;
+
+  p.filmEnabled = 1;
+  p.filmProfileIdx = 1; // Daylight 250D
+  p.pushPullEv = 0.0f;
+  p.filmDensity = 0.60f;
+  p.dirCouplerStrength = 1.15f;
+
+  p.developerEnabled = 1;
+  p.developerContrast = 0.08f;
+  p.developerGamma = -0.03f;
+  p.colorSeparation = 0.14f;
+  p.colorBoost = 0.04f;
+
+  p.compressionEnabled = 1;
+  p.compressionRollOff = 0.55f;
+  p.compressionShoulder = 0.70f;
+  p.compressionWhitePoint = 0.97f;
+  p.compressionShadowProtect = 0.55f;
+
+  p.expandEnabled = 0;
+  p.expandBlackPoint = 0.0f;
+  p.expandWhitePoint = 1.0f;
+  p.expandShadowRecovery = 0.0f;
+  p.expandHighlightRecovery = 0.0f;
+
+  p.cmyEnabled = 1;
+  p.cmyCyan = 0.05f;
+  p.cmyMagenta = 0.04f;
+  p.cmyYellow = 0.07f;
+  p.cmyDensityComp = 1;
+
+  p.printEnabled = 1;
+  p.printProfileIdx = 0; // Cinema Print D65
+  p.printExposureEv = 0.04f;
+  p.printerLightR = 0.5f;
+  p.printerLightG = 0.0f;
+  p.printerLightB = -0.5f;
+  p.printContrast = 0.06f;
+  p.printDensity = 0.58f;
+  p.printSaturation = -0.04f;
+  p.printMix = 0.85f;
+
+  p.grainEnabled = 1;
+  p.grainFormatIdx = 2; // 35mm
+  p.grainIso = 250;
+  p.grainAmount = 0.22f;
+  p.grainSize = 0.95f;
+  p.grainRoughness = 0.45f;
+  p.grainChroma = 0.25f;
+  p.grainSeed = 1337u;
+
+  p.halationEnabled = 1;
+  p.halationAmount = 0.22f;
+  p.halationThreshold = 0.78f;
+  p.halationRadius = 0.40f;
+  p.halationHue = 0.05f;
+
+  p.bloomEnabled = 1;
+  p.bloomAmount = 0.18f;
+  p.bloomThreshold = 0.72f;
+  p.bloomRadius = 0.55f;
+  p.bloomWarmth = 0.12f;
+
+  p.vignetteEnabled = 1;
+  p.vignetteExposure = -0.20f * 1.5f; // UI amount = 0.20
+  p.vignetteRadius = 0.60f * 1.15f;   // UI midpoint = 0.60
+  p.chromaticAberration = 0.07f;
+  p.softFocus = 0.10f;
+  p.damageEnabled = 1;
+  p.damageGateWeave = 0.04f;
+
+  switch (presetIdx) {
+    case 1: // Prime 35mm Cinema (Daylight 250D + D65 Print)
+      break;
+
+    case 2: // Golden Foliage 200 (Aurelia + Warm Enlarger)
+      p.exposureEv = -0.05f;
+      p.tempShift = 0.12f;
+      p.tintShift = 0.01f;
+      p.filmProfileIdx = 3; // Aurelia 200
+      p.filmDensity = 0.64f;
+      p.dirCouplerStrength = 1.22f;
+      p.developerContrast = 0.06f;
+      p.colorSeparation = 0.18f;
+      p.colorBoost = 0.06f;
+      p.cmyCyan = 0.08f;
+      p.cmyMagenta = 0.03f;
+      p.cmyYellow = 0.14f;
+      p.printProfileIdx = 1; // Warm Enlarger D55
+      p.printerLightR = 1.0f;
+      p.printerLightG = 0.0f;
+      p.printerLightB = -1.2f;
+      p.printContrast = 0.04f;
+      p.printMix = 0.88f;
+      p.grainIso = 200;
+      p.grainAmount = 0.20f;
+      p.halationAmount = 0.24f;
+      p.halationHue = 0.10f;
+      p.bloomAmount = 0.22f;
+      p.bloomWarmth = 0.22f;
+      break;
+
+    case 3: // Midnight Neon 500T (Tungsten + Halation & Bloom)
+      p.exposureEv = 0.0f;
+      p.tempShift = -0.14f;
+      p.tintShift = 0.04f;
+      p.filmProfileIdx = 2; // Tungsten 500T
+      p.pushPullEv = 0.35f;
+      p.filmDensity = 0.66f;
+      p.dirCouplerStrength = 1.25f;
+      p.developerContrast = 0.12f;
+      p.developerGamma = -0.06f;
+      p.colorSeparation = 0.22f;
+      p.cmyCyan = -0.12f;
+      p.cmyMagenta = 0.04f;
+      p.cmyYellow = -0.10f;
+      p.printProfileIdx = 2; // Modern Print Cool
+      p.printerLightR = -0.5f;
+      p.printerLightG = 0.2f;
+      p.printerLightB = 1.2f;
+      p.printContrast = 0.10f;
+      p.printMix = 0.90f;
+      p.grainIso = 500;
+      p.grainAmount = 0.28f;
+      p.grainSize = 1.05f;
+      p.halationAmount = 0.36f;
+      p.halationThreshold = 0.70f;
+      p.halationRadius = 0.55f;
+      p.halationHue = -0.08f;
+      p.bloomAmount = 0.28f;
+      p.bloomThreshold = 0.66f;
+      p.bloomRadius = 0.65f;
+      p.bloomWarmth = 0.02f;
+      p.vignetteExposure = -0.26f * 1.5f;
+      p.chromaticAberration = 0.10f;
+      p.softFocus = 0.14f;
+      break;
+
+    case 4: // Soft Editorial Pastel (Lumen 250 + Matte Print)
+      p.exposureEv = 0.08f;
+      p.tempShift = 0.06f;
+      p.tintShift = 0.04f;
+      p.filmProfileIdx = 4; // Lumen Soft 250
+      p.filmDensity = 0.48f;
+      p.dirCouplerStrength = 1.00f;
+      p.developerContrast = -0.06f;
+      p.developerGamma = 0.04f;
+      p.colorSeparation = 0.08f;
+      p.colorBoost = -0.04f;
+      p.compressionRollOff = 0.62f;
+      p.compressionShadowProtect = 0.72f;
+      p.expandEnabled = 1;
+      p.expandBlackPoint = -0.025f;
+      p.expandShadowRecovery = 0.10f;
+      p.cmyCyan = 0.04f;
+      p.cmyMagenta = 0.06f;
+      p.cmyYellow = 0.05f;
+      p.printProfileIdx = 3; // Matte Editorial Print
+      p.printerLightR = 0.5f;
+      p.printerLightG = 0.2f;
+      p.printerLightB = -0.3f;
+      p.printContrast = -0.04f;
+      p.printSaturation = -0.08f;
+      p.printMix = 0.85f;
+      p.grainIso = 250;
+      p.grainAmount = 0.18f;
+      p.halationAmount = 0.16f;
+      p.bloomAmount = 0.24f;
+      p.bloomWarmth = 0.16f;
+      p.softFocus = 0.16f;
+      break;
+
+    case 5: // Vivid Landscape Slide (ChromaSlide 100 + Print)
+      p.exposureEv = -0.08f;
+      p.tempShift = 0.04f;
+      p.tintShift = 0.01f;
+      p.filmProfileIdx = 6; // ChromaSlide 100
+      p.filmDensity = 0.68f;
+      p.dirCouplerStrength = 1.20f;
+      p.developerContrast = 0.10f;
+      p.colorSeparation = 0.20f;
+      p.colorBoost = 0.08f;
+      p.compressionRollOff = 0.58f;
+      p.compressionWhitePoint = 0.98f;
+      p.cmyCyan = 0.04f;
+      p.cmyMagenta = 0.03f;
+      p.cmyYellow = 0.06f;
+      p.printProfileIdx = 0; // Cinema Print D65
+      p.printContrast = 0.05f;
+      p.printSaturation = -0.06f;
+      p.printMix = 0.75f;
+      p.grainFormatIdx = 3; // 65mm ultra-fine
+      p.grainIso = 100;
+      p.grainAmount = 0.14f;
+      p.grainSize = 0.85f;
+      p.halationAmount = 0.15f;
+      p.bloomAmount = 0.14f;
+      p.chromaticAberration = 0.04f;
+      p.softFocus = 0.05f;
+      break;
+
+    case 6: // Classic Noir B&W (Argentum 400 + 35mm Grain)
+      p.exposureEv = 0.0f;
+      p.tempShift = 0.0f;
+      p.tintShift = 0.0f;
+      p.filmProfileIdx = 8; // Argentum 400
+      p.pushPullEv = 0.40f;
+      p.filmDensity = 0.65f;
+      p.dirCouplerStrength = 1.0f;
+      p.developerContrast = 0.16f;
+      p.developerGamma = -0.06f;
+      p.colorSeparation = 0.0f;
+      p.colorBoost = 0.0f;
+      p.cmyEnabled = 0;
+      p.cmyCyan = 0.0f;
+      p.cmyMagenta = 0.0f;
+      p.cmyYellow = 0.0f;
+      p.printProfileIdx = 0;
+      p.printerLightR = 0.0f;
+      p.printerLightG = 0.0f;
+      p.printerLightB = 0.0f;
+      p.printContrast = 0.14f;
+      p.printDensity = 0.68f;
+      p.printSaturation = -0.50f;
+      p.printMix = 0.92f;
+      p.grainFormatIdx = 2; // 35mm
+      p.grainIso = 400;
+      p.grainAmount = 0.34f;
+      p.grainSize = 1.10f;
+      p.grainRoughness = 0.60f;
+      p.grainChroma = 0.0f;
+      p.halationEnabled = 0;
+      p.halationAmount = 0.0f;
+      p.bloomAmount = 0.22f;
+      p.bloomWarmth = 0.0f;
+      p.vignetteExposure = -0.32f * 1.5f;
+      p.chromaticAberration = 0.0f;
+      p.softFocus = 0.10f;
+      break;
+
+    case 7: // High-Speed Grit 16mm (Nocturne 800T + Heavy Grain)
+      p.exposureEv = -0.04f;
+      p.tempShift = -0.06f;
+      p.tintShift = 0.03f;
+      p.filmProfileIdx = 5; // Nocturne 800T
+      p.pushPullEv = 0.60f;
+      p.filmDensity = 0.62f;
+      p.dirCouplerStrength = 1.18f;
+      p.developerContrast = 0.12f;
+      p.developerGamma = -0.04f;
+      p.colorSeparation = 0.16f;
+      p.cmyCyan = -0.06f;
+      p.cmyMagenta = 0.04f;
+      p.cmyYellow = -0.04f;
+      p.printProfileIdx = 0;
+      p.printerLightR = 0.4f;
+      p.printerLightG = -0.2f;
+      p.printerLightB = 0.6f;
+      p.printContrast = 0.08f;
+      p.printMix = 0.88f;
+      p.grainFormatIdx = 1; // 16mm
+      p.grainIso = 800;
+      p.grainAmount = 0.40f;
+      p.grainSize = 1.25f;
+      p.grainRoughness = 0.65f;
+      p.grainChroma = 0.38f;
+      p.halationAmount = 0.34f;
+      p.halationThreshold = 0.72f;
+      p.halationRadius = 0.52f;
+      p.bloomAmount = 0.24f;
+      p.vignetteExposure = -0.28f * 1.5f;
+      p.chromaticAberration = 0.14f;
+      p.softFocus = 0.14f;
+      p.damageGateWeave = 0.16f;
+      break;
+
+    default:
+      break;
+  }
+
+  return p;
+}
+
+// Pure C++17 Reference Image Analyzer (takes interleaved 8-bit RGB, 3 bytes per pixel)
+// Automatically trims letterbox/pillarbox/white/palette borders and center-weights subject tones.
+inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width, int height) {
+  ReferenceAnalysis a{};
+  a.width = width;
+  a.height = height;
+  if (!rgb || width <= 0 || height <= 0) return a;
+
+  auto pixelLuma = [&](int x, int y) -> float {
+    const int idx = (y * width + x) * 3;
+    return (0.2126f * rgb[idx + 0] + 0.7152f * rgb[idx + 1] + 0.0722f * rgb[idx + 2]) / 255.0f;
+  };
+
+  // Detect and trim uniform black/white letterbox/pillarbox margins (up to 25% per edge)
+  int x0 = 0, x1 = width - 1, y0 = 0, y1 = height - 1;
+  if (width >= 24 && height >= 24) {
+    const int maxTrimX = width / 4;
+    const int maxTrimY = height / 4;
+    auto isBorderRow = [&](int y) -> bool {
+      float sum = 0.0f;
+      for (int x = 0; x < width; ++x) sum += pixelLuma(x, y);
+      const float mean = sum / static_cast<float>(width);
+      return (mean < 0.04f || mean > 0.96f);
+    };
+    auto isBorderCol = [&](int x) -> bool {
+      float sum = 0.0f;
+      for (int y = y0; y <= y1; ++y) sum += pixelLuma(x, y);
+      const float mean = sum / static_cast<float>(std::max(1, y1 - y0 + 1));
+      return (mean < 0.04f || mean > 0.96f);
+    };
+    while (y0 < maxTrimY && isBorderRow(y0)) ++y0;
+    while (y1 > height - 1 - maxTrimY && isBorderRow(y1)) --y1;
+    while (x0 < maxTrimX && isBorderCol(x0)) ++x0;
+    while (x1 > width - 1 - maxTrimX && isBorderCol(x1)) --x1;
+  }
+
+  const int roiW = std::max(1, x1 - x0 + 1);
+  const int roiH = std::max(1, y1 - y0 + 1);
+  const int totalPx = roiW * roiH;
+  int histY[256] = {};
+  int histSat[256] = {};
+
+  double shR = 0, shG = 0, shB = 0, shW = 0;
+  double mdR = 0, mdG = 0, mdB = 0, mdW = 0;
+  double hiR = 0, hiG = 0, hiB = 0, hiW = 0;
+  double sumSat = 0.0;
+  double satDarkAcc = 0.0, satDarkW = 0.0;
+  int hiCount = 0;
+  int peakCount = 0;
+
+  for (int y = y0; y <= y1; ++y) {
+    const float ny = (static_cast<float>(y - y0) + 0.5f) / static_cast<float>(roiH) - 0.5f;
+    for (int x = x0; x <= x1; ++x) {
+      const float nx = (static_cast<float>(x - x0) + 0.5f) / static_cast<float>(roiW) - 0.5f;
+      // Gentle center emphasis (0.65..1.00) so key subject/midtones outweigh corner borders/vignettes
+      const float r2 = nx * nx + ny * ny;
+      const float spatialW = 0.65f + 0.35f * expf(-r2 * 5.0f);
+
+      const int i = (y * width + x) * 3;
+      const float r = static_cast<float>(rgb[i + 0]) / 255.0f;
+      const float g = static_cast<float>(rgb[i + 1]) / 255.0f;
+      const float b = static_cast<float>(rgb[i + 2]) / 255.0f;
+
+      const float Y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+      const float maxC = fmaxf(r, fmaxf(g, b));
+      const float minC = fminf(r, fminf(g, b));
+      const float sat = (maxC > 0.02f) ? (maxC - minC) / maxC : 0.0f;
+
+      const int yBin = std::max(0, std::min(255, static_cast<int>(Y * 255.0f + 0.5f)));
+      const int sBin = std::max(0, std::min(255, static_cast<int>(sat * 255.0f + 0.5f)));
+      histY[yBin]++;
+      histSat[sBin]++;
+      sumSat += sat;
+
+      if (Y > 0.80f) hiCount++;
+      if (Y > 0.92f) peakCount++;
+
+      // Ignore near-pure black/white margins when estimating tonal color cast
+      if (Y > 0.03f && Y < 0.975f) {
+        if (Y < 0.26f) {
+          shR += r * spatialW; shG += g * spatialW; shB += b * spatialW; shW += spatialW;
+        } else if (Y <= 0.66f) {
+          mdR += r * spatialW; mdG += g * spatialW; mdB += b * spatialW; mdW += spatialW;
+        } else {
+          hiR += r * spatialW; hiG += g * spatialW; hiB += b * spatialW; hiW += spatialW;
+        }
+      }
+
+      if (sat > 0.25f && Y > 0.06f && Y < 0.92f) {
+        // Lower luminance for saturated colors => richer subtractive film dye density
+        satDarkAcc += (1.0 - Y) * sat * spatialW;
+        satDarkW += sat * spatialW;
+      }
+    }
+  }
+
+  // Exclude pure-black pillarbox/letterbox border bins (< 3/255) if they exceed 8% of frame
+  int validTotal = totalPx;
+  int skipBlack = histY[0] + histY[1] + histY[2];
+  int startBin = 0;
+  if (skipBlack > totalPx / 12 && (totalPx - skipBlack) > totalPx / 4) {
+    validTotal -= skipBlack;
+    startBin = 3;
+  }
+
+  auto percentileFromHist = [&](const int hist[256], int firstBin, int tot, float q) -> float {
+    const int target = static_cast<int>(static_cast<float>(tot) * q);
+    int acc = 0;
+    for (int b = firstBin; b < 256; ++b) {
+      acc += hist[b];
+      if (acc >= target) return static_cast<float>(b) / 255.0f;
+    }
+    return 1.0f;
+  };
+
+  a.p02 = percentileFromHist(histY, startBin, validTotal, 0.02f);
+  a.p10 = percentileFromHist(histY, startBin, validTotal, 0.10f);
+  a.p50 = percentileFromHist(histY, startBin, validTotal, 0.50f);
+  a.p85 = percentileFromHist(histY, startBin, validTotal, 0.85f);
+  a.p90 = percentileFromHist(histY, startBin, validTotal, 0.90f);
+  a.p98 = percentileFromHist(histY, startBin, validTotal, 0.98f);
+  a.contrastSpan = fmaxf(0.10f, a.p90 - a.p10);
+  a.highlightEnergy = static_cast<float>(hiCount) / static_cast<float>(std::max(1, validTotal));
+  a.peakEnergy = static_cast<float>(peakCount) / static_cast<float>(std::max(1, validTotal));
+  a.meanSat = static_cast<float>(sumSat / static_cast<double>(std::max(1, totalPx)));
+  a.p85Sat = percentileFromHist(histSat, 0, totalPx, 0.85f);
+  a.chromaDensityBias = (satDarkW > 1.0) ? static_cast<float>(satDarkAcc / satDarkW) : 0.45f;
+  a.isMonochrome = (a.meanSat < 0.045f && a.p85Sat < 0.085f);
+
+  auto computeCast = [](double sr, double sg, double sb, double w, float& warmth, float& tint) {
+    if (w < 8.0) {
+      warmth = 0.0f;
+      tint = 0.0f;
+      return;
+    }
+    const float mr = static_cast<float>(sr / w);
+    const float mg = static_cast<float>(sg / w);
+    const float mb = static_cast<float>(sb / w);
+    const float mY = fmaxf(0.08f, 0.2126f * mr + 0.7152f * mg + 0.0722f * mb);
+    // Relative normalized chromatic departure from neutral gray
+    warmth = clampf((mr - mb) / (mY + 0.25f), -0.45f, 0.45f);
+    tint = clampf((mg - 0.5f * (mr + mb)) / (mY + 0.25f), -0.35f, 0.35f);
+  };
+
+  computeCast(shR, shG, shB, shW, a.shadowWarmth, a.shadowTint);
+  computeCast(mdR, mdG, mdB, mdW, a.midWarmth, a.midTint);
+  computeCast(hiR, hiG, hiB, hiW, a.hiWarmth, a.hiTint);
+
+  return a;
+}
+
+// Synthesize a full, cohesive, cinema-grade 8-module GradeSplitFilm recipe from reference stats.
+inline ReferenceMatchResult solveFilmRecipeFromAnalysis(
+    const ReferenceAnalysis& a, int32_t preserveInputSpaceIdx = 0) {
+  ReferenceMatchResult res{};
+  res.ok = (a.width > 0 && a.height > 0);
+  res.analysis = a;
+  if (!res.ok) {
+    res.summary = "Invalid reference image";
+    return res;
+  }
+
+  KernelParams p = makeQuickLookPreset(1, preserveInputSpaceIdx);
+
+  // 1. Select closest photochemical Negative & Print stocks
+  int32_t filmIdx = 1;  // Daylight 250D
+  int32_t printIdx = 0; // Cinema Print D65
+  int32_t grainGauge = 2; // 35mm
+  int32_t grainIso = 250;
+
+  if (a.isMonochrome) {
+    filmIdx = (a.contrastSpan > 0.62f) ? 9 : 8; // Ortho 80 vs Argentum 400
+    printIdx = 0;
+    grainIso = (filmIdx == 9) ? 100 : 400;
+  } else if (a.midWarmth < -0.045f || (a.shadowWarmth < -0.04f && a.p50 < 0.36f)) {
+    if (a.p50 < 0.26f) {
+      filmIdx = 5; // Nocturne 800T
+      printIdx = 2; // Modern Print Cool
+      grainGauge = 1; // 16mm
+      grainIso = 800;
+    } else {
+      filmIdx = 2; // Tungsten 500T
+      printIdx = (a.hiWarmth > 0.03f) ? 0 : 2;
+      grainIso = 500;
+    }
+  } else if (a.p02 > 0.055f && a.contrastSpan < 0.56f && fabsf(a.midWarmth) <= 0.06f && a.meanSat < 0.30f) {
+    filmIdx = 4; // Lumen Soft 250
+    printIdx = 3; // Matte Editorial Print
+    grainIso = 250;
+  } else if (a.midWarmth > 0.04f || a.hiWarmth > 0.055f) {
+    filmIdx = 3; // Aurelia 200
+    printIdx = 1; // Warm Enlarger D55
+    grainIso = 200;
+  } else if (a.meanSat > 0.36f && a.contrastSpan > 0.50f) {
+    filmIdx = 6; // ChromaSlide 100
+    printIdx = 0;
+    grainGauge = 3; // 65mm fine
+    grainIso = 100;
+  } else if (a.contrastSpan > 0.60f && a.meanSat < 0.28f) {
+    filmIdx = 0; // Daylight 50D
+    printIdx = 0;
+    grainIso = 50;
+  }
+
+  p.filmEnabled = 1;
+  p.filmProfileIdx = filmIdx;
+  p.pushPullEv = clampf((a.contrastSpan - 0.58f) * 0.65f, -0.35f, 0.50f);
+  p.filmDensity = clampf(0.46f + a.chromaDensityBias * 0.42f, 0.42f, 0.78f);
+  p.dirCouplerStrength = a.isMonochrome ? 1.0f : clampf(1.02f + (a.meanSat - 0.22f) * 0.70f, 0.90f, 1.38f);
+
+  // 2. Input Exposure / Temperature / Tint (gentle cinema bounds — preserves highlights!)
+  p.exposureEv = clampf((a.p50 - 0.43f) * 0.95f, -0.40f, 0.28f);
+  p.tempShift = a.isMonochrome ? 0.0f : clampf(a.midWarmth * 0.95f, -0.28f, 0.28f);
+  p.tintShift = a.isMonochrome ? 0.0f : clampf(-a.midTint * 1.15f, -0.20f, 0.20f);
+
+  // 3. Developer · Highlight Compression · Expand · CMY Color Head
+  p.developerEnabled = 1;
+  p.developerContrast = clampf((a.contrastSpan - 0.54f) * 0.48f, -0.16f, 0.22f);
+  p.developerGamma = clampf((a.p50 - 0.42f) * 0.28f, -0.12f, 0.12f);
+  p.colorSeparation = a.isMonochrome ? 0.0f : clampf(0.10f + (a.p85Sat - 0.32f) * 0.35f, 0.0f, 0.28f);
+  p.colorBoost = a.isMonochrome ? 0.0f : clampf((a.meanSat - 0.26f) * 0.42f, -0.15f, 0.16f);
+
+  p.compressionEnabled = 1;
+  p.compressionRollOff = clampf(0.46f + (1.0f - a.p98) * 1.25f, 0.40f, 0.72f);
+  p.compressionShoulder = clampf(0.66f + a.p98 * 0.07f, 0.65f, 0.76f);
+  p.compressionWhitePoint = clampf(fmaxf(0.92f, a.p98), 0.92f, 0.985f);
+  p.compressionShadowProtect = clampf(0.45f + a.p02 * 3.0f, 0.38f, 0.75f);
+
+  if (a.p02 > 0.042f) {
+    p.expandEnabled = 1;
+    p.expandBlackPoint = -clampf((a.p02 - 0.032f) * 0.60f, 0.008f, 0.055f);
+    p.expandWhitePoint = 1.0f;
+    p.expandShadowRecovery = clampf((a.p02 - 0.035f) * 1.6f, 0.02f, 0.16f);
+    p.expandHighlightRecovery = (a.p98 < 0.90f) ? 0.10f : 0.0f;
+  } else if (a.p02 < 0.014f && a.contrastSpan > 0.62f) {
+    p.expandEnabled = 1;
+    p.expandBlackPoint = 0.015f;
+    p.expandWhitePoint = 1.0f;
+    p.expandShadowRecovery = -0.04f;
+    p.expandHighlightRecovery = 0.0f;
+  } else {
+    p.expandEnabled = 0;
+  }
+
+  p.cmyEnabled = a.isMonochrome ? 0 : 1;
+  if (p.cmyEnabled) {
+    // Positive cyan shifts toward Red/Warm; positive magenta toward Green; positive yellow toward Blue/Warm balance
+    p.cmyCyan = clampf(a.midWarmth * 0.75f + a.hiWarmth * 0.35f, -0.32f, 0.32f);
+    p.cmyMagenta = clampf(-a.midTint * 1.10f - a.shadowTint * 0.45f, -0.28f, 0.28f);
+    p.cmyYellow = clampf(a.midWarmth * 0.70f - a.shadowWarmth * 0.40f, -0.32f, 0.32f);
+    p.cmyDensityComp = 1;
+  } else {
+    p.cmyCyan = p.cmyMagenta = p.cmyYellow = 0.0f;
+  }
+
+  // 4. Film Print + Optical Printer Lights (captures shadow/highlight split!)
+  p.printEnabled = 1;
+  p.printProfileIdx = printIdx;
+  p.printExposureEv = clampf((a.p50 - 0.44f) * 0.35f, -0.15f, 0.15f);
+  if (!a.isMonochrome) {
+    const float splitWarm = a.hiWarmth - a.shadowWarmth;
+    const float splitTint = a.hiTint - a.shadowTint;
+    p.printerLightR = clampf(splitWarm * 9.0f + a.midWarmth * 5.0f, -4.5f, 4.5f);
+    p.printerLightG = clampf(a.midTint * 9.0f + splitTint * 4.0f, -3.5f, 3.5f);
+    p.printerLightB = clampf(-splitWarm * 9.0f + a.shadowWarmth * 5.0f, -4.5f, 4.5f);
+    p.printSaturation = clampf((a.meanSat - 0.28f) * 0.40f, -0.16f, 0.12f);
+  } else {
+    p.printerLightR = p.printerLightG = p.printerLightB = 0.0f;
+    p.printSaturation = -0.50f;
+  }
+  p.printContrast = clampf((a.contrastSpan - 0.50f) * 0.24f, -0.08f, 0.16f);
+  p.printDensity = clampf(0.52f + a.chromaDensityBias * 0.24f, 0.46f, 0.72f);
+  p.printMix = 0.86f;
+
+  // 5. Film Grain (PCG32)
+  p.grainEnabled = 1;
+  p.grainFormatIdx = grainGauge;
+  p.grainIso = grainIso;
+  p.grainAmount = clampf(0.18f + (grainIso >= 500 ? 0.08f : 0.03f), 0.15f, 0.32f);
+  p.grainSize = (grainGauge == 1) ? 1.15f : 0.95f;
+  p.grainRoughness = (grainIso >= 400) ? 0.55f : 0.45f;
+  p.grainChroma = a.isMonochrome ? 0.0f : 0.24f;
+
+  // 6. Halation & 7. Bloom
+  p.halationEnabled = a.isMonochrome ? 0 : 1;
+  p.halationAmount = a.isMonochrome ? 0.0f : clampf(0.18f + a.peakEnergy * 1.10f, 0.16f, 0.34f);
+  p.halationThreshold = 0.76f;
+  p.halationRadius = 0.42f;
+  p.halationHue = clampf(a.hiWarmth * 0.6f, -0.15f, 0.18f);
+
+  p.bloomEnabled = 1;
+  p.bloomAmount = clampf(0.14f + a.highlightEnergy * 0.45f, 0.14f, 0.28f);
+  p.bloomThreshold = 0.72f;
+  p.bloomRadius = 0.52f;
+  p.bloomWarmth = a.isMonochrome ? 0.0f : clampf(a.hiWarmth * 1.4f, -0.15f, 0.22f);
+
+  // 8. Lens Optics
+  p.vignetteEnabled = 1;
+  const float vigAmt = clampf(0.16f + (a.p50 < 0.36f ? 0.08f : 0.03f), 0.14f, 0.28f);
+  p.vignetteExposure = -vigAmt * 1.5f;
+  p.vignetteRadius = 0.60f * 1.15f;
+  p.chromaticAberration = a.isMonochrome ? 0.0f : 0.06f;
+  p.softFocus = (a.contrastSpan < 0.52f) ? 0.14f : 0.09f;
+  p.damageEnabled = 1;
+  p.damageGateWeave = 0.04f;
+
+  res.recipe = p;
+  char buf[256];
+  std::snprintf(
+      buf, sizeof(buf),
+      "Matched: %s + %s (p50=%.2f, span=%.2f, sat=%.2f)",
+      kFilmProfileIds[filmIdx],
+      kPrintProfileIds[printIdx],
+      a.p50,
+      a.contrastSpan,
+      a.meanSat);
+  res.summary = buf;
+  return res;
+}
+
+#ifdef _WIN32
+// Load and downscale any Windows-supported reference image (.jpg, .png, .bmp, .tif, .webp) via native WIC.
+inline bool loadReferenceImageWIC(
+    const std::string& utf8Path,
+    std::vector<uint8_t>& outRgb,
+    int& outW,
+    int& outH,
+    std::string& outErr) {
+  outRgb.clear();
+  outW = 0;
+  outH = 0;
+  if (utf8Path.empty()) {
+    outErr = "Select a .jpg/.png reference image first";
+    return false;
+  }
+
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
+  if (wlen <= 1) {
+    outErr = "Invalid file path";
+    return false;
+  }
+  std::wstring wpath(static_cast<size_t>(wlen), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, &wpath[0], wlen);
+  if (!wpath.empty() && wpath.back() == L'\0') wpath.pop_back();
+
+  HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const bool needUninit = (hrInit == S_OK || hrInit == S_FALSE);
+  if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) {
+    outErr = "COM initialization failed";
+    return false;
+  }
+
+  IWICImagingFactory* factory = nullptr;
+  IWICBitmapDecoder* decoder = nullptr;
+  IWICBitmapFrameDecode* frame = nullptr;
+  IWICBitmapScaler* scaler = nullptr;
+  IWICFormatConverter* converter = nullptr;
+  bool ok = false;
+
+  do {
+    HRESULT hr = CoCreateInstance(
+        CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&factory));
+    if (FAILED(hr) || !factory) { outErr = "WIC factory unavailable"; break; }
+
+    hr = factory->CreateDecoderFromFilename(
+        wpath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (FAILED(hr) || !decoder) { outErr = "Cannot open reference image file"; break; }
+
+    hr = decoder->GetFrame(0, &frame);
+    if (FAILED(hr) || !frame) { outErr = "Cannot decode image frame"; break; }
+
+    UINT srcW = 0, srcH = 0;
+    frame->GetSize(&srcW, &srcH);
+    if (srcW == 0 || srcH == 0) { outErr = "Empty reference image"; break; }
+
+    // Downscale proportionally to max 160px on long side (< 4 ms analysis!)
+    UINT dstW = srcW, dstH = srcH;
+    const UINT maxDim = 160u;
+    if (srcW > maxDim || srcH > maxDim) {
+      if (srcW >= srcH) {
+        dstW = maxDim;
+        dstH = std::max(1u, static_cast<UINT>((static_cast<double>(srcH) * maxDim) / srcW));
+      } else {
+        dstH = maxDim;
+        dstW = std::max(1u, static_cast<UINT>((static_cast<double>(srcW) * maxDim) / srcH));
+      }
+    }
+
+    hr = factory->CreateBitmapScaler(&scaler);
+    if (FAILED(hr) || !scaler) { outErr = "WIC scaler failed"; break; }
+    hr = scaler->Initialize(frame, dstW, dstH, WICBitmapInterpolationModeFant);
+    if (FAILED(hr)) { outErr = "WIC scale init failed"; break; }
+
+    hr = factory->CreateFormatConverter(&converter);
+    if (FAILED(hr) || !converter) { outErr = "WIC converter failed"; break; }
+    hr = converter->Initialize(
+        scaler, GUID_WICPixelFormat24bppRGB,
+        WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) { outErr = "WIC RGB24 conversion failed"; break; }
+
+    const UINT stride = dstW * 3u;
+    outRgb.resize(static_cast<size_t>(stride) * static_cast<size_t>(dstH));
+    hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(outRgb.size()), outRgb.data());
+    if (FAILED(hr)) { outErr = "WIC CopyPixels failed"; break; }
+
+    outW = static_cast<int>(dstW);
+    outH = static_cast<int>(dstH);
+    ok = true;
+  } while (false);
+
+  if (converter) converter->Release();
+  if (scaler) scaler->Release();
+  if (frame) frame->Release();
+  if (decoder) decoder->Release();
+  if (factory) factory->Release();
+  if (needUninit) CoUninitialize();
+  return ok;
+}
+
+inline ReferenceMatchResult matchReferenceImageFile(
+    const std::string& utf8Path, int32_t preserveInputSpaceIdx = 0) {
+  ReferenceMatchResult res{};
+  std::vector<uint8_t> rgb;
+  int w = 0, h = 0;
+  std::string err;
+  if (!loadReferenceImageWIC(utf8Path, rgb, w, h, err)) {
+    res.ok = false;
+    res.summary = err;
+    return res;
+  }
+  const ReferenceAnalysis a = analyzeReferencePixelsRGB(rgb.data(), w, h);
+  return solveFilmRecipeFromAnalysis(a, preserveInputSpaceIdx);
+}
+#endif
+
+} // namespace gsfilm

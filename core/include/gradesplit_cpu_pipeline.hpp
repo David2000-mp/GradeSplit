@@ -15,20 +15,34 @@ inline void runCpuFullPipelineRGBA(
     float* dstRgba,
     int width,
     int height,
-    const KernelParams& p) {
+    const KernelParams& p,
+    ptrdiff_t srcRowBytes = 0,
+    ptrdiff_t dstRowBytes = 0) {
+  const ptrdiff_t sRowB = srcRowBytes != 0 ? srcRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);
+  const ptrdiff_t dRowB = dstRowBytes != 0 ? dstRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);
+  auto srcRowPtr = [&](int y) -> const float* {
+    return reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(srcRgba) + static_cast<ptrdiff_t>(y) * sRowB);
+  };
+  auto dstRowPtr = [&](int y) -> float* {
+    return reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(dstRgba) + static_cast<ptrdiff_t>(y) * dRowB);
+  };
+
   const int nPx = width * height;
   std::vector<float> bufA(static_cast<size_t>(nPx) * 4u, 0.0f);
   std::vector<float> bufB(static_cast<size_t>(nPx) * 4u, 0.0f);
 
   // Pass 0: Input CST + Film Engine (H&D + DIR + Dev + Comp + Expand + CMY + Print) -> Linear RGBA
-  for (int i = 0; i < nPx; ++i) {
-    const int o = i * 4;
-    const Vec3 inRgb = {srcRgba[o + 0], srcRgba[o + 1], srcRgba[o + 2]};
-    const Vec3 lin = evaluateFilmColorStageToLinear(inRgb, p);
-    bufA[o + 0] = lin.x;
-    bufA[o + 1] = lin.y;
-    bufA[o + 2] = lin.z;
-    bufA[o + 3] = srcRgba[o + 3];
+  for (int y = 0; y < height; ++y) {
+    const float* sRow = srcRowPtr(y);
+    for (int x = 0; x < width; ++x) {
+      const int o = (y * width + x) * 4;
+      const Vec3 inRgb = {sRow[x * 4 + 0], sRow[x * 4 + 1], sRow[x * 4 + 2]};
+      const Vec3 lin = evaluateFilmColorStageToLinear(inRgb, p);
+      bufA[o + 0] = lin.x;
+      bufA[o + 1] = lin.y;
+      bufA[o + 2] = lin.z;
+      bufA[o + 3] = sRow[x * 4 + 3];
+    }
   }
 
   float* current = bufA.data();
@@ -103,13 +117,13 @@ inline void runCpuFullPipelineRGBA(
 
   // Pass 2: Bloom Pyramid (Karis Anti-Flicker Extract + 4-Level Downsample + Tent Upsample)
   std::vector<float> mip0, mip1, mip2, mip3, up2, up1, up0;
-  if (bloomActive || softFocusActive) {
+  if (bloomActive) {
     const int w4 = std::max(1, width / 4), h4 = std::max(1, height / 4);
     const int w8 = std::max(1, width / 8), h8 = std::max(1, height / 8);
     const int w16 = std::max(1, width / 16), h16 = std::max(1, height / 16);
 
     mip0.resize(static_cast<size_t>(w2 * h2) * 4u, 0.0f);
-    const float tLin = powf(clampf(bloomActive ? p.bloomThreshold : 0.35f, 0.1f, 0.99f), 2.4f);
+    const float tLin = powf(clampf(p.bloomThreshold, 0.1f, 0.99f), 2.4f);
     const float hx = 0.5f / static_cast<float>(width);
     const float hy = 0.5f / static_cast<float>(height);
 
@@ -232,14 +246,62 @@ inline void runCpuFullPipelineRGBA(
     std::swap(current, spare);
   }
 
-  // Pass 4: Lens Optics (CA + cos^4 Vignette + Diffusion + PCG32 Gate Weave & Damage)
+  // Pass 3b: Decoupled Full-Range Optical Diffusion (Pro-Mist) half-res separable Gaussian blur
+  std::vector<float> diffA, diffB;
+  if (softFocusActive) {
+    diffA.resize(static_cast<size_t>(w2 * h2) * 4u, 0.0f);
+    diffB.resize(static_cast<size_t>(w2 * h2) * 4u, 0.0f);
+    for (int y = 0; y < h2; ++y) {
+      const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(h2);
+      for (int x = 0; x < w2; ++x) {
+        const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(w2);
+        const Vec3 c = sampleBilinearRGBA4(current, width, height, u, v);
+        const int o = (y * w2 + x) * 4;
+        diffA[o + 0] = c.x; diffA[o + 1] = c.y; diffA[o + 2] = c.z; diffA[o + 3] = 1.0f;
+      }
+    }
+    const float sigma = clampf(static_cast<float>(w2) * 0.0045f, 1.4f, 8.5f);
+    const float inv2s2 = 1.0f / (2.0f * sigma * sigma);
+    const float stepPx = fmaxf(1.0f, sigma * 0.45f);
+    auto blurDiff1D = [&](const float* inp, float* out, float ax, float ay) {
+      for (int y = 0; y < h2; ++y) {
+        const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(h2);
+        for (int x = 0; x < w2; ++x) {
+          const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(w2);
+          Vec3 acc = sampleBilinearRGBA4(inp, w2, h2, u, v);
+          float wSum = 1.0f;
+          for (int i = 1; i <= 7; ++i) {
+            const float d = static_cast<float>(i) * stepPx;
+            const float wt = expf(-d * d * inv2s2);
+            const float du = (ax * d) / static_cast<float>(w2);
+            const float dv = (ay * d) / static_cast<float>(h2);
+            const Vec3 cp = sampleBilinearRGBA4(inp, w2, h2, u + du, v + dv);
+            const Vec3 cm = sampleBilinearRGBA4(inp, w2, h2, u - du, v - dv);
+            acc.x += (cp.x + cm.x) * wt;
+            acc.y += (cp.y + cm.y) * wt;
+            acc.z += (cp.z + cm.z) * wt;
+            wSum += 2.0f * wt;
+          }
+          const int o = (y * w2 + x) * 4;
+          out[o + 0] = acc.x / wSum;
+          out[o + 1] = acc.y / wSum;
+          out[o + 2] = acc.z / wSum;
+          out[o + 3] = 1.0f;
+        }
+      }
+    };
+    blurDiff1D(diffA.data(), diffB.data(), 1.0f, 0.0f);
+    blurDiff1D(diffB.data(), diffA.data(), 0.0f, 1.0f);
+  }
+
+  // Pass 4: Lens Optics (CA + cos^4 Vignette + Decoupled Pro-Mist Diffusion + PCG32 Gate Weave)
   const bool opticsActive =
       p.chromaticAberration > 0.001f ||
       softFocusActive ||
       (p.vignetteEnabled && fabsf(p.vignetteExposure) > 0.002f) ||
       p.damageEnabled;
   if (opticsActive) {
-    const float* diffPtr = !mip0.empty() ? mip0.data() : nullptr;
+    const float* diffPtr = !diffA.empty() ? diffA.data() : nullptr;
     for (int y = 0; y < height; ++y) {
       for (int x = 0; x < width; ++x) {
         const int o = (y * width + x) * 4;
@@ -253,16 +315,31 @@ inline void runCpuFullPipelineRGBA(
     std::swap(current, spare);
   }
 
-  // Pass 5 + 6: PCG32 Silver-Halide Film Grain + Display Rec.709 2.4 Output
+  // Pass 5 + 6: PCG32 Silver-Halide Film Grain + Display Rec.709 2.4 Output + Master Look Mix
+  const float mMix = clamp01(p.masterMix);
   for (int y = 0; y < height; ++y) {
+    const float* sRow = srcRowPtr(y);
+    float* dRow = dstRowPtr(y);
     for (int x = 0; x < width; ++x) {
       const int o = (y * width + x) * 4;
       Vec3 cLin = {current[o + 0], current[o + 1], current[o + 2]};
-      cLin = applyGrainPixel(cLin, x, y, p);
-      dstRgba[o + 0] = linearToDisplayRec709Ch(cLin.x);
-      dstRgba[o + 1] = linearToDisplayRec709Ch(cLin.y);
-      dstRgba[o + 2] = linearToDisplayRec709Ch(cLin.z);
-      dstRgba[o + 3] = current[o + 3];
+      cLin = applyGrainPixel(cLin, x, y, height, p);
+      Vec3 disp = {
+        linearToDisplayRec709Ch(cLin.x),
+        linearToDisplayRec709Ch(cLin.y),
+        linearToDisplayRec709Ch(cLin.z)
+      };
+      if (mMix < 0.999f) {
+        const Vec3 rawRgb = {sRow[x * 4 + 0], sRow[x * 4 + 1], sRow[x * 4 + 2]};
+        const Vec3 baseDisp = applyInputStage(rawRgb, p.inputSpaceIdx, p.exposureEv, p.tempShift, p.tintShift);
+        disp.x = baseDisp.x + (disp.x - baseDisp.x) * mMix;
+        disp.y = baseDisp.y + (disp.y - baseDisp.y) * mMix;
+        disp.z = baseDisp.z + (disp.z - baseDisp.z) * mMix;
+      }
+      dRow[x * 4 + 0] = disp.x;
+      dRow[x * 4 + 1] = disp.y;
+      dRow[x * 4 + 2] = disp.z;
+      dRow[x * 4 + 3] = current[o + 3];
     }
   }
 }
