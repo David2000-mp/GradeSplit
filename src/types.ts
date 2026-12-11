@@ -243,9 +243,51 @@ export interface ElectronAPI {
     latestVersion: string;
     installerPath: string | null;
     isPortable: boolean;
+    status?: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
+    downloadPercent?: number;
+    releaseUrl?: string | null;
+    source?: 'github' | 'local' | 'none';
+    error?: string | null;
   }>;
+  checkForUpdates?: () => Promise<{
+    currentVersion: string;
+    hotUpdateAvailable: boolean;
+    updateAvailable: boolean;
+    latestVersion: string;
+    installerPath: string | null;
+    isPortable: boolean;
+    status?: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
+    downloadPercent?: number;
+    releaseUrl?: string | null;
+    source?: 'github' | 'local' | 'none';
+    error?: string | null;
+  }>;
+  onUpdateStatus?: (
+    callback: (payload: {
+      currentVersion: string;
+      hotUpdateAvailable: boolean;
+      updateAvailable: boolean;
+      latestVersion: string;
+      installerPath: string | null;
+      isPortable: boolean;
+      status?: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
+      downloadPercent?: number;
+      releaseUrl?: string | null;
+      source?: 'github' | 'local' | 'none';
+      error?: string | null;
+    }) => void
+  ) => () => void;
   reloadLiveUpdate: () => Promise<{ ok: boolean }>;
   applyUpdate: () => Promise<{ ok: boolean; error?: string }>;
+  getOfxPluginStatus?: () => Promise<{
+    installed: boolean;
+    installedVersion: string | null;
+    bundledVersion: string;
+    installerAvailable: boolean;
+    installerPath: string | null;
+    needsUpdate: boolean;
+  }>;
+  launchOfxInstaller?: () => Promise<{ ok: boolean; installerPath?: string; error?: string }>;
   writeClipboardPng: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   openCubeLutDialog: (
     preferredDir?: string

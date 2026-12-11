@@ -1,9 +1,14 @@
 {
   "name": "gradesplit",
-  "version": "2.7.8",
-  "description": "Aplicación de escritorio para comparar stills de corrección de color y exportar comparativas",
-  "author": "GradeSplit",
+  "version": "3.0.0",
+  "description": "GradeSplit & GradeSplitFilm — Estudio perceptual de color, motor fotoquímico/óptico GPU y plugin nativo OpenFX para DaVinci Resolve",
+  "author": "GradeSplitFilm Contributors",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/David2000-mp/GradeSplit.git"
+  },
+  "homepage": "https://github.com/David2000-mp/GradeSplit#readme",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && npm run build:electron && electron . --dev\"",
@@ -23,6 +28,7 @@
     "test:ofx": "esbuild scripts/verifyCrossParity.ts --bundle --platform=node --outfile=scripts/verifyCrossParity.cjs && node scripts/verifyCrossParity.cjs"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -56,8 +62,19 @@
     ],
     "extraResources": [
       {
-        "from": "session_stills",
-        "to": "session_stills"
+        "from": "ofx/build",
+        "to": "ofx_installer",
+        "filter": [
+          "GradeSplitFilm-OFX-*.exe"
+        ]
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "David2000-mp",
+        "repo": "GradeSplit",
+        "releaseType": "release"
       }
     ],
     "win": {
@@ -81,7 +98,11 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.${ext}"
     }
   }
 }

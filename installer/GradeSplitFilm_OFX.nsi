@@ -43,7 +43,7 @@ Function .onInit
   DoneCheck:
 FunctionEnd
 
-Section "GradeSplitFilm OpenFX Bundle (x64 CUDA sm_120 + CPU)" SecMain
+Section "GradeSplitFilm OpenFX Bundle (x64 CUDA sm_75/86/89/120 + CPU)" SecMain
   SectionIn RO
 
   ; OpenFX 1.4 Win64 binary

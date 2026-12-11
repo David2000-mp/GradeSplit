@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
 import { execFile, spawn } from 'child_process';
+import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -35,6 +36,236 @@ const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
 
 const APP_ROOT_DIR = path.resolve(__dirname, '..');
 const UPDATE_RELEASE_DIR = process.env.GRADESPLIT_RELEASE_DIR || path.join(APP_ROOT_DIR, 'release');
+const GITHUB_OWNER = 'David2000-mp';
+const GITHUB_REPO = 'GradeSplit';
+const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+const BUNDLED_OFX_VERSION = '1.0.0';
+const OFX_BUNDLE_DIR = 'C:\\Program Files\\Common Files\\OFX\\Plugins\\GradeSplitFilm.ofx.bundle';
+
+type RemoteUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'up-to-date'
+  | 'error';
+
+interface UpdaterState {
+  status: RemoteUpdateStatus;
+  latestVersion: string;
+  downloadPercent: number;
+  releaseUrl: string | null;
+  source: 'github' | 'local' | 'none';
+  error: string | null;
+}
+
+const updaterState: UpdaterState = {
+  status: 'idle',
+  latestVersion: app.getVersion(),
+  downloadPercent: 0,
+  releaseUrl: null,
+  source: 'none',
+  error: null,
+};
+
+let autoUpdaterInitialized = false;
+
+function broadcastUpdateState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('app:updateStatus', buildUpdateInfoPayload());
+}
+
+function getBundledOfxInstallerPath(): string | null {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'ofx_installer', `GradeSplitFilm-OFX-${BUNDLED_OFX_VERSION}-Setup.exe`),
+    path.join(APP_ROOT_DIR, 'ofx', 'build', `GradeSplitFilm-OFX-${BUNDLED_OFX_VERSION}-Setup.exe`),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function getInstalledOfxPluginInfo(): {
+  installed: boolean;
+  installedVersion: string | null;
+  bundledVersion: string;
+  installerAvailable: boolean;
+  installerPath: string | null;
+  needsUpdate: boolean;
+} {
+  const ofxBin = path.join(OFX_BUNDLE_DIR, 'Contents', 'Win64', 'GradeSplitFilm.ofx');
+  const plistPath = path.join(OFX_BUNDLE_DIR, 'Contents', 'Info.plist');
+  const installed = fs.existsSync(ofxBin);
+  let installedVersion: string | null = null;
+  if (installed && fs.existsSync(plistPath)) {
+    try {
+      const plist = fs.readFileSync(plistPath, 'utf-8');
+      const m = plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i);
+      if (m) installedVersion = m[1].trim();
+    } catch {
+      // ignore
+    }
+  }
+  const installerPath = getBundledOfxInstallerPath();
+  const needsUpdate = !installed || (installedVersion !== null && compareSemver(BUNDLED_OFX_VERSION, installedVersion) > 0);
+  return {
+    installed,
+    installedVersion,
+    bundledVersion: BUNDLED_OFX_VERSION,
+    installerAvailable: Boolean(installerPath),
+    installerPath,
+    needsUpdate,
+  };
+}
+
+async function checkGitHubReleaseApi(): Promise<void> {
+  updaterState.status = 'checking';
+  updaterState.error = null;
+  broadcastUpdateState();
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `GradeSplit/${app.getVersion()}`,
+      },
+    });
+    if (!res.ok) {
+      updaterState.status = res.status === 404 ? 'up-to-date' : 'error';
+      updaterState.error = res.status === 404 ? null : `GitHub HTTP ${res.status}`;
+      broadcastUpdateState();
+      return;
+    }
+    const data = (await res.json()) as { tag_name?: string; html_url?: string };
+    const remoteVer = String(data.tag_name || '').replace(/^v/i, '').trim();
+    if (remoteVer && compareSemver(remoteVer, app.getVersion()) > 0) {
+      updaterState.status = 'available';
+      updaterState.latestVersion = remoteVer;
+      updaterState.releaseUrl = data.html_url || `${GITHUB_RELEASES_URL}/latest`;
+      updaterState.source = 'github';
+    } else {
+      updaterState.status = 'up-to-date';
+      updaterState.latestVersion = app.getVersion();
+      updaterState.releaseUrl = data.html_url || `${GITHUB_RELEASES_URL}/latest`;
+      updaterState.source = 'github';
+    }
+  } catch (err) {
+    updaterState.status = 'error';
+    updaterState.error = err instanceof Error ? err.message : 'Sin conexión a GitHub';
+  }
+  broadcastUpdateState();
+}
+
+function setupGitHubAutoUpdater() {
+  if (autoUpdaterInitialized) return;
+  autoUpdaterInitialized = true;
+
+  const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+  if (!app.isPackaged || isPortable) {
+    if (isPortable) {
+      setTimeout(() => void checkGitHubReleaseApi(), 4500);
+    }
+    return;
+  }
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+
+  autoUpdater.on('checking-for-update', () => {
+    updaterState.status = 'checking';
+    updaterState.error = null;
+    updaterState.source = 'github';
+    broadcastUpdateState();
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    updaterState.status = 'downloading';
+    updaterState.latestVersion = info.version;
+    updaterState.downloadPercent = 0;
+    updaterState.releaseUrl = `${GITHUB_RELEASES_URL}/tag/v${info.version}`;
+    updaterState.source = 'github';
+    updaterState.error = null;
+    broadcastUpdateState();
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    updaterState.status = 'downloading';
+    updaterState.downloadPercent = Math.max(0, Math.min(100, Math.round(progress.percent || 0)));
+    updaterState.source = 'github';
+    broadcastUpdateState();
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    updaterState.status = 'downloaded';
+    updaterState.latestVersion = info.version;
+    updaterState.downloadPercent = 100;
+    updaterState.releaseUrl = `${GITHUB_RELEASES_URL}/tag/v${info.version}`;
+    updaterState.source = 'github';
+    updaterState.error = null;
+    broadcastUpdateState();
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    updaterState.status = 'up-to-date';
+    updaterState.latestVersion = app.getVersion();
+    updaterState.downloadPercent = 0;
+    updaterState.source = 'github';
+    updaterState.error = null;
+    broadcastUpdateState();
+  });
+
+  autoUpdater.on('error', (err) => {
+    updaterState.status = 'error';
+    updaterState.error = err instanceof Error ? err.message : String(err);
+    broadcastUpdateState();
+  });
+
+  setTimeout(() => {
+    void autoUpdater.checkForUpdates().catch(() => {});
+  }, 4000);
+
+  setInterval(() => {
+    void autoUpdater.checkForUpdates().catch(() => {});
+  }, 4 * 60 * 60 * 1000);
+}
+
+function buildUpdateInfoPayload() {
+  const currentVersion = app.getVersion();
+  let hotUpdateAvailable = false;
+  if (useLiveDist() && loadedDistMtime > 0) {
+    try {
+      const mtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
+      if (mtime > loadedDistMtime + 500) {
+        hotUpdateAvailable = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const localUpdate = !app.isPackaged ? findLatestLocalUpdate() : null;
+  const hasRemoteUpdate =
+    updaterState.status === 'available' ||
+    updaterState.status === 'downloading' ||
+    updaterState.status === 'downloaded';
+
+  return {
+    currentVersion,
+    hotUpdateAvailable,
+    updateAvailable: hasRemoteUpdate || Boolean(localUpdate),
+    latestVersion: hasRemoteUpdate
+      ? updaterState.latestVersion
+      : localUpdate?.version ?? currentVersion,
+    installerPath: hasRemoteUpdate ? null : localUpdate?.installerPath ?? null,
+    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
+    status: hasRemoteUpdate ? updaterState.status : localUpdate ? 'available' : updaterState.status,
+    downloadPercent: updaterState.downloadPercent,
+    releaseUrl: updaterState.releaseUrl,
+    source: hasRemoteUpdate ? 'github' : localUpdate ? 'local' : updaterState.source,
+    error: updaterState.error,
+  };
+}
 // The installed app must run what its installer shipped. The dev workspace UI is only used for unpackaged
 // runs: before, an installed app silently loaded whatever was last built in the workspace.
 const LIVE_DIST_INDEX = path.join(APP_ROOT_DIR, 'dist', 'index.html');
@@ -241,6 +472,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  setupGitHubAutoUpdater();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -560,23 +792,23 @@ ipcMain.handle('session:getPreloadedStills', async () => {
 });
 
 ipcMain.handle('app:getUpdateInfo', async () => {
-  const currentVersion = app.getVersion();
-  let hotUpdateAvailable = false;
-  if (useLiveDist() && loadedDistMtime > 0) {
-    const mtime = fs.statSync(LIVE_DIST_INDEX).mtimeMs;
-    if (mtime > loadedDistMtime + 500) {
-      hotUpdateAvailable = true;
+  return buildUpdateInfoPayload();
+});
+
+ipcMain.handle('app:checkForUpdates', async () => {
+  const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+  if (app.isPackaged && !isPortable) {
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch (err) {
+      updaterState.status = 'error';
+      updaterState.error = err instanceof Error ? err.message : 'No se pudo consultar GitHub Releases.';
+      broadcastUpdateState();
     }
+  } else {
+    await checkGitHubReleaseApi();
   }
-  const update = findLatestLocalUpdate();
-  return {
-    currentVersion,
-    hotUpdateAvailable,
-    updateAvailable: Boolean(update),
-    latestVersion: update?.version ?? currentVersion,
-    installerPath: update?.installerPath ?? null,
-    isPortable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
-  };
+  return buildUpdateInfoPayload();
 });
 
 ipcMain.handle('app:reloadLiveUpdate', async () => {
@@ -589,7 +821,22 @@ ipcMain.handle('app:reloadLiveUpdate', async () => {
 });
 
 ipcMain.handle('app:applyUpdate', async () => {
-  // Ignore any path from the renderer: only the newer installer found by the main process may run
+  if (updaterState.status === 'downloaded' && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    try {
+      setTimeout(() => autoUpdater.quitAndInstall(false, true), 150);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'No se pudo iniciar la actualización.',
+      };
+    }
+  }
+  if (updaterState.source === 'github' && updaterState.releaseUrl) {
+    await shell.openExternal(updaterState.releaseUrl);
+    return { ok: true };
+  }
+  // Local dev fallback: only run installer found by the main process
   const update = findLatestLocalUpdate();
   const installerPath = update?.installerPath;
   if (!installerPath || !fs.existsSync(installerPath)) {
@@ -611,6 +858,23 @@ ipcMain.handle('app:applyUpdate', async () => {
       error: err instanceof Error ? err.message : 'No se pudo iniciar la actualización.',
     };
   }
+});
+
+ipcMain.handle('ofx:getPluginStatus', async () => {
+  return getInstalledOfxPluginInfo();
+});
+
+ipcMain.handle('ofx:launchInstaller', async () => {
+  const installerPath = getBundledOfxInstallerPath();
+  if (!installerPath) {
+    await shell.openExternal(`${GITHUB_RELEASES_URL}/latest`);
+    return { ok: false, error: 'Instalador local no encontrado; se abrió GitHub Releases.' };
+  }
+  const errMsg = await shell.openPath(installerPath);
+  if (errMsg) {
+    return { ok: false, error: errMsg };
+  }
+  return { ok: true, installerPath };
 });
 
 // Copy PNG image directly to Windows clipboard (Ctrl + C)

@@ -1,82 +1,89 @@
-# GradeSplit
+# GradeSplit & GradeSplitFilm
 
-**Estudio de escritorio para ciencia del color perceptual, igualación inteligente por referencia y creación de PowerGrades modulares con integración en vivo para DaVinci Resolve Studio.**
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/David2000-mp/GradeSplit?label=Descarga%20Windows)](https://github.com/David2000-mp/GradeSplit/releases/latest)
+[![OpenFX 1.4](https://img.shields.io/badge/DaVinci%20Resolve-OpenFX%201.4%20CUDA%20%2B%20CPU-orange.svg)](docs/OFX_INSTALLATION.md)
 
-GradeSplit combina un visor GPU en tiempo real (**WebGL2 + LUT 3D `RGBA32F`**), un motor perceptual **OKLab/OKLCh** con separación semántica de color y un puente bidireccional hacia **DaVinci Resolve Studio 21.x** mediante `DaVinciResolveScript`, logrando paridad visual verificada (`ΔE2000 < 1.0`) entre el visor de la aplicación y el render nativo de Resolve.
-
----
-
-## Características principales
-
-### 1. Arquitectura Color-Managed de 13 nodos (Log → DWG → Display Rec.709)
-- **Conversión de entrada CST (`65³` tetraédrica):** Soporta **DJI D-Log M 10-bit calibrado** (con enlace directo opcional al LUT oficial DJI en Nodo 01), Sony S-Log3 / S-Gamut3.Cine, Panasonic V-Log, Blackmagic Film Gen 5, ARRI LogC3/LogC4, Canon Log 3, RED Log3G10, Apple Log y LUTs `.cube` personalizadas.
-- **Primarias nativas en ASC CDL (`02_EXPOSURE`, `03_WHITE_BALANCE`, `04_PRIMARY_CORRECTION`):** Operan en **DaVinci Wide Gamut / DaVinci Intermediate** para respuesta fotográfica por pasos EV.
-- **Salida DRT única (`05_OUTPUT_CST`, `65³`) sin doble CST**, etapas fotoquímicas desacopladas (`06..10`), ajustes de look y secundarias (`11..12`) y ranura reservada para efectos ópticos OFX (`13_OPTICAL_EFFECTS`, nunca horneados en LUT).
-
-### 2. Motor perceptual semántico OKLab / OKLCh
-- Evalúa **8 regiones semánticas** (*piel, vegetación, tierra/madera, cielo, agua, sombras, altas luces y neutros*) sobre el píxel original sin desplazar.
-- **Recorte automático** de barras de *letterbox* y tiras de paleta de color en referencias.
-- **Controles de Separación Cromática en vivo:** límite de calidez en sombras, preservación de verdes, riqueza de tierra/madera (con guarda anti-magenta) y cono de protección de piel.
-- **Vista de Máscaras Semánticas en GPU (QC Overlay):** Visualiza en tiempo real qué píxeles detecta y protege el motor OKLCh (*Todas, Piel, Verdes, Tierra, Sombras*).
-
-### 3. Selector inteligente de referencias y Auto-Match en 1 clic
-- Clasifica y ordena bibliotecas de referencias por afinidad semántica y lumínica respecto al clip activo (`%` de afinidad, etiqueta de escena y motivo de coincidencia).
-- Soporta subir imágenes individuales, arrastrar y soltar, y cargar carpetas completas de referencias.
-- Modo **Lote (Batch)** para emparejar múltiples tomas contra referencias de proyecto o de la Timeline.
-
-### 4. Puente en vivo con DaVinci Resolve Studio 21.x
-- Detecta proyecto, timeline, clip, timecode y versiones activas en la página Color.
-- **Selector rápido de Versiones** directamente en la barra de puente para alternar entre las versiones de color del clip sin salir de GradeSplit.
-- Envía **PowerGrades modulares de 13 nodos** o LUTs `.cube` (`33³` / `65³`) creando una versión protegida (`GS_*`) para no sobrescribir tu grade original.
-- **Validador Resolve integrado:** lee Color Management del proyecto, detecta conflictos de doble CST o LUT duplicada, muestra de forma transparente los límites de la API (`API_UNAVAILABLE`) y compara el visor en vivo contra `ExportCurrentFrameAsStill`.
-
-### 5. Visor GPU, Video Pro y Exportación de Comparativas
-- **Visor GPU WebGL2 (60 FPS):** Interpolación tetraédrica exacta de Sakamoto, modos *Wipe* (vertical, horizontal, diagonal), *Antes | Después*, *Ref | Después* y *Scopes* en vivo.
-- **Video Pro (FFmpeg/FFprobe):** Soporte para MP4, MOV, ProRes, MXF y 10-bit H.265/XAVC con detección automática de cámara y decodificación exacta `BT.709` + rango de datos.
-- **Exportador de comparativas:** PNG/JPG/WebM, formatos `Original`, `16:9`, `9:16`, `4:5`, `1:1`, `2.39:1`, etiquetas, barra de metadatos (*slate*), marca de agua, reportes técnicos y hojas de contacto.
+**Ecosistema abierto (`Apache-2.0`) de emulación cinematográfica fotoquímica, motor óptico GPU `RGBA16F`, igualación inteligente por referencia OKLab/OKLCh y plugin nativo OpenFX (`GradeSplitFilm.ofx.bundle`) para DaVinci Resolve.**
 
 ---
 
-## Stack tecnológico
+## Descarga e instalación (Windows x64)
 
-- **UI y Visor:** React 18 · TypeScript 5 · Vite 6 · WebGL2 (`RGBA32F`)
-- **Escritorio y Media:** Electron 33 · FFmpeg / FFprobe
-- **Puente DaVinci:** Python (`ResolvePython` + `DaVinciResolveScript`)
-- **Ciencia del color:** CIE XYZ D65 · DaVinci Wide Gamut / Intermediate · OKLab / OKLCh · ΔE2000 · ASC CDL · 3D LUT `.cube`
+Descarga la última versión directamente desde **[GitHub Releases](https://github.com/David2000-mp/GradeSplit/releases/latest)**:
+
+1. **`GradeSplit-Setup-3.0.0.exe` (Recomendado — App completa + Actualizaciones automáticas + Instalador OFX integrado)**
+   - Instala **GradeSplit Studio** en Windows con **actualizaciones automáticas desde GitHub Releases** (`electron-updater`): cada vez que se publique una nueva versión, la aplicación la descarga en segundo plano y permite instalarla en 1 clic.
+   - Incluye el botón integrado **`Instalar Plugin OFX`** en la barra superior para instalar o actualizar `GradeSplitFilm.ofx.bundle` dentro de DaVinci Resolve.
+2. **`GradeSplitFilm-OFX-1.0.0-Setup.exe` (Solo Plugin OpenFX para DaVinci Resolve)**
+   - Instala directamente el plugin nativo en `C:\Program Files\Common Files\OFX\Plugins\GradeSplitFilm.ofx.bundle`.
+   - Aparece en DaVinci Resolve bajo **Color → Effects → OpenFX → GradeSplit → GradeSplitFilm**.
+3. **`GradeSplit-Portable-3.0.0.exe` (Versión portable sin instalación)**
+   - Comprueba automáticamente si existe una nueva versión en GitHub Releases y abre la página de descarga.
+
+> **Nota sobre Windows SmartScreen:** Al ser software Open Source gratuito sin certificado de firma de pago, Windows puede mostrar *"Windows protegió su PC"* la primera vez. Haz clic en **Más información → Ejecutar de todas formas**. Todos los binarios incluyen sus hashes verificables en `SHA256SUMS.txt` dentro de cada Release.
 
 ---
 
-## Inicio rápido
+## Qué incluye GradeSplitFilm
+
+### 1. Plugin nativo OpenFX 1.4 (`GradeSplitFilm.ofx.bundle`) — C++17 + CUDA + CPU
+- **Aceleración nativa NVIDIA CUDA** compilada para **Turing (`sm_75`), Ampere (`sm_86`), Ada (`sm_89`), Blackwell (`sm_120`) + PTX**, con pool `RGBA16F` aislado por `cudaStream_t` y **fallback CPU multihilo** automático para sistemas sin CUDA.
+- **9 grupos completos en el Inspector de DaVinci Resolve:**
+  - `0. Quick Look & Reference Match`: 7 looks cinematográficos en 1 clic, **Browse & Match Reference** con explorador nativo de Windows, **Optimizador Closed-Loop OKLab + 6-Hue de 34 ejes** sobre el frame real del clip, `Re-Match on Current Frame` y `Master Look Mix`.
+  - `1. Input & Exposure`: 13 espacios de cámara calibrados (Rec.709, DWG/Intermediate, S-Log3, V-Log, LogC3/C4, BMD Gen 5, DJI D-Log M, Canon Log 3, RED Log3G10, Apple Log, ACEScct) + exposición EV y temperatura/tinte.
+  - `2. Film Negative (H&D + DIR)`: curva fotoquímica Hurter-Driffield, 14 perfiles cinematográficos originales `.gsfilm.json` y matriz de acopladores DIR.
+  - `3. Developer / Compression / CMY`: densidad sustractiva CMY, balance de revelado y compresión de altas luces con headroom HDR extendido.
+  - `4. Film Print`: 4 papeles/prints fotoquímicos + 4 controles físicos de Split-Tone en sombras y altas luces.
+  - `5. Film Grain (PCG32)`: grano físico determinista sin flickering, escalado automáticamente por resolución (`height / 1080`).
+  - `6. Halation`: halo rojo-naranja físico multi-radio alimentado por altas luces extendidas.
+  - `7. Bloom`: difusión espectral de altas luces sin artefactos de fireflies.
+  - `8. Lens Optics`: difusión óptica tipo Pro-Mist desacoplada, aberración cromática radial, viñeteo cos⁴ y respiración de lente.
+  - `9. Skin, Foliage & 6-Hue Dye (OKLCh)`: protección perceptual de piel, follaje y tonos tierra + calibración sustractiva de 6 matices (con invarianza exacta de neutros).
+- **Paridad matemática 3 vías verificada (`TS ↔ C++ ↔ CUDA`)**: `Max ΔE2000 = 0.00008 < 0.05` y `PCG32 diff = 0.00e+0`.
+
+### 2. GradeSplit Studio (Aplicación de escritorio Electron + WebGL2)
+- **Motor Film Engine & Optical Engine WebGL2 `RGBA16F`** con los mismos 14 stocks `.gsfilm.json` y exportación de LUTs 3D `.cube` en Web Worker.
+- **Puente bidireccional en vivo con DaVinci Resolve Studio 21.x** (`DaVinciResolveScript`) para enviar PowerGrades modulares, cambiar versiones de color y validar paridad visual.
+- **Comparador profesional GPU (60 FPS):** Wipe vertical/horizontal/diagonal, lado a lado, Scopes en vivo, máscaras semánticas OKLCh, modo Lote (Batch), decodificación Video Pro (`FFmpeg`/`FFprobe`) y exportación PNG/JPG/WebM/hojas de contacto.
+
+---
+
+## Requisitos del sistema
+
+- **Sistema operativo:** Windows 10 / 11 x64.
+- **Plugin OpenFX:** DaVinci Resolve / DaVinci Resolve Studio (probado en Studio 21.2).
+- **GPU recomendada:** NVIDIA GTX 16xx / RTX 20xx / 30xx / 40xx / 50xx (driver CUDA compatible) para aceleración GPU nativa; cualquier CPU x64 funciona mediante fallback automático.
+
+---
+
+## Desarrollo y compilación desde código fuente
 
 ```bash
 # 1. Instalar dependencias
 npm install
 
-# 2. Ejecutar en modo desarrollo (Vite + Electron)
+# 2. Modo desarrollo (Vite + Electron)
 npm run dev
 
-# 3. Compilar para producción y abrir
-npm start
+# 3. Suite de pruebas (TypeScript + Film + Optics + Color + Paridad OFX)
+npx tsc --noEmit
+npm run test:film
+npm run test:optics
+npm run test:color
+npm run test:ofx
 
-# 4. Generar instalador NSIS y ejecutable portable para Windows (carpeta release/)
+# 4. Compilar plugin nativo OpenFX + instalador Windows (requiere VS 2022 Build Tools, CMake, Ninja, CUDA 12.8+, OpenFX SDK)
+powershell -ExecutionPolicy Bypass -File installer\build_ofx_windows.ps1
+
+# 5. Compilar instalador Electron NSIS + Portable (carpeta release/)
 npm run dist:win
 ```
 
-> **Requisito para el puente en vivo con DaVinci Resolve Studio:** activa en Resolve `Preferences → System → General → External scripting using = Local` y reinicia Resolve.
+> **Puente en vivo con DaVinci Resolve Studio:** activa en Resolve `Preferences → System → General → External scripting using = Local` y reinicia Resolve.
 
 ---
 
-## Pruebas automatizadas
+## Licencia
 
-```bash
-npx tsc --noEmit      # Verificación estricta de tipos TypeScript
-npm run test:color    # Benchmark de fidelidad cromática (7 escenas + foto real)
-npm run test:pipeline # Validación antes/después en 6 fotografías reales
-npm run test:resolve  # Validación de 4 perfiles Log y precisión CST 33³ vs 65³
-```
-
----
-
-## Atajos de teclado (Comparador)
-
-`A` Ver Referencia 100% · `B` Ver Final 100% · `R` Centrar wipe al 50% · `←`/`→` Ajuste fino · `S` Scopes · `F` False Color · `M` Monocromo · `Tab` Modo Cine · `Ctrl+C` Copiar comparativa al portapapeles.
+Distribuido bajo licencia **[Apache-2.0](LICENSE)**. Sin dependencias propietarias ni perfiles comerciales de terceros.
