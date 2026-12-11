@@ -186,7 +186,9 @@ GSF_HOST_DEVICE inline Vec3 evaluateNegativeSceneLinear(
 GSF_HOST_DEVICE inline Vec3 evaluateFilmPrintSceneLinear(
     Vec3 lin, const PrintProfileData& pr,
     float exposureEv, float pLightR, float pLightG, float pLightB,
-    float contrast, float density, float saturation) {
+    float contrast, float density, float saturation,
+    float shadowWarm = 0.0f, float shadowTint = 0.0f,
+    float highlightWarm = 0.0f, float highlightTint = 0.0f) {
   const float expEv = clampf(exposureEv, -1.5f, 1.5f);
   const float evR = expEv + clampf(pLightR, -12.0f, 12.0f) / 24.0f;
   const float evG = expEv + clampf(pLightG, -12.0f, 12.0f) / 24.0f;
@@ -235,10 +237,17 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmPrintSceneLinear(
   const float wSh = powf(1.0f - yDisp, 2.2f) * fminf(1.0f, yDisp * 8.0f);
   const float wHi = powf(yDisp, 2.2f) * fminf(1.0f, (1.0f - yDisp) * 5.0f);
 
+  const float shR = pr.shadowSplitRgb[0] + shadowWarm * 0.22f - shadowTint * 0.10f;
+  const float shG = pr.shadowSplitRgb[1] + shadowTint * 0.22f;
+  const float shB = pr.shadowSplitRgb[2] - shadowWarm * 0.22f - shadowTint * 0.10f;
+  const float hiR = pr.highlightSplitRgb[0] + highlightWarm * 0.22f - highlightTint * 0.10f;
+  const float hiG = pr.highlightSplitRgb[1] + highlightTint * 0.22f;
+  const float hiB = pr.highlightSplitRgb[2] - highlightWarm * 0.22f - highlightTint * 0.10f;
+
   Vec3 dDisp = {
-    clamp01(powf(clamp01(p.x), 1.0f / 2.4f) + pr.shadowSplitRgb[0] * wSh + pr.highlightSplitRgb[0] * wHi),
-    clamp01(powf(clamp01(p.y), 1.0f / 2.4f) + pr.shadowSplitRgb[1] * wSh + pr.highlightSplitRgb[1] * wHi),
-    clamp01(powf(clamp01(p.z), 1.0f / 2.4f) + pr.shadowSplitRgb[2] * wSh + pr.highlightSplitRgb[2] * wHi)
+    clamp01(powf(clamp01(p.x), 1.0f / 2.4f) + shR * wSh + hiR * wHi),
+    clamp01(powf(clamp01(p.y), 1.0f / 2.4f) + shG * wSh + hiG * wHi),
+    clamp01(powf(clamp01(p.z), 1.0f / 2.4f) + shB * wSh + hiB * wHi)
   };
   const float sat = pr.saturation * (1.0f + clampf(saturation, -0.5f, 0.5f) * 0.6f);
   dDisp = applySoftSatDisplay(dDisp, sat);
@@ -298,6 +307,10 @@ struct KernelParams {
   float printDensity = 0.5f;
   float printSaturation = 0.0f;
   float printMix = 1.0f;
+  float printShadowWarm = 0.0f;
+  float printShadowTint = 0.0f;
+  float printHighlightWarm = 0.0f;
+  float printHighlightTint = 0.0f;
 
   // Grain (PCG32)
   int32_t grainEnabled = 0;
@@ -577,7 +590,8 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
     const Vec3 pLin = evaluateFilmPrintSceneLinear(
         lin, pr,
         p.printExposureEv, p.printerLightR, p.printerLightG, p.printerLightB,
-        p.printContrast, p.printDensity, p.printSaturation);
+        p.printContrast, p.printDensity, p.printSaturation,
+        p.printShadowWarm, p.printShadowTint, p.printHighlightWarm, p.printHighlightTint);
     const float mix = clamp01(p.printMix);
     const Vec3 pDisp = {
       linearToDisplayRec709Ch(pLin.x),

@@ -61,6 +61,10 @@ struct ReferenceAnalysis {
   float midTint = 0.0f;
   float hiWarmth = 0.0f;
   float hiTint = 0.0f;
+  // Raw perceptual OKLab zone chromaticity means (used by Closed-Loop OKLab Optimizer)
+  float shOkA = 0.0f, shOkB = 0.0f;
+  float mdOkA = 0.0f, mdOkB = 0.0f;
+  float hiOkA = 0.0f, hiOkB = 0.0f;
   bool isMonochrome = false;
 };
 
@@ -532,6 +536,12 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
   computeOklabCast(shA, shB, shW, a.shadowWarmth, a.shadowTint);
   computeOklabCast(mdA, mdB, mdW, a.midWarmth, a.midTint);
   computeOklabCast(hiA, hiB, hiW, a.hiWarmth, a.hiTint);
+  a.shOkA = shW >= 8.0 ? static_cast<float>(shA / shW) : 0.0f;
+  a.shOkB = shW >= 8.0 ? static_cast<float>(shB / shW) : 0.0f;
+  a.mdOkA = mdW >= 8.0 ? static_cast<float>(mdA / mdW) : 0.0f;
+  a.mdOkB = mdW >= 8.0 ? static_cast<float>(mdB / mdW) : 0.0f;
+  a.hiOkA = hiW >= 8.0 ? static_cast<float>(hiA / hiW) : 0.0f;
+  a.hiOkB = hiW >= 8.0 ? static_cast<float>(hiB / hiW) : 0.0f;
 
   return a;
 }
@@ -608,9 +618,9 @@ inline ReferenceMatchResult solveFilmRecipeFromAnalysis(
   p.colorBoost = a.isMonochrome ? 0.0f : clampf((a.meanSat - 0.26f) * 0.42f, -0.15f, 0.16f);
 
   p.compressionEnabled = 1;
-  p.compressionRollOff = clampf(0.46f + (1.0f - a.p98) * 1.25f, 0.40f, 0.72f);
-  p.compressionShoulder = clampf(0.66f + a.p98 * 0.07f, 0.65f, 0.76f);
-  p.compressionWhitePoint = clampf(fmaxf(0.92f, a.p98), 0.92f, 0.985f);
+  p.compressionRollOff = clampf(0.46f + (1.0f - a.p98) * 1.45f, 0.40f, 0.80f);
+  p.compressionShoulder = clampf(fminf(0.76f, a.p98 - 0.14f), 0.56f, 0.76f);
+  p.compressionWhitePoint = clampf(a.p98, 0.78f, 0.985f);
   p.compressionShadowProtect = clampf(0.45f + a.p02 * 3.0f, 0.38f, 0.75f);
 
   if (a.p02 > 0.042f) {
@@ -771,6 +781,12 @@ inline ReferenceMatchResult solveDifferentialFilmRecipe(
     p.printerLightG = clampf(dMidTint * 9.0f + dSplitTint * 4.5f, -4.5f, 4.5f);
     p.printerLightB = clampf(-dSplitWarm * 9.5f + dShWarm * 5.5f, -5.5f, 5.5f);
 
+    // Seed physical Print Shadow/Highlight Split Toning directly from OKLab zone deltas
+    p.printShadowWarm    = clampf(dShWarm * 0.95f, -0.22f, 0.22f);
+    p.printShadowTint    = clampf(dShTint * 0.95f, -0.22f, 0.22f);
+    p.printHighlightWarm = clampf(dHiWarm * 1.05f, -0.24f, 0.24f);
+    p.printHighlightTint = clampf(dHiTint * 1.05f, -0.24f, 0.24f);
+
     // 4. Differential Saturation & Subtractive Density
     const float dSat = ref.meanSat - clip.meanSat;
     p.colorBoost = clampf(dSat * 0.65f, -0.25f, 0.28f);
@@ -786,6 +802,205 @@ inline ReferenceMatchResult solveDifferentialFilmRecipe(
       kPrintProfileIds[p.printProfileIdx],
       p.exposureEv,
       ref.midWarmth - clip.midWarmth);
+  res.summary = buf;
+  return res;
+}
+
+// ============================================================================
+// CLOSED-LOOP PHOTOCHEMICAL OKLAB OPTIMIZER
+// Evaluates the REAL evaluateFilmColorStageToLinear() C++ engine directly on a
+// 32x18 subsample of the user's clip and converges 18 physical sliders to minimize
+// measured perceptual OKLab tonal + zonal chromatic distance to the reference!
+// ============================================================================
+
+inline float computeOklabDistributionLoss(
+    const ReferenceAnalysis& cur, const ReferenceAnalysis& ref, const KernelParams& p) {
+  auto sq = [](float x) { return x * x; };
+  float loss = 0.0f;
+  // 1. Tonal curve (midtones, contrast span, black floor, creamy highlight ceiling)
+  loss += 3.5f * sq(cur.p50 - ref.p50);
+  loss += 2.8f * sq(cur.contrastSpan - ref.contrastSpan);
+  loss += 2.4f * sq(cur.p02 - ref.p02);
+  loss += 3.0f * sq(cur.p98 - ref.p98);
+  loss += 1.4f * sq(cur.p10 - ref.p10);
+  loss += 1.4f * sq(cur.p90 - ref.p90);
+
+  // 2. Chromatic richness / saturation
+  if (!ref.isMonochrome) {
+    loss += 2.0f * sq(cur.meanSat - ref.meanSat);
+    loss += 1.2f * sq(cur.p85Sat - ref.p85Sat);
+
+    // 3. Zonal perceptual OKLab (a, b) color harmony (Shadows, Midtones, Highlights)
+    loss += 22.0f * (sq(cur.shOkA - ref.shOkA) + sq(cur.shOkB - ref.shOkB));
+    loss += 28.0f * (sq(cur.mdOkA - ref.mdOkA) + sq(cur.mdOkB - ref.mdOkB));
+    loss += 24.0f * (sq(cur.hiOkA - ref.hiOkA) + sq(cur.hiOkB - ref.hiOkB));
+  }
+
+  // 4. Gentle physical regularization so sliders stay organic and never over-twist
+  loss += 0.0025f * (sq(p.exposureEv) + sq(p.tempShift) + sq(p.tintShift) +
+                     sq(p.cmyCyan) + sq(p.cmyMagenta) + sq(p.cmyYellow) +
+                     sq(p.printShadowWarm) + sq(p.printShadowTint) +
+                     sq(p.printHighlightWarm) + sq(p.printHighlightTint));
+  return loss;
+}
+
+inline ReferenceAnalysis evaluateGradedThumbAnalysis(
+    const std::vector<Vec3>& sampleRaw, int sw, int sh, const KernelParams& p, std::vector<uint8_t>& scratchRgb8) {
+  const int n = sw * sh;
+  scratchRgb8.resize(static_cast<size_t>(n) * 3u);
+  for (int i = 0; i < n; ++i) {
+    const Vec3 lin = evaluateFilmColorStageToLinear(sampleRaw[i], p);
+    auto roll = [](float v) {
+      v = fmaxf(0.0f, sanitizeFinite(v));
+      return v <= 0.96f ? v : 0.96f + (0.04f * (v - 0.96f)) / (v - 0.96f + 0.04f);
+    };
+    scratchRgb8[i * 3 + 0] = static_cast<uint8_t>(linearToDisplayRec709Ch(roll(lin.x)) * 255.0f + 0.5f);
+    scratchRgb8[i * 3 + 1] = static_cast<uint8_t>(linearToDisplayRec709Ch(roll(lin.y)) * 255.0f + 0.5f);
+    scratchRgb8[i * 3 + 2] = static_cast<uint8_t>(linearToDisplayRec709Ch(roll(lin.z)) * 255.0f + 0.5f);
+  }
+  return analyzeReferencePixelsRGB(scratchRgb8.data(), sw, sh);
+}
+
+inline ReferenceMatchResult solveClosedLoopFilmRecipe(
+    const float* rawClipThumbRgb3,
+    int thumbW,
+    int thumbH,
+    const ReferenceAnalysis& ref,
+    int32_t preserveInputSpaceIdx = 0) {
+  // Decode full clip thumb once with current Input Color Space for initial analytic differential seed
+  std::vector<uint8_t> clipRgb8;
+  decodeRawFloatThumbToRgb8(rawClipThumbRgb3, thumbW, thumbH, preserveInputSpaceIdx, clipRgb8);
+  const ReferenceAnalysis clipA = analyzeReferencePixelsRGB(clipRgb8.data(), thumbW, thumbH);
+  ReferenceMatchResult res = solveDifferentialFilmRecipe(clipA, ref, preserveInputSpaceIdx);
+  if (!res.ok) return res;
+
+  // Subsample clip raw floats to 32x18 (576 px) -> ~0.2 ms per full photochemical evaluation!
+  const int sw = 32, sh = 18;
+  std::vector<Vec3> sampleRaw(static_cast<size_t>(sw * sh));
+  for (int y = 0; y < sh; ++y) {
+    const int sy = std::min(thumbH - 1, (y * thumbH + thumbH / 2) / sh);
+    for (int x = 0; x < sw; ++x) {
+      const int sx = std::min(thumbW - 1, (x * thumbW + thumbW / 2) / sw);
+      const int o = (sy * thumbW + sx) * 3;
+      sampleRaw[y * sw + x] = {rawClipThumbRgb3[o + 0], rawClipThumbRgb3[o + 1], rawClipThumbRgb3[o + 2]};
+    }
+  }
+
+  std::vector<uint8_t> scratchRgb8;
+  auto evalLoss = [&](const KernelParams& cand) -> float {
+    const ReferenceAnalysis gradedA = evaluateGradedThumbAnalysis(sampleRaw, sw, sh, cand, scratchRgb8);
+    return computeOklabDistributionLoss(gradedA, ref, cand);
+  };
+
+  // Baseline neutral input loss (before matching)
+  KernelParams neutralP{};
+  neutralP.inputSpaceIdx = preserveInputSpaceIdx;
+  const float baselineLoss = evalLoss(neutralP);
+
+  KernelParams best = res.recipe;
+  best.expandEnabled = 1;
+  best.compressionEnabled = 1;
+  best.developerEnabled = 1;
+  best.printEnabled = 1;
+  best.cmyEnabled = ref.isMonochrome ? 0 : 1;
+  float bestLoss = evalLoss(best);
+
+  // Stage A: Test top candidate (Film Stock, Print Stock) pairs directly on the user's clip!
+  if (!ref.isMonochrome) {
+    const int32_t candCombos[5][2] = {
+      {best.filmProfileIdx, best.printProfileIdx},
+      {1, 0}, // Daylight 250D + Cinema Print D65
+      {3, 1}, // Aurelia 200 + Warm Enlarger D55
+      {4, 3}, // Lumen Soft 250 + Matte Editorial
+      {2, 2}, // Tungsten 500T + Modern Print Cool
+    };
+    for (int c = 1; c < 5; ++c) {
+      if (candCombos[c][0] == best.filmProfileIdx && candCombos[c][1] == best.printProfileIdx) continue;
+      KernelParams trial = best;
+      trial.filmProfileIdx = candCombos[c][0];
+      trial.printProfileIdx = candCombos[c][1];
+      const float l = evalLoss(trial);
+      if (l < bestLoss) {
+        bestLoss = l;
+        best = trial;
+      }
+    }
+  }
+
+  // Stage B + C: Multi-scale Coordinate Descent over 18 physical photochemical parameters!
+  struct ParamAxis {
+    float KernelParams::* member;
+    float lo;
+    float hi;
+    float step;
+    bool colorOnly;
+  };
+
+  const ParamAxis axes[] = {
+    {&KernelParams::exposureEv,            -1.40f, 1.30f, 0.28f, false},
+    {&KernelParams::developerGamma,        -0.28f, 0.28f, 0.08f, false},
+    {&KernelParams::developerContrast,     -0.30f, 0.35f, 0.08f, false},
+    {&KernelParams::compressionWhitePoint,  0.76f, 0.99f, 0.045f, false},
+    {&KernelParams::compressionRollOff,     0.20f, 0.85f, 0.14f, false},
+    {&KernelParams::expandBlackPoint,      -0.07f, 0.06f, 0.018f, false},
+    {&KernelParams::expandShadowRecovery,  -0.20f, 0.30f, 0.08f, false},
+    {&KernelParams::printContrast,         -0.20f, 0.25f, 0.07f, false},
+    {&KernelParams::tempShift,             -0.45f, 0.45f, 0.10f, true},
+    {&KernelParams::tintShift,             -0.35f, 0.35f, 0.08f, true},
+    {&KernelParams::cmyCyan,               -0.45f, 0.45f, 0.12f, true},
+    {&KernelParams::cmyMagenta,            -0.40f, 0.40f, 0.10f, true},
+    {&KernelParams::cmyYellow,             -0.45f, 0.45f, 0.12f, true},
+    {&KernelParams::printShadowWarm,       -0.25f, 0.25f, 0.07f, true},
+    {&KernelParams::printShadowTint,       -0.25f, 0.25f, 0.07f, true},
+    {&KernelParams::printHighlightWarm,    -0.25f, 0.25f, 0.07f, true},
+    {&KernelParams::printHighlightTint,    -0.25f, 0.25f, 0.07f, true},
+    {&KernelParams::colorBoost,            -0.30f, 0.38f, 0.09f, true},
+    {&KernelParams::printSaturation,       -0.30f, 0.28f, 0.08f, true},
+  };
+
+  const float scales[3] = {1.0f, 0.45f, 0.20f};
+  for (float sc : scales) {
+    for (const auto& ax : axes) {
+      if (ax.colorOnly && ref.isMonochrome) continue;
+      const float curVal = best.*(ax.member);
+      const float d = ax.step * sc;
+      float bestVal = curVal;
+
+      const float plusVal = clampf(curVal + d, ax.lo, ax.hi);
+      if (fabsf(plusVal - curVal) > 1e-5f) {
+        best.*(ax.member) = plusVal;
+        const float lp = evalLoss(best);
+        if (lp < bestLoss) {
+          bestLoss = lp;
+          bestVal = plusVal;
+        }
+      }
+
+      const float minusVal = clampf(curVal - d, ax.lo, ax.hi);
+      if (bestVal == curVal && fabsf(minusVal - curVal) > 1e-5f) {
+        best.*(ax.member) = minusVal;
+        const float lm = evalLoss(best);
+        if (lm < bestLoss) {
+          bestLoss = lm;
+          bestVal = minusVal;
+        }
+      }
+      best.*(ax.member) = bestVal;
+    }
+  }
+
+  // Ensure shoulder stays cleanly below optimized white point
+  best.compressionShoulder = clampf(fminf(best.compressionShoulder, best.compressionWhitePoint - 0.12f), 0.55f, 0.78f);
+
+  res.recipe = best;
+  char buf[256];
+  std::snprintf(
+      buf, sizeof(buf),
+      "OKLab Closed-Loop: %s + %s (loss %.3f->%.3f)",
+      kFilmProfileIds[best.filmProfileIdx],
+      kPrintProfileIds[best.printProfileIdx],
+      baselineLoss,
+      bestLoss);
   res.summary = buf;
   return res;
 }
@@ -939,7 +1154,9 @@ inline bool openReferenceImageDialogWin32(
 inline ReferenceMatchResult matchReferenceImageFile(
     const std::string& utf8Path,
     int32_t preserveInputSpaceIdx = 0,
-    const ReferenceAnalysis* optionalClipAnalysis = nullptr) {
+    const float* optionalClipThumbRgb3 = nullptr,
+    int thumbW = 0,
+    int thumbH = 0) {
   ReferenceMatchResult res{};
   std::vector<uint8_t> rgb;
   int w = 0, h = 0;
@@ -950,8 +1167,8 @@ inline ReferenceMatchResult matchReferenceImageFile(
     return res;
   }
   const ReferenceAnalysis refA = analyzeReferencePixelsRGB(rgb.data(), w, h);
-  if (optionalClipAnalysis && optionalClipAnalysis->width > 0 && optionalClipAnalysis->height > 0) {
-    return solveDifferentialFilmRecipe(*optionalClipAnalysis, refA, preserveInputSpaceIdx);
+  if (optionalClipThumbRgb3 && thumbW > 0 && thumbH > 0) {
+    return solveClosedLoopFilmRecipe(optionalClipThumbRgb3, thumbW, thumbH, refA, preserveInputSpaceIdx);
   }
   return solveFilmRecipeFromAnalysis(refA, preserveInputSpaceIdx);
 }

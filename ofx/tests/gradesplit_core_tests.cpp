@@ -686,6 +686,50 @@ int main() {
     check(upMatch.recipe.exposureEv > 0.30f && dnMatch.recipe.exposureEv < -0.30f &&
           upMatch.recipe.inputSpaceIdx == 7 && dnMatch.recipe.inputSpaceIdx == 7,
           "Differential OKLab solver lifts dark clips (+EV) & pulls bright clips (-EV) preserving Input Space");
+
+    // 6n. Closed-Loop Photochemical OKLab Optimizer convergence & speed verification
+    std::vector<float> clClip(80u * 45u * 3u);
+    for (int y = 0; y < 45; ++y) {
+      for (int x = 0; x < 80; ++x) {
+        const float t = static_cast<float>(x) / 79.0f;
+        const int o = (y * 80 + x) * 3;
+        // Simulated dark cool flat clip (p50 ~ 0.30, wide span, slightly cool)
+        clClip[o + 0] = 0.06f + 0.72f * t * t;
+        clClip[o + 1] = 0.07f + 0.74f * t * t;
+        clClip[o + 2] = 0.09f + 0.78f * t * t;
+      }
+    }
+    // Simulated bright creamy reference with warm shadows & cool cyan-turquoise highlights
+    std::vector<uint8_t> clRefRgb(80u * 45u * 3u);
+    for (int y = 0; y < 45; ++y) {
+      for (int x = 0; x < 80; ++x) {
+        const float t = static_cast<float>(x) / 79.0f;
+        const float L = 0.08f + 0.72f * std::pow(t, 0.72f); // p50 ~ 0.56, p98 ~ 0.80
+        const float r = std::min(1.0f, std::max(0.0f, L + (1.0f - t) * 0.06f - t * 0.14f));
+        const float g = std::min(1.0f, std::max(0.0f, L + (1.0f - t) * 0.02f + t * 0.03f));
+        const float b = std::min(1.0f, std::max(0.0f, L - (1.0f - t) * 0.05f + t * 0.08f));
+        const int o = (y * 80 + x) * 3;
+        clRefRgb[o + 0] = static_cast<uint8_t>(r * 255.0f + 0.5f);
+        clRefRgb[o + 1] = static_cast<uint8_t>(g * 255.0f + 0.5f);
+        clRefRgb[o + 2] = static_cast<uint8_t>(b * 255.0f + 0.5f);
+      }
+    }
+    const auto clRefA = gsfilm::analyzeReferencePixelsRGB(clRefRgb.data(), 80, 45);
+    const auto tCl0 = std::chrono::steady_clock::now();
+    const auto clRes = gsfilm::solveClosedLoopFilmRecipe(clClip.data(), 80, 45, clRefA, 0);
+    const double clMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCl0).count();
+    std::vector<gsfilm::Vec3> evalSample(80u * 45u);
+    for (size_t i = 0; i < 80u * 45u; ++i) evalSample[i] = {clClip[i * 3 + 0], clClip[i * 3 + 1], clClip[i * 3 + 2]};
+    std::vector<uint8_t> tmp8;
+    gsfilm::KernelParams pBase{}; pBase.inputSpaceIdx = 0;
+    const float lossBefore = gsfilm::computeOklabDistributionLoss(
+        gsfilm::evaluateGradedThumbAnalysis(evalSample, 80, 45, pBase, tmp8), clRefA, pBase);
+    const float lossAfter = gsfilm::computeOklabDistributionLoss(
+        gsfilm::evaluateGradedThumbAnalysis(evalSample, 80, 45, clRes.recipe, tmp8), clRefA, clRes.recipe);
+    std::printf("  Closed-Loop OKLab Optimizer (%.1f ms): %s | Loss %.4f -> %.4f (-%.1f%%)\n",
+        clMs, clRes.summary.c_str(), lossBefore, lossAfter, (1.0f - lossAfter / std::fmax(1e-5f, lossBefore)) * 100.0f);
+    check(clRes.ok && lossAfter < lossBefore * 0.30f && clMs < 120.0,
+          "Closed-Loop Photochemical OKLab Optimizer cuts loss by >70% in <120 ms");
   }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);

@@ -286,6 +286,10 @@ public:
     m_PrintDensity = fetchDoubleParam(gsfilm::kParam_PRINT_DENSITY);
     m_PrintSat = fetchDoubleParam(gsfilm::kParam_PRINT_SATURATION);
     m_PrintMix = fetchDoubleParam(gsfilm::kParam_PRINT_LUTMIX);
+    m_PrintShWarm = fetchDoubleParam(gsfilm::kParam_PRINT_SHADOWWARM);
+    m_PrintShTint = fetchDoubleParam(gsfilm::kParam_PRINT_SHADOWTINT);
+    m_PrintHiWarm = fetchDoubleParam(gsfilm::kParam_PRINT_HIGHLIGHTWARM);
+    m_PrintHiTint = fetchDoubleParam(gsfilm::kParam_PRINT_HIGHLIGHTTINT);
 
     // Grain
     m_GrainEnabled = fetchBooleanParam(gsfilm::kParam_GRAIN_ENABLED);
@@ -378,6 +382,10 @@ public:
     m_PrintDensity->setValue(static_cast<double>(r.printDensity));
     m_PrintSat->setValue(static_cast<double>(r.printSaturation));
     m_PrintMix->setValue(static_cast<double>(r.printMix));
+    m_PrintShWarm->setValue(static_cast<double>(r.printShadowWarm));
+    m_PrintShTint->setValue(static_cast<double>(r.printShadowTint));
+    m_PrintHiWarm->setValue(static_cast<double>(r.printHighlightWarm));
+    m_PrintHiTint->setValue(static_cast<double>(r.printHighlightTint));
 
     m_GrainEnabled->setValue(r.grainEnabled != 0);
     m_GrainFormat->setValue(static_cast<int>(r.grainFormatIdx));
@@ -455,20 +463,19 @@ public:
         return;
       }
 
-      // Decode cached 80x45 raw clip thumbnail (if captured) with CURRENT Input Color Space for differential OKLab matching!
-      gsfilm::ReferenceAnalysis clipAnalysis{};
-      bool hasClip = false;
+      // Copy cached 80x45 raw clip thumbnail (if captured) and run Closed-Loop Photochemical OKLab Optimizer!
+      std::vector<float> clipThumbCopy;
       {
         std::lock_guard<std::mutex> lk(m_ThumbMtx);
         if (m_HasClipThumb && m_ClipThumbRgb3.size() == 80u * 45u * 3u) {
-          std::vector<uint8_t> clipRgb8;
-          gsfilm::decodeRawFloatThumbToRgb8(m_ClipThumbRgb3.data(), 80, 45, curInputSpace, clipRgb8);
-          clipAnalysis = gsfilm::analyzeReferencePixelsRGB(clipRgb8.data(), 80, 45);
-          hasClip = true;
+          clipThumbCopy = m_ClipThumbRgb3;
         }
       }
       const gsfilm::ReferenceMatchResult match = gsfilm::matchReferenceImageFile(
-          path, curInputSpace, hasClip ? &clipAnalysis : nullptr);
+          path, curInputSpace,
+          clipThumbCopy.empty() ? nullptr : clipThumbCopy.data(),
+          clipThumbCopy.empty() ? 0 : 80,
+          clipThumbCopy.empty() ? 0 : 45);
       if (match.ok) {
         applyRecipeToParams(match.recipe, args.time, "Match Reference Image");
         m_QuickLook->setValue(0); // Custom (Reference Matched)
@@ -534,6 +541,10 @@ public:
     kp.printDensity = static_cast<float>(m_PrintDensity->getValueAtTime(t));
     kp.printSaturation = static_cast<float>(m_PrintSat->getValueAtTime(t));
     kp.printMix = static_cast<float>(m_PrintMix->getValueAtTime(t));
+    kp.printShadowWarm = static_cast<float>(m_PrintShWarm->getValueAtTime(t));
+    kp.printShadowTint = static_cast<float>(m_PrintShTint->getValueAtTime(t));
+    kp.printHighlightWarm = static_cast<float>(m_PrintHiWarm->getValueAtTime(t));
+    kp.printHighlightTint = static_cast<float>(m_PrintHiTint->getValueAtTime(t));
 
     kp.grainEnabled = m_GrainEnabled->getValueAtTime(t) ? 1 : 0;
     kp.grainFormatIdx = readChoice(m_GrainFormat);
@@ -702,6 +713,10 @@ private:
   DoubleParam* m_PrintDensity;
   DoubleParam* m_PrintSat;
   DoubleParam* m_PrintMix;
+  DoubleParam* m_PrintShWarm;
+  DoubleParam* m_PrintShTint;
+  DoubleParam* m_PrintHiWarm;
+  DoubleParam* m_PrintHiTint;
 
   BooleanParam* m_GrainEnabled;
   ChoiceParam* m_GrainFormat;
@@ -881,7 +896,7 @@ public:
     addBool(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONENABLED, "Enable Compression", "Highlight roll-off", true);
     addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONROLLOFF, "Highlight Roll-Off", "Shoulder roll-off strength", 0.55, 0.0, 1.0, 0.01);
     addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONSHOULDER, "Shoulder Knee", "Compression threshold", 0.70, 0.55, 0.92, 0.01);
-    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONWHITEPOINT, "White Point", "Highlight ceiling", 0.97, 0.85, 1.0, 0.005);
+    addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONWHITEPOINT, "White Point", "Highlight ceiling", 0.97, 0.76, 1.0, 0.005);
     addDouble(desc, page, gLab, gsfilm::kParam_FILM_COMPRESSIONSHADOWPROTECT, "Shadow Protect", "Toe protection", 0.55, 0.0, 1.0, 0.01);
 
     addBool(desc, page, gLab, gsfilm::kParam_FILM_EXPANDENABLED, "Enable Film Expand", "Black/White point remap", false);
@@ -911,6 +926,10 @@ public:
     addDouble(desc, page, gPr, gsfilm::kParam_PRINT_DENSITY, "Print Density (Dmax)", "Print dye density", 0.58, 0.0, 1.0, 0.01);
     addDouble(desc, page, gPr, gsfilm::kParam_PRINT_SATURATION, "Print Saturation", "Print chroma trim", -0.04, -0.5, 0.5, 0.01);
     addDouble(desc, page, gPr, gsfilm::kParam_PRINT_LUTMIX, "Print Mix", "Dry/Wet print blend", 0.85, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_SHADOWWARM, "Shadow Split Warm/Cool", "Print shadow warm/cool split trim", 0.0, -0.25, 0.25, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_SHADOWTINT, "Shadow Split Green/Magenta", "Print shadow green/magenta split trim", 0.0, -0.25, 0.25, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_HIGHLIGHTWARM, "Highlight Split Warm/Cool", "Print highlight warm/cool split trim", 0.0, -0.25, 0.25, 0.01);
+    addDouble(desc, page, gPr, gsfilm::kParam_PRINT_HIGHLIGHTTINT, "Highlight Split Green/Magenta", "Print highlight green/magenta split trim", 0.0, -0.25, 0.25, 0.01);
 
     // 5. FILM GRAIN (PCG32)
     GroupParamDescriptor* gGrn = desc.defineGroupParam("grp_grain");

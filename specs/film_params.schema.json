@@ -17,7 +17,11 @@
     { "key": "ux.refPath", "ofxId": "gsf_ref_path", "type": "string", "label": "Reference Image Path", "description": "File path to a reference still analyzed by the photochemical auto-match solver." },
     { "key": "ux.refMatchBtn", "ofxId": "gsf_ref_match_btn", "type": "action", "label": "Browse & Match Reference...", "description": "Opens native Windows Explorer to choose a reference image and auto-configure all modules." },
     { "key": "ux.refRematchBtn", "ofxId": "gsf_ref_rematch_btn", "type": "action", "label": "Re-Match on Current Frame", "description": "Re-runs differential Clip->Reference OKLab matching using the already selected reference image." },
-    { "key": "ux.refStatus", "ofxId": "gsf_ref_status", "type": "string", "label": "Match Status", "description": "Read-only feedback showing the active Quick Look preset or matched emulsion." }
+    { "key": "ux.refStatus", "ofxId": "gsf_ref_status", "type": "string", "label": "Match Status", "description": "Read-only feedback showing the active Quick Look preset or matched emulsion." },
+    { "key": "print.shadowWarm", "ofxId": "gsf_prt_sh_warm", "type": "float", "label": "Print Shadow Warm/Cool", "description": "Physical print shadow split warm/cool trim (-0.25..+0.25)." },
+    { "key": "print.shadowTint", "ofxId": "gsf_prt_sh_tint", "type": "float", "label": "Print Shadow Green/Magenta", "description": "Physical print shadow split green/magenta trim (-0.25..+0.25)." },
+    { "key": "print.highlightWarm", "ofxId": "gsf_prt_hi_warm", "type": "float", "label": "Print Highlight Warm/Cool", "description": "Physical print highlight split warm/cool trim (-0.25..+0.25)." },
+    { "key": "print.highlightTint", "ofxId": "gsf_prt_hi_tint", "type": "float", "label": "Print Highlight Green/Magenta", "description": "Physical print highlight split green/magenta trim (-0.25..+0.25)." }
   ],
   "sections": [
     { "id": "input", "label": "Input", "order": 1, "description": "Color space decode, working space, and scene exposure/white balance." },
