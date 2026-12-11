@@ -14,8 +14,9 @@
   "ofxUiParameters": [
     { "key": "ux.quickLook", "ofxId": "gsf_quick_look", "type": "enum", "label": "Quick Look Preset", "description": "1-click curated 8-module film preset selector in OFX Inspector." },
     { "key": "ux.masterMix", "ofxId": "gsf_master_mix", "type": "float", "label": "Master Look Mix", "description": "Global film & optical stack intensity blend (0..1) preserving Input Color Space." },
-    { "key": "ux.refPath", "ofxId": "gsf_ref_path", "type": "string", "label": "Reference Image (.jpg/.png)", "description": "File path to a reference still analyzed by the photochemical auto-match solver." },
-    { "key": "ux.refMatchBtn", "ofxId": "gsf_ref_match_btn", "type": "action", "label": "Match Reference Image", "description": "Push button triggering reference analysis and atomic 8-module population." },
+    { "key": "ux.refPath", "ofxId": "gsf_ref_path", "type": "string", "label": "Reference Image Path", "description": "File path to a reference still analyzed by the photochemical auto-match solver." },
+    { "key": "ux.refMatchBtn", "ofxId": "gsf_ref_match_btn", "type": "action", "label": "Browse & Match Reference...", "description": "Opens native Windows Explorer to choose a reference image and auto-configure all modules." },
+    { "key": "ux.refRematchBtn", "ofxId": "gsf_ref_rematch_btn", "type": "action", "label": "Re-Match on Current Frame", "description": "Re-runs differential Clip->Reference OKLab matching using the already selected reference image." },
     { "key": "ux.refStatus", "ofxId": "gsf_ref_status", "type": "string", "label": "Match Status", "description": "Read-only feedback showing the active Quick Look preset or matched emulsion." }
   ],
   "sections": [

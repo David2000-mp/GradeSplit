@@ -21,6 +21,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <commdlg.h>
 #include <wincodec.h>
 #endif
 
@@ -887,6 +888,52 @@ inline bool loadReferenceImageWIC(
   if (factory) factory->Release();
   if (needUninit) CoUninitialize();
   return ok;
+}
+
+// Opens native Windows File Explorer dialog filtered to supported reference image formats.
+// Uses OFN_NOCHANGEDIR so DaVinci Resolve's process working directory is never mutated.
+inline bool openReferenceImageDialogWin32(
+    const std::string& currentPathUtf8, std::string& outSelectedPathUtf8) {
+  outSelectedPathUtf8.clear();
+
+  wchar_t fileBuf[4096] = {};
+  std::wstring initialDir;
+  if (!currentPathUtf8.empty()) {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, currentPathUtf8.c_str(), -1, nullptr, 0);
+    if (wlen > 1 && wlen < 4096) {
+      std::wstring curW(static_cast<size_t>(wlen), L'\0');
+      MultiByteToWideChar(CP_UTF8, 0, currentPathUtf8.c_str(), -1, &curW[0], wlen);
+      if (!curW.empty() && curW.back() == L'\0') curW.pop_back();
+      const size_t slash = curW.find_last_of(L"\\/");
+      if (slash != std::wstring::npos && slash > 0) {
+        initialDir = curW.substr(0, slash);
+      }
+    }
+  }
+
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = GetActiveWindow();
+  ofn.lpstrFilter =
+      L"Reference Images (*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.webp)\0"
+      L"*.jpg;*.jpeg;*.png;*.bmp;*.tif;*.tiff;*.webp\0"
+      L"All Files (*.*)\0*.*\0\0";
+  ofn.nFilterIndex = 1;
+  ofn.lpstrFile = fileBuf;
+  ofn.nMaxFile = static_cast<DWORD>(sizeof(fileBuf) / sizeof(fileBuf[0]));
+  ofn.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
+  ofn.lpstrTitle = L"GradeSplitFilm - Seleccionar Imagen de Referencia";
+  ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+
+  if (!GetOpenFileNameW(&ofn)) {
+    return false;
+  }
+
+  int utf8Len = WideCharToMultiByte(CP_UTF8, 0, fileBuf, -1, nullptr, 0, nullptr, nullptr);
+  if (utf8Len <= 1) return false;
+  outSelectedPathUtf8.resize(static_cast<size_t>(utf8Len - 1));
+  WideCharToMultiByte(CP_UTF8, 0, fileBuf, -1, &outSelectedPathUtf8[0], utf8Len, nullptr, nullptr);
+  return true;
 }
 
 inline ReferenceMatchResult matchReferenceImageFile(

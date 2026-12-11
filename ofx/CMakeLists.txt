@@ -79,7 +79,7 @@ target_compile_definitions(GradeSplitFilm PRIVATE
 )
 
 if(WIN32)
-  target_link_libraries(GradeSplitFilm PRIVATE ole32 windowscodecs)
+  target_link_libraries(GradeSplitFilm PRIVATE ole32 windowscodecs comdlg32)
 endif()
 
 if(GSF_CUDA_ENABLED)
@@ -128,7 +128,7 @@ target_compile_definitions(gradesplit_core_tests PRIVATE
     GSF_OFX_BUNDLE_PATH="${BUNDLE_BIN_DIR}/GradeSplitFilm.ofx"
 )
 if(WIN32)
-  target_link_libraries(gradesplit_core_tests PRIVATE ole32 windowscodecs)
+  target_link_libraries(gradesplit_core_tests PRIVATE ole32 windowscodecs comdlg32)
 endif()
 if(GSF_CUDA_ENABLED)
   target_compile_definitions(gradesplit_core_tests PRIVATE GSF_ENABLE_CUDA=1)

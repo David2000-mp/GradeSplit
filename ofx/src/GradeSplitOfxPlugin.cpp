@@ -235,6 +235,7 @@ public:
     m_MasterMix = fetchDoubleParam(gsfilm::kParam_UX_MASTERMIX);
     m_RefPath = fetchStringParam(gsfilm::kParam_UX_REFPATH);
     m_RefMatchBtn = fetchPushButtonParam(gsfilm::kParam_UX_REFMATCHBTN);
+    m_RefRematchBtn = fetchPushButtonParam(gsfilm::kParam_UX_REFREMATCHBTN);
     m_RefStatus = fetchStringParam(gsfilm::kParam_UX_REFSTATUS);
 
     // Input
@@ -430,16 +431,30 @@ public:
       return;
     }
 
-    if (paramName == gsfilm::kParam_UX_REFMATCHBTN || paramName == gsfilm::kParam_UX_REFPATH) {
+    if (paramName == gsfilm::kParam_UX_REFMATCHBTN ||
+        paramName == gsfilm::kParam_UX_REFREMATCHBTN ||
+        paramName == gsfilm::kParam_UX_REFPATH) {
       std::string path;
       m_RefPath->getValue(path);
+
+#ifdef _WIN32
+      // Primary button opens the native Windows File Explorer picker directly!
+      if (paramName == gsfilm::kParam_UX_REFMATCHBTN) {
+        std::string chosen;
+        if (!gsfilm::openReferenceImageDialogWin32(path, chosen)) {
+          return; // User cancelled dialog -> keep existing grade untouched
+        }
+        path = chosen;
+        m_RefPath->setValue(path);
+      }
+
       if (path.empty()) {
-        if (paramName == gsfilm::kParam_UX_REFMATCHBTN) {
-          m_RefStatus->setValue("Select a .jpg/.png reference image first");
+        if (paramName == gsfilm::kParam_UX_REFREMATCHBTN) {
+          m_RefStatus->setValue("Click 'Browse & Match Reference...' first");
         }
         return;
       }
-#ifdef _WIN32
+
       // Decode cached 80x45 raw clip thumbnail (if captured) with CURRENT Input Color Space for differential OKLab matching!
       gsfilm::ReferenceAnalysis clipAnalysis{};
       bool hasClip = false;
@@ -639,6 +654,7 @@ private:
   DoubleParam* m_MasterMix;
   StringParam* m_RefPath;
   PushButtonParam* m_RefMatchBtn;
+  PushButtonParam* m_RefRematchBtn;
   StringParam* m_RefStatus;
 
   ChoiceParam* m_InputSpace;
@@ -790,23 +806,29 @@ public:
         desc, page, gUx, gsfilm::kParam_UX_MASTERMIX,
         "Master Look Mix", "Overall film & optics intensity (0 = Input CST only, 1 = 100% look)",
         1.0, 0.0, 1.0, 0.01);
+    PushButtonParamDescriptor* refBtn = desc.definePushButtonParam(gsfilm::kParam_UX_REFMATCHBTN);
+    refBtn->setLabels("Browse & Match Reference...", "Browse Reference...", "Browse Reference");
+    refBtn->setScriptName(gsfilm::kParam_UX_REFMATCHBTN);
+    refBtn->setHint("Opens Windows Explorer to pick a .jpg/.png reference and auto-configure all modules");
+    refBtn->setParent(*gUx);
+    page->addChild(*refBtn);
+
     StringParamDescriptor* refPath = desc.defineStringParam(gsfilm::kParam_UX_REFPATH);
-    refPath->setLabels("Reference Image (.jpg/.png)", "Reference Image", "Reference Image");
+    refPath->setLabels("Reference Image Path", "Reference Path", "Reference Path");
     refPath->setScriptName(gsfilm::kParam_UX_REFPATH);
-    refPath->setHint("Choose any movie still or photo to auto-configure all 8 film modules");
-    refPath->setStringType(eStringTypeFilePath);
-    refPath->setFilePathExists(true);
+    refPath->setHint("Selected reference image file path (or paste a path directly)");
+    refPath->setStringType(eStringTypeSingleLine);
     refPath->setDefault("");
     refPath->setAnimates(false);
     refPath->setParent(*gUx);
     page->addChild(*refPath);
 
-    PushButtonParamDescriptor* refBtn = desc.definePushButtonParam(gsfilm::kParam_UX_REFMATCHBTN);
-    refBtn->setLabels("Match Reference Image", "Match Reference", "Match Reference");
-    refBtn->setScriptName(gsfilm::kParam_UX_REFMATCHBTN);
-    refBtn->setHint("Analyze the reference image and auto-populate all 8 photochemical modules");
-    refBtn->setParent(*gUx);
-    page->addChild(*refBtn);
+    PushButtonParamDescriptor* rematchBtn = desc.definePushButtonParam(gsfilm::kParam_UX_REFREMATCHBTN);
+    rematchBtn->setLabels("Re-Match on Current Frame", "Re-Match Frame", "Re-Match");
+    rematchBtn->setScriptName(gsfilm::kParam_UX_REFREMATCHBTN);
+    rematchBtn->setHint("Re-run differential Clip->Reference OKLab matching with the current clip frame");
+    rematchBtn->setParent(*gUx);
+    page->addChild(*rematchBtn);
 
     StringParamDescriptor* refStatus = desc.defineStringParam(gsfilm::kParam_UX_REFSTATUS);
     refStatus->setLabels("Match Status", "Status", "Status");
