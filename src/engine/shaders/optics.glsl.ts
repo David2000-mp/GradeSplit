@@ -71,10 +71,13 @@ void main() {
   }
   cLin = max(cLin, vec3(0.0));
 
-  // 3. Optical Pro-Mist Diffusion (soft highlight/midtone micro-veil)
+  // 3. Energy-conserving Optical Pro-Mist Diffusion (decoupled from Bloom, matching C++/CUDA OFX)
   if (uSoftFocus > 0.001) {
     vec3 diff = max(texture(uDiffuseTex, uv).rgb, vec3(0.0));
-    cLin = mix(cLin, cLin + diff * 0.28, clamp(uSoftFocus, 0.0, 1.0) * 0.45);
+    float k = clamp(uSoftFocus, 0.0, 1.0) * 0.34;
+    float hiBoost = 1.0 + clamp(luma709(diff) * 1.4, 0.0, 1.0) * 0.35;
+    float blend = k * 0.55;
+    cLin = max(vec3(0.0), cLin * (1.0 - blend) + diff * (blend * hiBoost));
   }
 
   // 4. Physical cos^4(theta) Lens Vignette / Power Window in linear exposure

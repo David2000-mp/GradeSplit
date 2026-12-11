@@ -10,6 +10,8 @@
 
 namespace gsfilm {
 
+using AbortCheckFn = bool (*)(void*);
+
 inline void runCpuFullPipelineRGBA(
     const float* srcRgba,
     float* dstRgba,
@@ -17,7 +19,12 @@ inline void runCpuFullPipelineRGBA(
     int height,
     const KernelParams& p,
     ptrdiff_t srcRowBytes = 0,
-    ptrdiff_t dstRowBytes = 0) {
+    ptrdiff_t dstRowBytes = 0,
+    AbortCheckFn shouldAbort = nullptr,
+    void* abortCtx = nullptr) {
+  auto isAborted = [&]() -> bool {
+    return shouldAbort != nullptr && shouldAbort(abortCtx);
+  };
   const ptrdiff_t sRowB = srcRowBytes != 0 ? srcRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);
   const ptrdiff_t dRowB = dstRowBytes != 0 ? dstRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);
   auto srcRowPtr = [&](int y) -> const float* {
@@ -31,17 +38,22 @@ inline void runCpuFullPipelineRGBA(
   std::vector<float> bufA(static_cast<size_t>(nPx) * 4u, 0.0f);
   std::vector<float> bufB(static_cast<size_t>(nPx) * 4u, 0.0f);
 
-  // Pass 0: Input CST + Film Engine (H&D + DIR + Dev + Comp + Expand + CMY + Print) -> Linear RGBA
+  // Pass 0: Input CST + NaN Sanitize + Film Engine (H&D + DIR + Dev + Comp + Expand + CMY + Print) -> Linear RGBA
   for (int y = 0; y < height; ++y) {
+    if ((y & 15) == 0 && isAborted()) return;
     const float* sRow = srcRowPtr(y);
     for (int x = 0; x < width; ++x) {
       const int o = (y * width + x) * 4;
-      const Vec3 inRgb = {sRow[x * 4 + 0], sRow[x * 4 + 1], sRow[x * 4 + 2]};
+      const Vec3 inRgb = {
+        sanitizeFinite(sRow[x * 4 + 0]),
+        sanitizeFinite(sRow[x * 4 + 1]),
+        sanitizeFinite(sRow[x * 4 + 2])
+      };
       const Vec3 lin = evaluateFilmColorStageToLinear(inRgb, p);
       bufA[o + 0] = lin.x;
       bufA[o + 1] = lin.y;
       bufA[o + 2] = lin.z;
-      bufA[o + 3] = sRow[x * 4 + 3];
+      bufA[o + 3] = sanitizeFinite(sRow[x * 4 + 3]);
     }
   }
 
@@ -295,6 +307,7 @@ inline void runCpuFullPipelineRGBA(
   }
 
   // Pass 4: Lens Optics (CA + cos^4 Vignette + Decoupled Pro-Mist Diffusion + PCG32 Gate Weave)
+  if (isAborted()) return;
   const bool opticsActive =
       p.chromaticAberration > 0.001f ||
       softFocusActive ||
@@ -303,6 +316,7 @@ inline void runCpuFullPipelineRGBA(
   if (opticsActive) {
     const float* diffPtr = !diffA.empty() ? diffA.data() : nullptr;
     for (int y = 0; y < height; ++y) {
+      if ((y & 15) == 0 && isAborted()) return;
       for (int x = 0; x < width; ++x) {
         const int o = (y * width + x) * 4;
         const Vec3 opt = applyOpticsPixel(current, width, height, diffPtr, w2, h2, x, y, p);
@@ -315,9 +329,14 @@ inline void runCpuFullPipelineRGBA(
     std::swap(current, spare);
   }
 
-  // Pass 5 + 6: PCG32 Silver-Halide Film Grain + Display Rec.709 2.4 Output + Master Look Mix
+  // Pass 5 + 6: PCG32 Silver-Halide Film Grain + Soft HDR Roll-Off + Display Rec.709 2.4 + Master Mix
+  auto softRollHdr = [](float v) -> float {
+    v = fmaxf(0.0f, sanitizeFinite(v));
+    return v <= 0.96f ? v : 0.96f + (0.04f * (v - 0.96f)) / (v - 0.96f + 0.04f);
+  };
   const float mMix = clamp01(p.masterMix);
   for (int y = 0; y < height; ++y) {
+    if ((y & 15) == 0 && isAborted()) return;
     const float* sRow = srcRowPtr(y);
     float* dRow = dstRowPtr(y);
     for (int x = 0; x < width; ++x) {
@@ -325,12 +344,16 @@ inline void runCpuFullPipelineRGBA(
       Vec3 cLin = {current[o + 0], current[o + 1], current[o + 2]};
       cLin = applyGrainPixel(cLin, x, y, height, p);
       Vec3 disp = {
-        linearToDisplayRec709Ch(cLin.x),
-        linearToDisplayRec709Ch(cLin.y),
-        linearToDisplayRec709Ch(cLin.z)
+        linearToDisplayRec709Ch(softRollHdr(cLin.x)),
+        linearToDisplayRec709Ch(softRollHdr(cLin.y)),
+        linearToDisplayRec709Ch(softRollHdr(cLin.z))
       };
       if (mMix < 0.999f) {
-        const Vec3 rawRgb = {sRow[x * 4 + 0], sRow[x * 4 + 1], sRow[x * 4 + 2]};
+        const Vec3 rawRgb = {
+          sanitizeFinite(sRow[x * 4 + 0]),
+          sanitizeFinite(sRow[x * 4 + 1]),
+          sanitizeFinite(sRow[x * 4 + 2])
+        };
         const Vec3 baseDisp = applyInputStage(rawRgb, p.inputSpaceIdx, p.exposureEv, p.tempShift, p.tintShift);
         disp.x = baseDisp.x + (disp.x - baseDisp.x) * mMix;
         disp.y = baseDisp.y + (disp.y - baseDisp.y) * mMix;

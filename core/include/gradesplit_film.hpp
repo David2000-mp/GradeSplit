@@ -347,7 +347,8 @@ struct KernelParams {
 
 // Complete per-pixel Color + Film Engine stage (Output: linear RGB [0..inf) ready for Optical Engine!)
 GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const KernelParams& p) {
-  Vec3 c = applyInputStage(inRgb, p.inputSpaceIdx, p.exposureEv, p.tempShift, p.tintShift);
+  float scenePeakLin = 0.0f;
+  Vec3 c = applyInputStageWithPeak(inRgb, p.inputSpaceIdx, p.exposureEv, p.tempShift, p.tintShift, &scenePeakLin);
 
   // 1. Film Negative H&D + DIR
   if (p.filmEnabled) {
@@ -481,12 +482,26 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
     };
   }
 
-  // Return display-linear RGB ready for the Linear Optical Engine (Halation, Bloom, Optics, Grain)
-  return {
+  // Return display-linear RGB ready for the Linear Optical Engine (Halation, Bloom, Optics, Grain).
+  // Preserve extended HDR specular headroom (> 1.0) for genuinely super-white Log/HDR light sources
+  // (leaving all diffuse whites <= 0.86 display untouched so colorimetry stays 100% faithful!).
+  Vec3 outLin = {
     displayRec709ToLinearCh(c.x),
     displayRec709ToLinearCh(c.y),
     displayRec709ToLinearCh(c.z)
   };
+  if (scenePeakLin > 1.0f) {
+    const float yDisp = luma709(c);
+    if (yDisp > 0.86f) {
+      const float t = clamp01((yDisp - 0.86f) / 0.12f);
+      const float gate = t * t * (3.0f - 2.0f * t);
+      const float hdrGain = 1.0f + gate * clampf(log2f(scenePeakLin) * 0.42f, 0.0f, 1.85f);
+      outLin.x *= hdrGain;
+      outLin.y *= hdrGain;
+      outLin.z *= hdrGain;
+    }
+  }
+  return {fmaxf(0.0f, sanitizeFinite(outLin.x)), fmaxf(0.0f, sanitizeFinite(outLin.y)), fmaxf(0.0f, sanitizeFinite(outLin.z))};
 }
 
 } // namespace gsfilm

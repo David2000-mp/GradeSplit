@@ -129,11 +129,18 @@ public:
     const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
     const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
     if (input && output && width > 0 && height > 0) {
-      RunGradeSplitCudaPipelineStrided(
+      const bool ok = RunGradeSplitCudaPipelineStrided(
           _pCudaStream, width, height, srcRowBytes, dstRowBytes, &_params, input, output);
+      if (!ok) {
+        OFX::throwSuiteStatusException(kOfxStatErrMemory);
+      }
     }
   }
 #endif
+
+  static bool checkOfxAbort(void* ctx) {
+    return ctx != nullptr && static_cast<OFX::ImageEffect*>(ctx)->abort();
+  }
 
   virtual void multiThreadProcessImages(OfxRectI /*procWindow*/) override {
     // Spatial multi-pass effects (Halation/Bloom/CA/Diffusion) require full-frame processing on CPU
@@ -147,7 +154,9 @@ public:
     const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
     const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
     if (input && output && width > 0 && height > 0) {
-      gsfilm::runCpuFullPipelineRGBA(input, output, width, height, _params, srcRowBytes, dstRowBytes);
+      gsfilm::runCpuFullPipelineRGBA(
+          input, output, width, height, _params, srcRowBytes, dstRowBytes,
+          &GradeSplitProcessor::checkOfxAbort, &_effect);
     }
   }
 

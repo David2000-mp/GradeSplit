@@ -405,13 +405,26 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
   int histY[256] = {};
   int histSat[256] = {};
 
-  double shR = 0, shG = 0, shB = 0, shW = 0;
-  double mdR = 0, mdG = 0, mdB = 0, mdW = 0;
-  double hiR = 0, hiG = 0, hiB = 0, hiW = 0;
+  double shA = 0, shB = 0, shW = 0;
+  double mdA = 0, mdB = 0, mdW = 0;
+  double hiA = 0, hiB = 0, hiW = 0;
   double sumSat = 0.0;
   double satDarkAcc = 0.0, satDarkW = 0.0;
   int hiCount = 0;
   int peakCount = 0;
+
+  // Exact Björn Ottosson sRGB -> Linear -> OKLab (L, a, b) for perceptual zonal chrominance analysis
+  auto srgbToOklab = [](float r, float g, float b, float& outL, float& outA, float& outB) {
+    const float lr = powf(fmaxf(0.0f, r), 2.2f);
+    const float lg = powf(fmaxf(0.0f, g), 2.2f);
+    const float lb = powf(fmaxf(0.0f, b), 2.2f);
+    const float l = cbrtf(fmaxf(0.0f, 0.4122214708f * lr + 0.5363325363f * lg + 0.0514459929f * lb));
+    const float m = cbrtf(fmaxf(0.0f, 0.2119034982f * lr + 0.6806995451f * lg + 0.1073969566f * lb));
+    const float s = cbrtf(fmaxf(0.0f, 0.0883024619f * lr + 0.2817188376f * lg + 0.6299787005f * lb));
+    outL = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
+    outA = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+    outB = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+  };
 
   for (int y = y0; y <= y1; ++y) {
     const float ny = (static_cast<float>(y - y0) + 0.5f) / static_cast<float>(roiH) - 0.5f;
@@ -440,14 +453,16 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
       if (Y > 0.80f) hiCount++;
       if (Y > 0.92f) peakCount++;
 
-      // Ignore near-pure black/white margins when estimating tonal color cast
+      // Perceptual OKLab zonal cast accumulation (Shadows L<0.38, Midtones 0.38..0.72, Highlights L>0.72)
       if (Y > 0.03f && Y < 0.975f) {
-        if (Y < 0.26f) {
-          shR += r * spatialW; shG += g * spatialW; shB += b * spatialW; shW += spatialW;
-        } else if (Y <= 0.66f) {
-          mdR += r * spatialW; mdG += g * spatialW; mdB += b * spatialW; mdW += spatialW;
+        float okL = 0.0f, okA = 0.0f, okB = 0.0f;
+        srgbToOklab(r, g, b, okL, okA, okB);
+        if (okL < 0.38f) {
+          shA += okA * spatialW; shB += okB * spatialW; shW += spatialW;
+        } else if (okL <= 0.72f) {
+          mdA += okA * spatialW; mdB += okB * spatialW; mdW += spatialW;
         } else {
-          hiR += r * spatialW; hiG += g * spatialW; hiB += b * spatialW; hiW += spatialW;
+          hiA += okA * spatialW; hiB += okB * spatialW; hiW += spatialW;
         }
       }
 
@@ -492,24 +507,22 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
   a.chromaDensityBias = (satDarkW > 1.0) ? static_cast<float>(satDarkAcc / satDarkW) : 0.45f;
   a.isMonochrome = (a.meanSat < 0.045f && a.p85Sat < 0.085f);
 
-  auto computeCast = [](double sr, double sg, double sb, double w, float& warmth, float& tint) {
+  // Convert perceptual OKLab (a=red-green, b=yellow-blue) into calibrated warmth & green/magenta tint axes
+  auto computeOklabCast = [](double sa, double sb, double w, float& warmth, float& tint) {
     if (w < 8.0) {
       warmth = 0.0f;
       tint = 0.0f;
       return;
     }
-    const float mr = static_cast<float>(sr / w);
-    const float mg = static_cast<float>(sg / w);
+    const float ma = static_cast<float>(sa / w);
     const float mb = static_cast<float>(sb / w);
-    const float mY = fmaxf(0.08f, 0.2126f * mr + 0.7152f * mg + 0.0722f * mb);
-    // Relative normalized chromatic departure from neutral gray
-    warmth = clampf((mr - mb) / (mY + 0.25f), -0.45f, 0.45f);
-    tint = clampf((mg - 0.5f * (mr + mb)) / (mY + 0.25f), -0.35f, 0.35f);
+    warmth = clampf(mb * 1.65f + ma * 0.65f, -0.45f, 0.45f);
+    tint = clampf(-ma * 1.45f + mb * 0.10f, -0.35f, 0.35f);
   };
 
-  computeCast(shR, shG, shB, shW, a.shadowWarmth, a.shadowTint);
-  computeCast(mdR, mdG, mdB, mdW, a.midWarmth, a.midTint);
-  computeCast(hiR, hiG, hiB, hiW, a.hiWarmth, a.hiTint);
+  computeOklabCast(shA, shB, shW, a.shadowWarmth, a.shadowTint);
+  computeOklabCast(mdA, mdB, mdW, a.midWarmth, a.midTint);
+  computeOklabCast(hiA, hiB, hiW, a.hiWarmth, a.hiTint);
 
   return a;
 }

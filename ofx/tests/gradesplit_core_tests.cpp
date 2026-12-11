@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,7 @@ extern "C" bool RunGradeSplitCudaPipelineStrided(
     const gsfilm::KernelParams* paramsPtr,
     const float* d_InputRgba, float* d_OutputRgba);
 extern "C" size_t GetGradeSplitCudaPoolBytes();
+extern "C" size_t GetGradeSplitCudaStreamSlotCount();
 extern "C" void RetainGradeSplitCudaPool();
 extern "C" void ReleaseGradeSplitCudaPoolRef();
 extern "C" void ReleaseGradeSplitCudaPool();
@@ -518,12 +520,12 @@ int main() {
           if (hGpuDst[o] != 77.0f || hCpuDst[o] != 77.0f) sentinelIntact = false;
         }
       }
-      std::printf("  Strided CPU vs CUDA Parity (64x48, padded rowBytes): MaxDiff = %.6f | Sentinels = %s\n",
+      std::printf("  Strided CPU vs CUDA RGBA16F Parity (64x48, padded rowBytes): MaxDiff = %.6f | Sentinels = %s\n",
           maxStridedDiff, sentinelIntact ? "OK" : "CORRUPT");
-      check(okStrided && maxStridedDiff < 1e-4f && sentinelIntact,
-            "Padded rowBytes stride matches CPU<->CUDA & keeps padding sentinels intact");
+      check(okStrided && maxStridedDiff < 0.003f && sentinelIntact,
+            "Padded rowBytes stride matches CPU<->CUDA RGBA16F & keeps padding sentinels intact");
 
-      // 6d. High-water-mark pool: grow to 1920x1080 then render 360x202 thumbnail -> zero shrink/realloc!
+      // 6d. High-water-mark RGBA16F pool: grow to 1920x1080 (~58 MB) then 360x202 thumbnail -> zero shrink/realloc!
       float* dBig = nullptr; float* dBigOut = nullptr;
       cudaMalloc(&dBig, 1920u * 1080u * 4u * sizeof(float));
       cudaMalloc(&dBigOut, 1920u * 1080u * 4u * sizeof(float));
@@ -532,15 +534,61 @@ int main() {
       const size_t bytesAt1080 = GetGradeSplitCudaPoolBytes();
       RunGradeSplitCudaPipeline(st, 360, 202, &sp, dBig, dBigOut);
       const size_t bytesAfterThumb = GetGradeSplitCudaPoolBytes();
-      check(bytesAt1080 > 0 && bytesAfterThumb == bytesAt1080,
-            "CUDA high-water-mark pool reuses VRAM on 360x202 thumbnail with zero realloc thrashing");
+      check(bytesAt1080 > 0 && bytesAt1080 < 68u * 1024u * 1024u && bytesAfterThumb == bytesAt1080,
+            "CUDA RGBA16F high-water pool < 68 MB at 1080p & zero realloc thrashing on 360x202 thumbnail");
 
-      // 6e. Multi-instance ref-counting: releasing 1 of 2 instances keeps pool alive; 2nd frees cleanly
+      // 6e. Multi-stream isolation: 2 distinct cudaStream_t concurrently processing Red vs Blue frames!
+      cudaStream_t stB = nullptr;
+      cudaStreamCreate(&stB);
+      const int mw = 64, mh = 48;
+      std::vector<float> hRed(mw * mh * 4), hBlue(mw * mh * 4), hOutRed(mw * mh * 4), hOutBlue(mw * mh * 4);
+      for (int i = 0; i < mw * mh; ++i) {
+        hRed[i * 4 + 0] = 0.85f; hRed[i * 4 + 1] = 0.12f; hRed[i * 4 + 2] = 0.10f; hRed[i * 4 + 3] = 1.0f;
+        hBlue[i * 4 + 0] = 0.10f; hBlue[i * 4 + 1] = 0.15f; hBlue[i * 4 + 2] = 0.85f; hBlue[i * 4 + 3] = 1.0f;
+      }
+      float *dRed = nullptr, *dBlue = nullptr, *dOutRed = nullptr, *dOutBlue = nullptr;
+      const size_t mBytes = hRed.size() * sizeof(float);
+      cudaMalloc(&dRed, mBytes); cudaMalloc(&dBlue, mBytes);
+      cudaMalloc(&dOutRed, mBytes); cudaMalloc(&dOutBlue, mBytes);
+      cudaMemcpy(dRed, hRed.data(), mBytes, cudaMemcpyHostToDevice);
+      cudaMemcpy(dBlue, hBlue.data(), mBytes, cudaMemcpyHostToDevice);
+
+      RunGradeSplitCudaPipeline(st, mw, mh, &sp, dRed, dOutRed);
+      RunGradeSplitCudaPipeline(stB, mw, mh, &sp, dBlue, dOutBlue);
+      cudaStreamSynchronize(st);
+      cudaStreamSynchronize(stB);
+      cudaMemcpy(hOutRed.data(), dOutRed, mBytes, cudaMemcpyDeviceToHost);
+      cudaMemcpy(hOutBlue.data(), dOutBlue, mBytes, cudaMemcpyDeviceToHost);
+      const size_t slotCnt = GetGradeSplitCudaStreamSlotCount();
+      const int cIdx = ((mh / 2) * mw + (mw / 2)) * 4;
+      check(slotCnt >= 2 && hOutRed[cIdx + 0] > hOutRed[cIdx + 2] + 0.25f &&
+            hOutBlue[cIdx + 2] > hOutBlue[cIdx + 0] + 0.25f,
+            "Per-stream CUDA pool isolates 2 concurrent streams with zero cross-stream contamination");
+
+      // 6f. NaN / +Inf / -Inf input sanitization (must NOT propagate black NaN halo box in CUDA!)
+      std::vector<float> hNan(mw * mh * 4, 0.45f), hNanOut(mw * mh * 4, 0.0f);
+      const int mid = ((mh / 2) * mw + (mw / 2)) * 4;
+      hNan[mid + 0] = std::numeric_limits<float>::quiet_NaN();
+      hNan[mid + 1] = std::numeric_limits<float>::infinity();
+      hNan[mid + 2] = -std::numeric_limits<float>::infinity();
+      cudaMemcpy(dRed, hNan.data(), mBytes, cudaMemcpyHostToDevice);
+      RunGradeSplitCudaPipeline(st, mw, mh, &sp, dRed, dOutRed);
+      cudaStreamSynchronize(st);
+      cudaMemcpy(hNanOut.data(), dOutRed, mBytes, cudaMemcpyDeviceToHost);
+      int badPx = 0;
+      for (float v : hNanOut) { if (!std::isfinite(v)) ++badPx; }
+      check(badPx == 0, "CUDA Pass 0 NaN/Inf sanitization prevents spatial blur corruption (0 NaNs)");
+
+      cudaFree(dRed); cudaFree(dBlue); cudaFree(dOutRed); cudaFree(dOutBlue);
+      cudaStreamDestroy(stB);
+
+      // 6g. Multi-instance ref-counting: releasing 1 of 2 instances keeps pools alive; 2nd frees cleanly
+      const size_t bytesBeforeRefDrop = GetGradeSplitCudaPoolBytes();
       ReleaseGradeSplitCudaPoolRef();
       const size_t bytesWithOneRef = GetGradeSplitCudaPoolBytes();
       ReleaseGradeSplitCudaPoolRef();
       const size_t bytesWithZeroRefs = GetGradeSplitCudaPoolBytes();
-      check(bytesWithOneRef == bytesAt1080 && bytesWithZeroRefs == 0,
+      check(bytesWithOneRef == bytesBeforeRefDrop && bytesWithZeroRefs == 0,
             "CUDA pool ref-counting preserves VRAM across active nodes & frees on last instance");
 
       cudaFree(dBig); cudaFree(dBigOut);
@@ -548,6 +596,35 @@ int main() {
       cudaStreamDestroy(st);
     }
 #endif
+
+    // 6h. All 4 newly added camera gamut matrices (ARRI AWG4, Canon Cinema, DJI D-Gamut, REDWideGamutRGB)
+    bool allNewGamutsOk = true;
+    const int newSpaces[4] = {4, 5, 8, 9};
+    for (int spIdx : newSpaces) {
+      const gsfilm::Vec3 neu = gsfilm::applyInputGamutToRec709({0.5f, 0.5f, 0.5f}, spIdx);
+      const gsfilm::Vec3 red = gsfilm::applyInputGamutToRec709({1.0f, 0.0f, 0.0f}, spIdx);
+      if (std::fabs(neu.x - 0.5f) > 1e-4f || std::fabs(neu.y - 0.5f) > 1e-4f || std::fabs(neu.z - 0.5f) > 1e-4f ||
+          red.x <= 1.2f) {
+        allNewGamutsOk = false;
+      }
+    }
+    check(allNewGamutsOk, "ARRI AWG4, Canon Cinema, DJI D-Gamut, REDWideGamutRGB matrices preserve D65 neutral & map primaries");
+
+    // 6i. Extended HDR specular headroom (> 1.0 linear) preserved for Halation/Bloom on super-white Log inputs
+    gsfilm::KernelParams pHdr{};
+    pHdr.inputSpaceIdx = 1; // S-Log3
+    pHdr.filmEnabled = 1;
+    pHdr.filmProfileIdx = 1;
+    const gsfilm::Vec3 hdrOut = gsfilm::evaluateFilmColorStageToLinear({0.95f, 0.95f, 0.95f}, pHdr);
+    const gsfilm::Vec3 midOut = gsfilm::evaluateFilmColorStageToLinear({0.41f, 0.41f, 0.41f}, pHdr);
+    check(hdrOut.x > 1.05f && midOut.x < 0.5f,
+          "Extended HDR specular headroom (> 1.0 linear) preserved for Halation/Bloom while midtones stay anchored");
+
+    // 6j. Cooperative CPU abort() cancellation returns immediately without touching sentinel
+    std::vector<float> abIn(64 * 48 * 4, 0.5f), abOut(64 * 48 * 4, 123.0f);
+    auto alwaysAbort = [](void*) -> bool { return true; };
+    gsfilm::runCpuFullPipelineRGBA(abIn.data(), abOut.data(), 64, 48, pDiff, 0, 0, alwaysAbort, nullptr);
+    check(abOut[0] == 123.0f, "CPU fallback cooperative abort() cancels immediately on host scrub");
   }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);

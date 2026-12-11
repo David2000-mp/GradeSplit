@@ -61,7 +61,9 @@ void main() {
   }
 
   vec2 px = vUv * uResolution;
-  float pitch = max(0.5, uGrainPitchPx);
+  // Resolution-independent physical gauge pitch (normalized to 1080p reference height, matching C++/CUDA OFX)
+  float resScale = max(0.5, uResolution.y / 1080.0);
+  float pitch = max(0.5, uGrainPitchPx * resScale);
   vec2 fineCoord = px / pitch;
   vec2 coarseCoord = px / (pitch * 2.15);
 

@@ -14,11 +14,22 @@ struct Vec3 {
   float z;
 };
 
+GSF_HOST_DEVICE inline float sanitizeFinite(float v) {
+  // Eliminates NaN / +Inf / -Inf from upstream RAW or float nodes before spatial blur passes
+  return (v == v && v > -1e20f && v < 1e20f) ? v : 0.0f;
+}
+
+GSF_HOST_DEVICE inline Vec3 sanitizeRgb(Vec3 c) {
+  return {sanitizeFinite(c.x), sanitizeFinite(c.y), sanitizeFinite(c.z)};
+}
+
 GSF_HOST_DEVICE inline float clampf(float v, float lo, float hi) {
+  v = sanitizeFinite(v);
   return v < lo ? lo : (v > hi ? hi : v);
 }
 
 GSF_HOST_DEVICE inline float clamp01(float v) {
+  v = sanitizeFinite(v);
   return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
@@ -158,6 +169,14 @@ GSF_HOST_DEVICE inline Vec3 applyInputGamutToRec709(Vec3 c, int32_t spaceIdx) {
       return mul( 1.61752f, -0.53729f, -0.08024f,
                  -0.07057f,  1.33461f, -0.26404f,
                  -0.02110f, -0.22695f,  1.24805f);
+    case 4: // ARRI Wide Gamut 4 (LogC4) -> Rec.709
+      return mul( 1.89312f, -0.78088f, -0.11224f,
+                 -0.20570f,  1.34026f, -0.13456f,
+                 -0.01271f, -0.15218f,  1.16489f);
+    case 5: // Canon Cinema Gamut (C-Log3) -> Rec.709
+      return mul( 1.92386f, -0.79876f, -0.12510f,
+                 -0.20431f,  1.49590f, -0.29159f,
+                 -0.02369f, -0.42013f,  1.44381f);
     case 6: // Panasonic V-Gamut -> Rec.709
       return mul( 1.58901f, -0.31320f, -0.27581f,
                  -0.11508f,  1.25120f, -0.13612f,
@@ -166,6 +185,14 @@ GSF_HOST_DEVICE inline Vec3 applyInputGamutToRec709(Vec3 c, int32_t spaceIdx) {
       return mul( 1.22494f, -0.22494f,  0.00000f,
                  -0.04206f,  1.04206f,  0.00000f,
                  -0.01964f, -0.07864f,  1.09827f);
+    case 8: // DJI D-Gamut (D-Log Cine) -> Rec.709
+      return mul( 1.67472f, -0.57979f, -0.09493f,
+                 -0.09809f,  1.33398f, -0.23590f,
+                 -0.04097f, -0.24298f,  1.28395f);
+    case 9: // REDWideGamutRGB (RED Log3G10) -> Rec.709
+      return mul( 1.98198f, -0.90043f, -0.08154f,
+                 -0.17814f,  1.50047f, -0.32233f,
+                 -0.10180f, -0.53526f,  1.63706f);
     case 10: // Rec.2020 (Apple Log) -> Rec.709
       return mul( 1.66049f, -0.58764f, -0.07285f,
                  -0.12455f,  1.13290f, -0.00835f,
@@ -220,14 +247,21 @@ GSF_HOST_DEVICE inline Vec3 sceneLinearRec709ToDisplayRec709(Vec3 cLin) {
 }
 
 // Applies pre-emulsion Input CST + Scene Exposure EV + Temp/Tint balance, outputting Display Rec.709 [0..1]
-GSF_HOST_DEVICE inline Vec3 applyInputStage(Vec3 inRgb, int32_t spaceIdx, float exposureEv, float tempShift, float tintShift) {
+// Also optionally outputs unclamped scene-linear luminance peak (> 1.0) to preserve HDR specular headroom for Halation/Bloom.
+GSF_HOST_DEVICE inline Vec3 applyInputStageWithPeak(
+    Vec3 inRgb, int32_t spaceIdx, float exposureEv, float tempShift, float tintShift, float* outScenePeakLin) {
+  inRgb = sanitizeRgb(inRgb);
   if (spaceIdx == 0 && fabsf(exposureEv) < 1e-4f && fabsf(tempShift) < 1e-4f && fabsf(tintShift) < 1e-4f) {
+    if (outScenePeakLin) {
+      const float maxIn = fmaxf(inRgb.x, fmaxf(inRgb.y, inRgb.z));
+      *outScenePeakLin = maxIn > 1.0f ? powf(fminf(maxIn, 32.0f), 2.4f) : 0.0f;
+    }
     return {clamp01(inRgb.x), clamp01(inRgb.y), clamp01(inRgb.z)};
   }
   Vec3 lin = {
-    decodeInputOetfToLinear(inRgb.x, spaceIdx),
-    decodeInputOetfToLinear(inRgb.y, spaceIdx),
-    decodeInputOetfToLinear(inRgb.z, spaceIdx)
+    decodeInputOetfToLinear(fminf(fmaxf(inRgb.x, -0.5f), 32.0f), spaceIdx),
+    decodeInputOetfToLinear(fminf(fmaxf(inRgb.y, -0.5f), 32.0f), spaceIdx),
+    decodeInputOetfToLinear(fminf(fmaxf(inRgb.z, -0.5f), 32.0f), spaceIdx)
   };
   lin = applyInputGamutToRec709(lin, spaceIdx);
 
@@ -237,14 +271,22 @@ GSF_HOST_DEVICE inline Vec3 applyInputStage(Vec3 inRgb, int32_t spaceIdx, float 
   const float bBal = exp2f(-tempShift * 0.35f + tintShift * 0.14f);
   const float lumaNorm = 0.2126f * rBal + 0.7152f * gBal + 0.0722f * bBal;
 
-  lin.x = fmaxf(0.0f, lin.x * expGain * (rBal / lumaNorm));
-  lin.y = fmaxf(0.0f, lin.y * expGain * (gBal / lumaNorm));
-  lin.z = fmaxf(0.0f, lin.z * expGain * (bBal / lumaNorm));
+  lin.x = fmaxf(0.0f, sanitizeFinite(lin.x * expGain * (rBal / lumaNorm)));
+  lin.y = fmaxf(0.0f, sanitizeFinite(lin.y * expGain * (gBal / lumaNorm)));
+  lin.z = fmaxf(0.0f, sanitizeFinite(lin.z * expGain * (bBal / lumaNorm)));
+
+  if (outScenePeakLin) {
+    *outScenePeakLin = luma709(lin);
+  }
 
   if (spaceIdx == 0) {
     return {linearToDisplayRec709Ch(lin.x), linearToDisplayRec709Ch(lin.y), linearToDisplayRec709Ch(lin.z)};
   }
   return sceneLinearRec709ToDisplayRec709(lin);
+}
+
+GSF_HOST_DEVICE inline Vec3 applyInputStage(Vec3 inRgb, int32_t spaceIdx, float exposureEv, float tempShift, float tintShift) {
+  return applyInputStageWithPeak(inRgb, spaceIdx, exposureEv, tempShift, tintShift, nullptr);
 }
 
 } // namespace gsfilm

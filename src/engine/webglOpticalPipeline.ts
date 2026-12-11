@@ -221,8 +221,7 @@ export class WebGLOpticalPipeline {
     // PASS 2: BLOOM PYRAMID (Karis Extract + 4-Level Downsample + Tent Upsample)
     // =========================================================================
     let bloomTex: WebGLTexture = pingA.texture;
-    let diffuseMip0Tex: WebGLTexture = pingA.texture;
-    if (bloomActive || softFocusActive) {
+    if (bloomActive) {
       const mip0 = this.pool.acquire('bloom_mip_0', w2, h2);
       const mip1 = this.pool.acquire('bloom_mip_1', w4, h4);
       const mip2 = this.pool.acquire('bloom_mip_2', w8, h8);
@@ -236,12 +235,8 @@ export class WebGLOpticalPipeline {
       this.bindTex2D(0, current.texture);
       gl.uniform1i(gl.getUniformLocation(this.progBloomExtract, 'uLinearTex'), 0);
       gl.uniform2f(gl.getUniformLocation(this.progBloomExtract, 'uSrcTexelSize'), 1 / width, 1 / height);
-      gl.uniform1f(
-        gl.getUniformLocation(this.progBloomExtract, 'uThreshold'),
-        bloomActive ? ft.bloomThreshold : 0.35
-      );
+      gl.uniform1f(gl.getUniformLocation(this.progBloomExtract, 'uThreshold'), ft.bloomThreshold);
       this.drawQuadTo(mip0, w2, h2);
-      diffuseMip0Tex = mip0.texture;
 
       if (bloomActive) {
         // 2B. Downsample pyramid W/2 -> W/4 -> W/8 -> W/16
@@ -312,6 +307,35 @@ export class WebGLOpticalPipeline {
     }
 
     // =========================================================================
+    // PASS 3B: DECOUPLED FULL-RANGE OPTICAL DIFFUSION (Pro-Mist, independent of Bloom)
+    // =========================================================================
+    let diffuseTex: WebGLTexture = current.texture;
+    if (softFocusActive) {
+      const diffA = this.pool.acquire('diffuse_half_a', w2, h2);
+      const diffB = this.pool.acquire('diffuse_half_b', w2, h2);
+      // Downsample full linear image (no highlight threshold gate) -> separable soft blur
+      gl.useProgram(this.progBloomDown);
+      this.bindTex2D(0, current.texture);
+      gl.uniform1i(gl.getUniformLocation(this.progBloomDown, 'uTex'), 0);
+      gl.uniform2f(gl.getUniformLocation(this.progBloomDown, 'uSrcTexelSize'), 1 / width, 1 / height);
+      this.drawQuadTo(diffA, w2, h2);
+
+      const diffRadius = Math.max(2.0, Math.min(10.0, w2 * 0.006));
+      gl.useProgram(this.progHalBlur);
+      this.bindTex2D(0, diffA.texture);
+      gl.uniform1i(gl.getUniformLocation(this.progHalBlur, 'uTex'), 0);
+      gl.uniform2f(gl.getUniformLocation(this.progHalBlur, 'uTexelSize'), 1 / w2, 1 / h2);
+      gl.uniform2f(gl.getUniformLocation(this.progHalBlur, 'uAxis'), 1, 0);
+      gl.uniform1f(gl.getUniformLocation(this.progHalBlur, 'uRadiusPx'), diffRadius);
+      this.drawQuadTo(diffB, w2, h2);
+
+      this.bindTex2D(0, diffB.texture);
+      gl.uniform2f(gl.getUniformLocation(this.progHalBlur, 'uAxis'), 0, 1);
+      this.drawQuadTo(diffA, w2, h2);
+      diffuseTex = diffA.texture;
+    }
+
+    // =========================================================================
     // PASS 4: LENS OPTICS (CA + cos^4 Vignette + Diffusion + PCG32 Damage)
     // =========================================================================
     const ca = ft.chromaticAberration ?? 0;
@@ -327,7 +351,7 @@ export class WebGLOpticalPipeline {
     if (opticsActive) {
       gl.useProgram(this.progOptics);
       this.bindTex2D(0, current.texture);
-      this.bindTex2D(1, diffuseMip0Tex);
+      this.bindTex2D(1, diffuseTex);
       gl.uniform1i(gl.getUniformLocation(this.progOptics, 'uLinearTex'), 0);
       gl.uniform1i(gl.getUniformLocation(this.progOptics, 'uDiffuseTex'), 1);
       gl.uniform2f(gl.getUniformLocation(this.progOptics, 'uResolution'), width, height);

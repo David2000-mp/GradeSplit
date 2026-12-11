@@ -375,7 +375,8 @@ export function applyCpuGrainPass(src: FloatRgbImage, ft: FilmTextureSettings): 
     return { width: src.width, height: src.height, data: new Float32Array(src.data) };
   }
   const out = new Float32Array(src.data.length);
-  const pitch = grainPitchForStock(ft.grainStock, ft.grainSize);
+  const resScale = Math.max(0.5, src.height / 1080.0);
+  const pitch = Math.max(0.5, grainPitchForStock(ft.grainStock, ft.grainSize) * resScale);
   const roughness = clamp(ft.grainRoughness ?? 0.5, 0, 1);
   const isoScale = Math.sqrt(clamp(ft.grainIso ?? 250, 50, 3200) / 250);
   const frameIdx = (ft.frameIndex >>> 0) || 1;
@@ -486,10 +487,12 @@ export function applyCpuOpticsPass(
 
       if (softFocus > 0.001 && diffuseHalf) {
         const [dr, dg, db] = sampleBilinear(diffuseHalf, u, v);
-        const mixK = clamp01(softFocus) * 0.45;
-        r += Math.max(0, dr) * 0.28 * mixK;
-        g += Math.max(0, dg) * 0.28 * mixK;
-        b += Math.max(0, db) * 0.28 * mixK;
+        const k = clamp01(softFocus) * 0.34;
+        const hiBoost = 1 + clamp01(luma709(Math.max(0, dr), Math.max(0, dg), Math.max(0, db)) * 1.4) * 0.35;
+        const blend = k * 0.55;
+        r = Math.max(0, r * (1 - blend) + Math.max(0, dr) * (blend * hiBoost));
+        g = Math.max(0, g * (1 - blend) + Math.max(0, dg) * (blend * hiBoost));
+        b = Math.max(0, b * (1 - blend) + Math.max(0, db) * (blend * hiBoost));
       }
 
       if (hasVig) {
