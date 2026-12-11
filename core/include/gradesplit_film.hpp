@@ -234,20 +234,24 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmPrintSceneLinear(
 
   const float Ylin = fmaxf(0.0f, luma709(p));
   const float yDisp = powf(clamp01(Ylin), 1.0f / 2.4f);
+  // Exact profile base split weights (bit-locked to src/engine/filmResponseEngine.ts!)
   const float wSh = powf(1.0f - yDisp, 2.2f) * fminf(1.0f, yDisp * 8.0f);
   const float wHi = powf(yDisp, 2.2f) * fminf(1.0f, (1.0f - yDisp) * 5.0f);
+  // Extended highlight/shadow trim weights so Split-Tone controls tint creamy skies (0.65..0.95) cleanly
+  const float wShTrim = powf(1.0f - yDisp, 2.0f) * fminf(1.0f, yDisp * 8.0f + 0.15f);
+  const float wHiTrim = powf(yDisp, 2.0f) * fminf(1.0f, (1.0f - yDisp) * 12.0f + 0.25f);
 
-  const float shR = pr.shadowSplitRgb[0] + shadowWarm * 0.22f - shadowTint * 0.10f;
-  const float shG = pr.shadowSplitRgb[1] + shadowTint * 0.22f;
-  const float shB = pr.shadowSplitRgb[2] - shadowWarm * 0.22f - shadowTint * 0.10f;
-  const float hiR = pr.highlightSplitRgb[0] + highlightWarm * 0.22f - highlightTint * 0.10f;
-  const float hiG = pr.highlightSplitRgb[1] + highlightTint * 0.22f;
-  const float hiB = pr.highlightSplitRgb[2] - highlightWarm * 0.22f - highlightTint * 0.10f;
+  const float shTrimR = shadowWarm * 0.22f - shadowTint * 0.10f;
+  const float shTrimG = shadowTint * 0.22f;
+  const float shTrimB = -shadowWarm * 0.22f - shadowTint * 0.10f;
+  const float hiTrimR = highlightWarm * 0.22f - highlightTint * 0.10f;
+  const float hiTrimG = highlightTint * 0.22f;
+  const float hiTrimB = -highlightWarm * 0.22f - highlightTint * 0.10f;
 
   Vec3 dDisp = {
-    clamp01(powf(clamp01(p.x), 1.0f / 2.4f) + shR * wSh + hiR * wHi),
-    clamp01(powf(clamp01(p.y), 1.0f / 2.4f) + shG * wSh + hiG * wHi),
-    clamp01(powf(clamp01(p.z), 1.0f / 2.4f) + shB * wSh + hiB * wHi)
+    clamp01(powf(clamp01(p.x), 1.0f / 2.4f) + pr.shadowSplitRgb[0] * wSh + pr.highlightSplitRgb[0] * wHi + shTrimR * wShTrim + hiTrimR * wHiTrim),
+    clamp01(powf(clamp01(p.y), 1.0f / 2.4f) + pr.shadowSplitRgb[1] * wSh + pr.highlightSplitRgb[1] * wHi + shTrimG * wShTrim + hiTrimG * wHiTrim),
+    clamp01(powf(clamp01(p.z), 1.0f / 2.4f) + pr.shadowSplitRgb[2] * wSh + pr.highlightSplitRgb[2] * wHi + shTrimB * wShTrim + hiTrimB * wHiTrim)
   };
   const float sat = pr.saturation * (1.0f + clampf(saturation, -0.5f, 0.5f) * 0.6f);
   dDisp = applySoftSatDisplay(dDisp, sat);
@@ -361,6 +365,16 @@ struct KernelParams {
   float skinProtection = 0.0f;
   float foliageProtection = 0.0f;
   float earthRichness = 0.0f;
+
+  // 6-Hue Subtractive Dye Calibration in OKLCh (0.0 = bypassed for exact legacy parity!)
+  float dyeRedHue = 0.0f;    // deg [-30..+30]
+  float dyeYellowHue = 0.0f; // deg [-30..+30]
+  float dyeGreenHue = 0.0f;  // deg [-30..+30]
+  float dyeCyanHue = 0.0f;   // deg [-30..+30]
+  float dyeBlueHue = 0.0f;   // deg [-35..+35]
+  float dyeBlueSat = 0.0f;   // [-0.5..+0.6]
+  float dyeGreenSat = 0.0f;  // [-0.5..+0.6]
+  float dyeWarmSat = 0.0f;   // [-0.5..+0.6]
 };
 
 // Exact Björn Ottosson Display Rec.709 -> OKLab / OKLCh helpers for semantic skin & foliage guards
@@ -399,8 +413,13 @@ GSF_HOST_DEVICE inline float angleDiffDeg(float a, float b) {
 }
 
 GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
-    Vec3 cGraded, Vec3 cBase, float skinProt, float foliageProt, float earthRich) {
-  if (skinProt <= 0.001f && foliageProt <= 0.001f && earthRich <= 0.001f) {
+    Vec3 cGraded, Vec3 cBase, const KernelParams& p) {
+  const bool hasDye =
+      fabsf(p.dyeRedHue) > 0.05f || fabsf(p.dyeYellowHue) > 0.05f ||
+      fabsf(p.dyeGreenHue) > 0.05f || fabsf(p.dyeCyanHue) > 0.05f ||
+      fabsf(p.dyeBlueHue) > 0.05f || fabsf(p.dyeBlueSat) > 0.002f ||
+      fabsf(p.dyeGreenSat) > 0.002f || fabsf(p.dyeWarmSat) > 0.002f;
+  if (p.skinProtection <= 0.001f && p.foliageProtection <= 0.001f && p.earthRichness <= 0.001f && !hasDye) {
     return cGraded;
   }
   const Vec3 labB = displayRgbToOklab(cBase);
@@ -408,7 +427,7 @@ GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
 
   const float cB = sqrtf(labB.y * labB.y + labB.z * labB.z);
   float cG = sqrtf(labG.y * labG.y + labG.z * labG.z);
-  if (cB < 0.015f && cG < 0.015f) return cGraded;
+  if (cB < 0.012f && cG < 0.012f) return cGraded;
 
   const float radToDeg = 57.2957795f;
   const float degToRad = 0.0174532925f;
@@ -416,31 +435,61 @@ GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
   float hG = atan2f(labG.z, labG.y) * radToDeg;
   float L = labG.x;
 
-  // 1. Skin Tone Protection (OKLCh hue centered ~46 deg, preserves film contrast L while guarding hue/chroma)
-  if (skinProt > 0.001f && cB > 0.020f && labB.x > 0.22f && labB.x < 0.90f) {
+  // 0. 6-Hue Subtractive Dye Calibration (smooth Gaussian OKLCh hue sectors — neutrals remain 100% untouched!)
+  if (hasDye && cG > 0.015f) {
+    const float chrGate = clamp01((cG - 0.015f) / 0.045f);
+    auto hueW = [&](float centerDeg, float sigmaDeg) -> float {
+      const float d = angleDiffDeg(hG, centerDeg);
+      return expf(-(d * d) / (2.0f * sigmaDeg * sigmaDeg));
+    };
+    const float wR = hueW(28.0f, 24.0f);
+    const float wY = hueW(92.0f, 24.0f);
+    const float wG = hueW(142.0f, 26.0f);
+    const float wC = hueW(198.0f, 26.0f);
+    const float wB = hueW(256.0f, 30.0f);
+
+    const float hueShift =
+        wR * p.dyeRedHue + wY * p.dyeYellowHue + wG * p.dyeGreenHue +
+        wC * p.dyeCyanHue + wB * p.dyeBlueHue;
+    hG += hueShift * chrGate;
+
+    const float satTrim =
+        (wB + wC * 0.7f) * p.dyeBlueSat +
+        (wG + wY * 0.55f) * p.dyeGreenSat +
+        (wR + wY * 0.45f) * p.dyeWarmSat;
+    if (fabsf(satTrim) > 0.002f) {
+      const float mult = clampf(1.0f + satTrim * chrGate, 0.40f, 1.65f);
+      cG *= mult;
+      // Subtractive dye density coupling: more dye chroma subtly deepens luminance like real film!
+      if (satTrim > 0.0f) {
+        L *= (1.0f - clampf(satTrim * cG * 0.22f * chrGate, 0.0f, 0.08f));
+      }
+    }
+  }
+
+  // 1. Skin Tone Protection (OKLCh hue centered ~46 deg — applied AFTER dye shifts so faces stay pristine!)
+  if (p.skinProtection > 0.001f && cB > 0.020f && labB.x > 0.22f && labB.x < 0.90f) {
     const float dh = angleDiffDeg(hB, 46.0f);
     const float wHue = expf(-(dh * dh) / (2.0f * 16.0f * 16.0f));
     const float wChr = clamp01((cB - 0.020f) / 0.035f) * clamp01((0.18f - cB) / 0.06f);
     const float wLum = clamp01((labB.x - 0.22f) / 0.14f) * clamp01((0.92f - labB.x) / 0.12f);
-    const float wSkin = wHue * wChr * wLum * clamp01(skinProt);
+    const float wSkin = wHue * wChr * wLum * clamp01(p.skinProtection);
     if (wSkin > 0.002f) {
-      // Pull hue smoothly back toward natural base skin hue & prevent orange/neon oversaturation
-      hG += angleDiffDeg(hB, hG) * (wSkin * 0.78f);
+      hG += angleDiffDeg(hB, hG) * (wSkin * 0.80f);
       const float maxSafeC = fmaxf(cB * 1.12f, 0.065f);
       if (cG > maxSafeC) {
-        cG = cG + (maxSafeC - cG) * (wSkin * 0.72f);
+        cG = cG + (maxSafeC - cG) * (wSkin * 0.74f);
       }
     }
   }
 
   // 2. Foliage Protection (tames fluorescent digital yellow-greens into deep cinematic forest greens)
-  if (foliageProt > 0.001f && cG > 0.030f && L > 0.15f && L < 0.88f) {
+  if (p.foliageProtection > 0.001f && cG > 0.030f && L > 0.15f && L < 0.88f) {
     const float dh = angleDiffDeg(hG, 134.0f);
     const float wHue = expf(-(dh * dh) / (2.0f * 22.0f * 22.0f));
     const float wChr = clamp01((cG - 0.030f) / 0.055f);
-    const float wVeg = wHue * wChr * clamp01(foliageProt);
+    const float wVeg = wHue * wChr * clamp01(p.foliageProtection);
     if (wVeg > 0.002f) {
-      // Gently steer electric lime (<135 deg) slightly deeper emerald (+5 deg) and cap neon chroma
       if (hG < 138.0f && hG > 95.0f) {
         hG += (138.0f - hG) * 0.14f * wVeg;
       }
@@ -451,11 +500,11 @@ GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
   }
 
   // 3. Earth Richness (adds organic subtractive depth to wood, soil, stone, and warm golden browns)
-  if (earthRich > 0.001f && cG > 0.025f && L > 0.16f && L < 0.74f) {
+  if (p.earthRichness > 0.001f && cG > 0.025f && L > 0.16f && L < 0.74f) {
     const float dh = angleDiffDeg(hG, 78.0f);
     const float wHue = expf(-(dh * dh) / (2.0f * 15.0f * 15.0f));
     const float wChr = clamp01((cG - 0.025f) / 0.04f) * clamp01((0.18f - cG) / 0.06f);
-    const float wEarth = wHue * wChr * clamp01(earthRich);
+    const float wEarth = wHue * wChr * clamp01(p.earthRichness);
     if (wEarth > 0.002f) {
       cG *= (1.0f + 0.14f * wEarth);
       L *= (1.0f - 0.035f * wEarth);
@@ -605,10 +654,8 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
     };
   }
 
-  // 7. Semantic OKLCh Skin Protection, Foliage Control & Earth Richness
-  if (p.skinProtection > 0.001f || p.foliageProtection > 0.001f || p.earthRichness > 0.001f) {
-    c = applySemanticOklchGuards(c, cBase, p.skinProtection, p.foliageProtection, p.earthRichness);
-  }
+  // 7. 6-Hue Subtractive Dye Calibration + Semantic OKLCh Skin/Foliage/Earth Protection
+  c = applySemanticOklchGuards(c, cBase, p);
 
   // Return display-linear RGB ready for the Linear Optical Engine (Halation, Bloom, Optics, Grain).
   // Preserve extended HDR specular headroom (> 1.0) for genuinely super-white Log/HDR light sources

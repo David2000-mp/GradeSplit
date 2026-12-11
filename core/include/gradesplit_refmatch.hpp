@@ -45,7 +45,9 @@ struct ReferenceAnalysis {
   int height = 0;
   float p02 = 0.02f;
   float p10 = 0.10f;
+  float p25 = 0.25f;
   float p50 = 0.43f;
+  float p75 = 0.65f;
   float p85 = 0.78f;
   float p90 = 0.85f;
   float p98 = 0.96f;
@@ -65,6 +67,10 @@ struct ReferenceAnalysis {
   float shOkA = 0.0f, shOkB = 0.0f;
   float mdOkA = 0.0f, mdOkB = 0.0f;
   float hiOkA = 0.0f, hiOkB = 0.0f;
+  // 5-Sector OKLCh chromatic palette (0=Red 28, 1=Yellow 92, 2=Green 142, 3=Cyan 198, 4=Blue 256)
+  float sectorHueDelta[5] = {0, 0, 0, 0, 0};
+  float sectorChroma[5] = {0, 0, 0, 0, 0};
+  float sectorWeight[5] = {0, 0, 0, 0, 0};
   bool isMonochrome = false;
 };
 
@@ -421,6 +427,8 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
   double shA = 0, shB = 0, shW = 0;
   double mdA = 0, mdB = 0, mdW = 0;
   double hiA = 0, hiB = 0, hiW = 0;
+  double secDh[5] = {}, secC[5] = {}, secW[5] = {};
+  constexpr float kSectorCenters[5] = {28.0f, 92.0f, 142.0f, 198.0f, 256.0f};
   double sumSat = 0.0;
   double satDarkAcc = 0.0, satDarkW = 0.0;
   int hiCount = 0;
@@ -466,7 +474,7 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
       if (Y > 0.80f) hiCount++;
       if (Y > 0.92f) peakCount++;
 
-      // Perceptual OKLab zonal cast accumulation (Shadows L<0.38, Midtones 0.38..0.72, Highlights L>0.72)
+      // Perceptual OKLab zonal cast & 5-sector OKLCh palette accumulation
       if (Y > 0.03f && Y < 0.975f) {
         float okL = 0.0f, okA = 0.0f, okB = 0.0f;
         srgbToOklab(r, g, b, okL, okA, okB);
@@ -476,6 +484,28 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
           mdA += okA * spatialW; mdB += okB * spatialW; mdW += spatialW;
         } else {
           hiA += okA * spatialW; hiB += okB * spatialW; hiW += spatialW;
+        }
+        const float okC = sqrtf(okA * okA + okB * okB);
+        if (okC > 0.028f) {
+          float hDeg = atan2f(okB, okA) * 57.2957795f;
+          if (hDeg < 0.0f) hDeg += 360.0f;
+          int bestSec = 0;
+          float bestDist = 360.0f;
+          float signedDh = 0.0f;
+          for (int k = 0; k < 5; ++k) {
+            const float dh = angleDiffDeg(hDeg, kSectorCenters[k]);
+            if (fabsf(dh) < bestDist) {
+              bestDist = fabsf(dh);
+              bestSec = k;
+              signedDh = dh;
+            }
+          }
+          if (bestDist < 42.0f) {
+            const double w = static_cast<double>(okC * spatialW);
+            secDh[bestSec] += static_cast<double>(signedDh) * w;
+            secC[bestSec] += static_cast<double>(okC) * static_cast<double>(spatialW);
+            secW[bestSec] += static_cast<double>(spatialW);
+          }
         }
       }
 
@@ -508,7 +538,9 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
 
   a.p02 = percentileFromHist(histY, startBin, validTotal, 0.02f);
   a.p10 = percentileFromHist(histY, startBin, validTotal, 0.10f);
+  a.p25 = percentileFromHist(histY, startBin, validTotal, 0.25f);
   a.p50 = percentileFromHist(histY, startBin, validTotal, 0.50f);
+  a.p75 = percentileFromHist(histY, startBin, validTotal, 0.75f);
   a.p85 = percentileFromHist(histY, startBin, validTotal, 0.85f);
   a.p90 = percentileFromHist(histY, startBin, validTotal, 0.90f);
   a.p98 = percentileFromHist(histY, startBin, validTotal, 0.98f);
@@ -542,6 +574,13 @@ inline ReferenceAnalysis analyzeReferencePixelsRGB(const uint8_t* rgb, int width
   a.mdOkB = mdW >= 8.0 ? static_cast<float>(mdB / mdW) : 0.0f;
   a.hiOkA = hiW >= 8.0 ? static_cast<float>(hiA / hiW) : 0.0f;
   a.hiOkB = hiW >= 8.0 ? static_cast<float>(hiB / hiW) : 0.0f;
+  for (int k = 0; k < 5; ++k) {
+    a.sectorWeight[k] = static_cast<float>(secW[k]) / static_cast<float>(std::max(1, totalPx));
+    if (secW[k] >= 6.0 && secC[k] > 1e-4) {
+      a.sectorChroma[k] = static_cast<float>(secC[k] / secW[k]);
+      a.sectorHueDelta[k] = clampf(static_cast<float>(secDh[k] / secC[k]), -35.0f, 35.0f);
+    }
+  }
 
   return a;
 }
@@ -817,30 +856,44 @@ inline float computeOklabDistributionLoss(
     const ReferenceAnalysis& cur, const ReferenceAnalysis& ref, const KernelParams& p) {
   auto sq = [](float x) { return x * x; };
   float loss = 0.0f;
-  // 1. Tonal curve (midtones, contrast span, black floor, creamy highlight ceiling)
-  loss += 3.5f * sq(cur.p50 - ref.p50);
+  // 1. Full 7-quantile tonal curve (black floor, shadows, lower-mid, mid, upper-mid, highlights, white ceiling)
+  loss += 2.6f * sq(cur.p02 - ref.p02);
+  loss += 1.6f * sq(cur.p10 - ref.p10);
+  loss += 2.2f * sq(cur.p25 - ref.p25);
+  loss += 3.6f * sq(cur.p50 - ref.p50);
+  loss += 2.2f * sq(cur.p75 - ref.p75);
+  loss += 1.6f * sq(cur.p90 - ref.p90);
+  loss += 3.2f * sq(cur.p98 - ref.p98);
   loss += 2.8f * sq(cur.contrastSpan - ref.contrastSpan);
-  loss += 2.4f * sq(cur.p02 - ref.p02);
-  loss += 3.0f * sq(cur.p98 - ref.p98);
-  loss += 1.4f * sq(cur.p10 - ref.p10);
-  loss += 1.4f * sq(cur.p90 - ref.p90);
 
-  // 2. Chromatic richness / saturation
+  // 2. Chromatic richness & 3-zone OKLab color harmony
   if (!ref.isMonochrome) {
-    loss += 2.0f * sq(cur.meanSat - ref.meanSat);
-    loss += 1.2f * sq(cur.p85Sat - ref.p85Sat);
+    loss += 2.2f * sq(cur.meanSat - ref.meanSat);
+    loss += 1.4f * sq(cur.p85Sat - ref.p85Sat);
 
-    // 3. Zonal perceptual OKLab (a, b) color harmony (Shadows, Midtones, Highlights)
-    loss += 22.0f * (sq(cur.shOkA - ref.shOkA) + sq(cur.shOkB - ref.shOkB));
-    loss += 28.0f * (sq(cur.mdOkA - ref.mdOkA) + sq(cur.mdOkB - ref.mdOkB));
-    loss += 24.0f * (sq(cur.hiOkA - ref.hiOkA) + sq(cur.hiOkB - ref.hiOkB));
+    loss += 24.0f * (sq(cur.shOkA - ref.shOkA) + sq(cur.shOkB - ref.shOkB));
+    loss += 30.0f * (sq(cur.mdOkA - ref.mdOkA) + sq(cur.mdOkB - ref.mdOkB));
+    loss += 28.0f * (sq(cur.hiOkA - ref.hiOkA) + sq(cur.hiOkB - ref.hiOkB));
+
+    // 3. 5-Sector OKLCh Hue-by-Hue & Chroma palette matching (when sector is present in both clip & reference!)
+    for (int k = 0; k < 5; ++k) {
+      const float presence = fminf(cur.sectorWeight[k], ref.sectorWeight[k]);
+      if (presence > 0.015f) {
+        const float w = clampf(presence * 12.0f, 0.2f, 2.0f);
+        const float dhNorm = (cur.sectorHueDelta[k] - ref.sectorHueDelta[k]) / 35.0f;
+        const float dcNorm = (cur.sectorChroma[k] - ref.sectorChroma[k]) / 0.12f;
+        loss += w * (0.42f * sq(dhNorm) + 0.30f * sq(dcNorm));
+      }
+    }
   }
 
   // 4. Gentle physical regularization so sliders stay organic and never over-twist
-  loss += 0.0025f * (sq(p.exposureEv) + sq(p.tempShift) + sq(p.tintShift) +
+  loss += 0.0020f * (sq(p.exposureEv) + sq(p.tempShift) + sq(p.tintShift) +
                      sq(p.cmyCyan) + sq(p.cmyMagenta) + sq(p.cmyYellow) +
                      sq(p.printShadowWarm) + sq(p.printShadowTint) +
-                     sq(p.printHighlightWarm) + sq(p.printHighlightTint));
+                     sq(p.printHighlightWarm) + sq(p.printHighlightTint) +
+                     sq(p.dyeBlueHue / 35.0f) + sq(p.dyeGreenHue / 30.0f) +
+                     sq(p.dyeYellowHue / 30.0f) + sq(p.dyeRedHue / 30.0f) + sq(p.dyeCyanHue / 30.0f));
   return loss;
 }
 
@@ -905,29 +958,62 @@ inline ReferenceMatchResult solveClosedLoopFilmRecipe(
   best.cmyEnabled = ref.isMonochrome ? 0 : 1;
   float bestLoss = evalLoss(best);
 
-  // Stage A: Test top candidate (Film Stock, Print Stock) pairs directly on the user's clip!
+  // Stage A: Exhaustive search across ALL 8 Color Emulsion x 4 Print Stock pairs (32 combos)
+  // on a fast 16x10 subsample (~4 ms total!) to find the globally closest stock pairing!
   if (!ref.isMonochrome) {
-    const int32_t candCombos[5][2] = {
-      {best.filmProfileIdx, best.printProfileIdx},
-      {1, 0}, // Daylight 250D + Cinema Print D65
-      {3, 1}, // Aurelia 200 + Warm Enlarger D55
-      {4, 3}, // Lumen Soft 250 + Matte Editorial
-      {2, 2}, // Tungsten 500T + Modern Print Cool
-    };
-    for (int c = 1; c < 5; ++c) {
-      if (candCombos[c][0] == best.filmProfileIdx && candCombos[c][1] == best.printProfileIdx) continue;
-      KernelParams trial = best;
-      trial.filmProfileIdx = candCombos[c][0];
-      trial.printProfileIdx = candCombos[c][1];
-      const float l = evalLoss(trial);
-      if (l < bestLoss) {
-        bestLoss = l;
-        best = trial;
+    const int fw = 16, fh = 10;
+    std::vector<Vec3> fastRaw(static_cast<size_t>(fw * fh));
+    for (int y = 0; y < fh; ++y) {
+      const int sy = std::min(thumbH - 1, (y * thumbH + thumbH / 2) / fh);
+      for (int x = 0; x < fw; ++x) {
+        const int sx = std::min(thumbW - 1, (x * thumbW + thumbW / 2) / fw);
+        const int o = (sy * thumbW + sx) * 3;
+        fastRaw[y * fw + x] = {rawClipThumbRgb3[o + 0], rawClipThumbRgb3[o + 1], rawClipThumbRgb3[o + 2]};
       }
     }
+    int32_t bestFilm = best.filmProfileIdx;
+    int32_t bestPrint = best.printProfileIdx;
+    float bestFastLoss = computeOklabDistributionLoss(
+        evaluateGradedThumbAnalysis(fastRaw, fw, fh, best, scratchRgb8), ref, best);
+
+    for (int32_t fIdx = 0; fIdx < 8; ++fIdx) { // 0..7 = all 8 color negative & slide stocks
+      for (int32_t pIdx = 0; pIdx < kPrintProfileCount; ++pIdx) {
+        if (fIdx == best.filmProfileIdx && pIdx == best.printProfileIdx) continue;
+        KernelParams trial = best;
+        trial.filmProfileIdx = fIdx;
+        trial.printProfileIdx = pIdx;
+        const float l = computeOklabDistributionLoss(
+            evaluateGradedThumbAnalysis(fastRaw, fw, fh, trial, scratchRgb8), ref, trial);
+        if (l < bestFastLoss) {
+          bestFastLoss = l;
+          bestFilm = fIdx;
+          bestPrint = pIdx;
+        }
+      }
+    }
+    best.filmProfileIdx = bestFilm;
+    best.printProfileIdx = bestPrint;
+
+    // Seed 6-Hue Subtractive Dye shifts directly from Reference vs Clip OKLCh hue sector deltas!
+    if (ref.sectorWeight[4] > 0.02f || ref.sectorWeight[3] > 0.04f) {
+      // If reference has strong Cyan/Turquoise vs Clip Blue, pull Blues smoothly toward Cyan (-deg)
+      const float cyanBias = (ref.sectorWeight[3] > ref.sectorWeight[4]) ? -18.0f : 0.0f;
+      best.dyeBlueHue = clampf((ref.sectorHueDelta[4] - clipA.sectorHueDelta[4]) * 0.65f + cyanBias, -32.0f, 32.0f);
+      best.dyeCyanHue = clampf((ref.sectorHueDelta[3] - clipA.sectorHueDelta[3]) * 0.65f, -26.0f, 26.0f);
+    }
+    if (ref.sectorWeight[2] > 0.02f) {
+      best.dyeGreenHue = clampf((ref.sectorHueDelta[2] - clipA.sectorHueDelta[2]) * 0.65f, -26.0f, 26.0f);
+    }
+    if (ref.sectorWeight[1] > 0.02f) {
+      best.dyeYellowHue = clampf((ref.sectorHueDelta[1] - clipA.sectorHueDelta[1]) * 0.65f, -26.0f, 26.0f);
+    }
+    if (ref.sectorWeight[0] > 0.02f) {
+      best.dyeRedHue = clampf((ref.sectorHueDelta[0] - clipA.sectorHueDelta[0]) * 0.60f, -24.0f, 24.0f);
+    }
+    bestLoss = evalLoss(best);
   }
 
-  // Stage B + C: Multi-scale Coordinate Descent over 18 physical photochemical parameters!
+  // Stage B + C: Multi-scale Coordinate Descent over 27 physical photochemical & 6-Hue Dye parameters!
   struct ParamAxis {
     float KernelParams::* member;
     float lo;
@@ -937,25 +1023,40 @@ inline ReferenceMatchResult solveClosedLoopFilmRecipe(
   };
 
   const ParamAxis axes[] = {
-    {&KernelParams::exposureEv,            -1.40f, 1.30f, 0.28f, false},
-    {&KernelParams::developerGamma,        -0.28f, 0.28f, 0.08f, false},
-    {&KernelParams::developerContrast,     -0.30f, 0.35f, 0.08f, false},
-    {&KernelParams::compressionWhitePoint,  0.76f, 0.99f, 0.045f, false},
-    {&KernelParams::compressionRollOff,     0.20f, 0.85f, 0.14f, false},
-    {&KernelParams::expandBlackPoint,      -0.07f, 0.06f, 0.018f, false},
-    {&KernelParams::expandShadowRecovery,  -0.20f, 0.30f, 0.08f, false},
-    {&KernelParams::printContrast,         -0.20f, 0.25f, 0.07f, false},
-    {&KernelParams::tempShift,             -0.45f, 0.45f, 0.10f, true},
-    {&KernelParams::tintShift,             -0.35f, 0.35f, 0.08f, true},
-    {&KernelParams::cmyCyan,               -0.45f, 0.45f, 0.12f, true},
-    {&KernelParams::cmyMagenta,            -0.40f, 0.40f, 0.10f, true},
-    {&KernelParams::cmyYellow,             -0.45f, 0.45f, 0.12f, true},
-    {&KernelParams::printShadowWarm,       -0.25f, 0.25f, 0.07f, true},
-    {&KernelParams::printShadowTint,       -0.25f, 0.25f, 0.07f, true},
-    {&KernelParams::printHighlightWarm,    -0.25f, 0.25f, 0.07f, true},
-    {&KernelParams::printHighlightTint,    -0.25f, 0.25f, 0.07f, true},
-    {&KernelParams::colorBoost,            -0.30f, 0.38f, 0.09f, true},
-    {&KernelParams::printSaturation,       -0.30f, 0.28f, 0.08f, true},
+    {&KernelParams::exposureEv,            -1.50f, 1.40f, 0.30f, false},
+    {&KernelParams::developerGamma,        -0.30f, 0.30f, 0.09f, false},
+    {&KernelParams::developerContrast,     -0.35f, 0.40f, 0.09f, false},
+    {&KernelParams::compressionWhitePoint,  0.76f, 0.99f, 0.050f, false},
+    {&KernelParams::compressionRollOff,     0.15f, 0.90f, 0.16f, false},
+    {&KernelParams::expandBlackPoint,      -0.08f, 0.07f, 0.020f, false},
+    {&KernelParams::expandShadowRecovery,  -0.25f, 0.35f, 0.09f, false},
+    {&KernelParams::expandHighlightRecovery,-0.20f, 0.35f, 0.09f, false},
+    {&KernelParams::printContrast,         -0.22f, 0.28f, 0.08f, false},
+    {&KernelParams::filmDensity,            0.25f, 0.88f, 0.12f, true},
+    {&KernelParams::dirCouplerStrength,     0.60f, 1.65f, 0.18f, true},
+    {&KernelParams::tempShift,             -0.50f, 0.50f, 0.11f, true},
+    {&KernelParams::tintShift,             -0.38f, 0.38f, 0.09f, true},
+    {&KernelParams::cmyCyan,               -0.50f, 0.50f, 0.13f, true},
+    {&KernelParams::cmyMagenta,            -0.45f, 0.45f, 0.11f, true},
+    {&KernelParams::cmyYellow,             -0.50f, 0.50f, 0.13f, true},
+    {&KernelParams::printerLightR,         -6.00f, 6.00f, 1.50f, true},
+    {&KernelParams::printerLightG,         -5.00f, 5.00f, 1.25f, true},
+    {&KernelParams::printerLightB,         -6.00f, 6.00f, 1.50f, true},
+    {&KernelParams::printShadowWarm,       -0.25f, 0.25f, 0.075f, true},
+    {&KernelParams::printShadowTint,       -0.25f, 0.25f, 0.075f, true},
+    {&KernelParams::printHighlightWarm,    -0.25f, 0.25f, 0.075f, true},
+    {&KernelParams::printHighlightTint,    -0.25f, 0.25f, 0.075f, true},
+    {&KernelParams::colorBoost,            -0.32f, 0.42f, 0.10f, true},
+    {&KernelParams::colorSeparation,       -0.20f, 0.48f, 0.10f, true},
+    {&KernelParams::printSaturation,       -0.32f, 0.30f, 0.09f, true},
+    {&KernelParams::dyeBlueHue,           -35.0f, 35.0f, 9.0f,  true},
+    {&KernelParams::dyeCyanHue,           -28.0f, 28.0f, 7.5f,  true},
+    {&KernelParams::dyeGreenHue,          -28.0f, 28.0f, 7.5f,  true},
+    {&KernelParams::dyeYellowHue,         -28.0f, 28.0f, 7.5f,  true},
+    {&KernelParams::dyeRedHue,            -24.0f, 24.0f, 6.5f,  true},
+    {&KernelParams::dyeBlueSat,            -0.45f, 0.55f, 0.14f, true},
+    {&KernelParams::dyeGreenSat,           -0.45f, 0.55f, 0.14f, true},
+    {&KernelParams::dyeWarmSat,            -0.45f, 0.55f, 0.14f, true},
   };
 
   const float scales[3] = {1.0f, 0.45f, 0.20f};

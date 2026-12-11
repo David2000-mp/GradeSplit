@@ -21,7 +21,15 @@
     { "key": "print.shadowWarm", "ofxId": "gsf_prt_sh_warm", "type": "float", "label": "Print Shadow Warm/Cool", "description": "Physical print shadow split warm/cool trim (-0.25..+0.25)." },
     { "key": "print.shadowTint", "ofxId": "gsf_prt_sh_tint", "type": "float", "label": "Print Shadow Green/Magenta", "description": "Physical print shadow split green/magenta trim (-0.25..+0.25)." },
     { "key": "print.highlightWarm", "ofxId": "gsf_prt_hi_warm", "type": "float", "label": "Print Highlight Warm/Cool", "description": "Physical print highlight split warm/cool trim (-0.25..+0.25)." },
-    { "key": "print.highlightTint", "ofxId": "gsf_prt_hi_tint", "type": "float", "label": "Print Highlight Green/Magenta", "description": "Physical print highlight split green/magenta trim (-0.25..+0.25)." }
+    { "key": "print.highlightTint", "ofxId": "gsf_prt_hi_tint", "type": "float", "label": "Print Highlight Green/Magenta", "description": "Physical print highlight split green/magenta trim (-0.25..+0.25)." },
+    { "key": "dye.redHue", "ofxId": "gsf_dye_r_hue", "type": "float", "label": "Red Hue Shift (deg)", "description": "Subtractive OKLCh Red dye hue rotation (-30..+30 deg)." },
+    { "key": "dye.yellowHue", "ofxId": "gsf_dye_y_hue", "type": "float", "label": "Yellow/Amber Hue Shift (deg)", "description": "Subtractive OKLCh Yellow/Gold dye hue rotation (-30..+30 deg)." },
+    { "key": "dye.greenHue", "ofxId": "gsf_dye_g_hue", "type": "float", "label": "Green/Foliage Hue Shift (deg)", "description": "Subtractive OKLCh Green dye hue rotation (-30..+30 deg)." },
+    { "key": "dye.cyanHue", "ofxId": "gsf_dye_c_hue", "type": "float", "label": "Cyan/Teal Hue Shift (deg)", "description": "Subtractive OKLCh Cyan dye hue rotation (-30..+30 deg)." },
+    { "key": "dye.blueHue", "ofxId": "gsf_dye_b_hue", "type": "float", "label": "Blue/Sky Hue Shift (deg)", "description": "Subtractive OKLCh Blue dye hue rotation (-35..+35 deg)." },
+    { "key": "dye.blueSat", "ofxId": "gsf_dye_b_sat", "type": "float", "label": "Blue/Cyan Chroma Trim", "description": "Subtractive OKLCh Blue/Cyan chroma trim (-0.5..+0.6)." },
+    { "key": "dye.greenSat", "ofxId": "gsf_dye_g_sat", "type": "float", "label": "Green/Yellow Chroma Trim", "description": "Subtractive OKLCh Green/Yellow chroma trim (-0.5..+0.6)." },
+    { "key": "dye.warmSat", "ofxId": "gsf_dye_w_sat", "type": "float", "label": "Red/Amber Chroma Trim", "description": "Subtractive OKLCh Red/Amber chroma trim (-0.5..+0.6)." }
   ],
   "sections": [
     { "id": "input", "label": "Input", "order": 1, "description": "Color space decode, working space, and scene exposure/white balance." },

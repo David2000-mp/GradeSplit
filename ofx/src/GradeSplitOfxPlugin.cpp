@@ -323,10 +323,18 @@ public:
     m_GateWeave = fetchDoubleParam(gsfilm::kParam_OPTICS_GATEWEAVE);
     m_SoftFocus = fetchDoubleParam(gsfilm::kParam_OPTICS_SOFTFOCUS);
 
-    // Semantic OKLCh Protection
+    // Semantic OKLCh Protection & 6-Hue Subtractive Dye Calibration
     m_SkinProt = fetchDoubleParam(gsfilm::kParam_MASKS_SKINPROTECTION);
     m_FoliageProt = fetchDoubleParam(gsfilm::kParam_MASKS_FOLIAGEPROTECTION);
     m_EarthRich = fetchDoubleParam(gsfilm::kParam_MASKS_EARTHRICHNESS);
+    m_DyeRedHue = fetchDoubleParam(gsfilm::kParam_DYE_REDHUE);
+    m_DyeYellowHue = fetchDoubleParam(gsfilm::kParam_DYE_YELLOWHUE);
+    m_DyeGreenHue = fetchDoubleParam(gsfilm::kParam_DYE_GREENHUE);
+    m_DyeCyanHue = fetchDoubleParam(gsfilm::kParam_DYE_CYANHUE);
+    m_DyeBlueHue = fetchDoubleParam(gsfilm::kParam_DYE_BLUEHUE);
+    m_DyeBlueSat = fetchDoubleParam(gsfilm::kParam_DYE_BLUESAT);
+    m_DyeGreenSat = fetchDoubleParam(gsfilm::kParam_DYE_GREENSAT);
+    m_DyeWarmSat = fetchDoubleParam(gsfilm::kParam_DYE_WARMSAT);
   }
 
   ~GradeSplitFilmEffect() override {
@@ -419,6 +427,14 @@ public:
     m_SkinProt->setValue(static_cast<double>(r.skinProtection));
     m_FoliageProt->setValue(static_cast<double>(r.foliageProtection));
     m_EarthRich->setValue(static_cast<double>(r.earthRichness));
+    m_DyeRedHue->setValue(static_cast<double>(r.dyeRedHue));
+    m_DyeYellowHue->setValue(static_cast<double>(r.dyeYellowHue));
+    m_DyeGreenHue->setValue(static_cast<double>(r.dyeGreenHue));
+    m_DyeCyanHue->setValue(static_cast<double>(r.dyeCyanHue));
+    m_DyeBlueHue->setValue(static_cast<double>(r.dyeBlueHue));
+    m_DyeBlueSat->setValue(static_cast<double>(r.dyeBlueSat));
+    m_DyeGreenSat->setValue(static_cast<double>(r.dyeGreenSat));
+    m_DyeWarmSat->setValue(static_cast<double>(r.dyeWarmSat));
     endEditBlock();
   }
 
@@ -585,6 +601,14 @@ public:
     kp.skinProtection = static_cast<float>(m_SkinProt->getValueAtTime(t));
     kp.foliageProtection = static_cast<float>(m_FoliageProt->getValueAtTime(t));
     kp.earthRichness = static_cast<float>(m_EarthRich->getValueAtTime(t));
+    kp.dyeRedHue = static_cast<float>(m_DyeRedHue->getValueAtTime(t));
+    kp.dyeYellowHue = static_cast<float>(m_DyeYellowHue->getValueAtTime(t));
+    kp.dyeGreenHue = static_cast<float>(m_DyeGreenHue->getValueAtTime(t));
+    kp.dyeCyanHue = static_cast<float>(m_DyeCyanHue->getValueAtTime(t));
+    kp.dyeBlueHue = static_cast<float>(m_DyeBlueHue->getValueAtTime(t));
+    kp.dyeBlueSat = static_cast<float>(m_DyeBlueSat->getValueAtTime(t));
+    kp.dyeGreenSat = static_cast<float>(m_DyeGreenSat->getValueAtTime(t));
+    kp.dyeWarmSat = static_cast<float>(m_DyeWarmSat->getValueAtTime(t));
     return kp;
   }
 
@@ -604,7 +628,10 @@ public:
         (p.halationEnabled && p.halationAmount > 0.001f) || (p.bloomEnabled && p.bloomAmount > 0.001f) ||
         (p.vignetteEnabled && fabsf(p.vignetteExposure) > 0.002f) ||
         p.chromaticAberration > 0.001f || p.softFocus > 0.001f || p.damageEnabled ||
-        p.skinProtection > 0.001f || p.foliageProtection > 0.001f || p.earthRichness > 0.001f;
+        p.skinProtection > 0.001f || p.foliageProtection > 0.001f || p.earthRichness > 0.001f ||
+        fabsf(p.dyeRedHue) > 0.05f || fabsf(p.dyeYellowHue) > 0.05f || fabsf(p.dyeGreenHue) > 0.05f ||
+        fabsf(p.dyeCyanHue) > 0.05f || fabsf(p.dyeBlueHue) > 0.05f || fabsf(p.dyeBlueSat) > 0.002f ||
+        fabsf(p.dyeGreenSat) > 0.002f || fabsf(p.dyeWarmSat) > 0.002f;
     if (!anyActive) {
       identityClip = m_SrcClip;
       identityTime = args.time;
@@ -749,6 +776,14 @@ private:
   DoubleParam* m_SkinProt;
   DoubleParam* m_FoliageProt;
   DoubleParam* m_EarthRich;
+  DoubleParam* m_DyeRedHue;
+  DoubleParam* m_DyeYellowHue;
+  DoubleParam* m_DyeGreenHue;
+  DoubleParam* m_DyeCyanHue;
+  DoubleParam* m_DyeBlueHue;
+  DoubleParam* m_DyeBlueSat;
+  DoubleParam* m_DyeGreenSat;
+  DoubleParam* m_DyeWarmSat;
 
   std::mutex m_ThumbMtx;
   std::vector<float> m_ClipThumbRgb3;
@@ -976,13 +1011,21 @@ public:
     addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_SOFTFOCUS, "Optical Diffusion (Pro-Mist)", "Soft diffuse micro-veil", 0.10, 0.0, 1.0, 0.01);
     addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_GATEWEAVE, "Gate Weave", "Deterministic PCG32 sub-pixel weave", 0.04, 0.0, 1.0, 0.01);
 
-    // 9. SKIN & FOLIAGE PROTECTION (OKLCh Semantic Guards)
+    // 9. SKIN, FOLIAGE & 6-HUE SUBTRACTIVE DYE (OKLCh)
     GroupParamDescriptor* gMsk = desc.defineGroupParam("grp_masks");
-    gMsk->setLabels("9. Skin & Foliage Protection (OKLCh)", "9. Protection", "Protection");
+    gMsk->setLabels("9. Skin, Foliage & 6-Hue Dye (OKLCh)", "9. Dye & Masks", "Dye & Masks");
     gMsk->setOpen(false);
     addDouble(desc, page, gMsk, gsfilm::kParam_MASKS_SKINPROTECTION, "Skin Tone Protection", "Preserves natural OKLCh skin hue & chroma", 0.45, 0.0, 1.0, 0.01);
     addDouble(desc, page, gMsk, gsfilm::kParam_MASKS_FOLIAGEPROTECTION, "Foliage Control", "Tames fluorescent digital greens into filmic foliage", 0.40, 0.0, 1.0, 0.01);
     addDouble(desc, page, gMsk, gsfilm::kParam_MASKS_EARTHRICHNESS, "Earth & Wood Richness", "Adds organic subtractive depth to earth/amber tones", 0.25, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_REDHUE, "Red Dye Hue (deg)", "Subtractive OKLCh Red hue rotation", 0.0, -30.0, 30.0, 0.5);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_YELLOWHUE, "Yellow/Gold Dye Hue (deg)", "Subtractive OKLCh Yellow/Amber hue rotation", 0.0, -30.0, 30.0, 0.5);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_GREENHUE, "Green/Foliage Dye Hue (deg)", "Subtractive OKLCh Green hue rotation", 0.0, -30.0, 30.0, 0.5);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_CYANHUE, "Cyan/Teal Dye Hue (deg)", "Subtractive OKLCh Cyan hue rotation", 0.0, -30.0, 30.0, 0.5);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_BLUEHUE, "Blue/Sky Dye Hue (deg)", "Subtractive OKLCh Blue hue rotation (negative -> turquoise)", 0.0, -35.0, 35.0, 0.5);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_BLUESAT, "Blue/Cyan Dye Chroma", "Subtractive OKLCh Blue/Cyan chroma trim", 0.0, -0.5, 0.6, 0.01);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_GREENSAT, "Green/Yellow Dye Chroma", "Subtractive OKLCh Green/Yellow chroma trim", 0.0, -0.5, 0.6, 0.01);
+    addDouble(desc, page, gMsk, gsfilm::kParam_DYE_WARMSAT, "Red/Amber Dye Chroma", "Subtractive OKLCh Red/Amber chroma trim", 0.0, -0.5, 0.6, 0.01);
   }
 
   ImageEffect* createInstance(OfxImageEffectHandle handle, ContextEnum /*ctx*/) override {

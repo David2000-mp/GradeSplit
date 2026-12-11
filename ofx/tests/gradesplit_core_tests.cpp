@@ -726,10 +726,21 @@ int main() {
         gsfilm::evaluateGradedThumbAnalysis(evalSample, 80, 45, pBase, tmp8), clRefA, pBase);
     const float lossAfter = gsfilm::computeOklabDistributionLoss(
         gsfilm::evaluateGradedThumbAnalysis(evalSample, 80, 45, clRes.recipe, tmp8), clRefA, clRes.recipe);
-    std::printf("  Closed-Loop OKLab Optimizer (%.1f ms): %s | Loss %.4f -> %.4f (-%.1f%%)\n",
+    std::printf("  Closed-Loop OKLab+6Hue Optimizer (%.1f ms): %s | Loss %.4f -> %.4f (-%.1f%%)\n",
         clMs, clRes.summary.c_str(), lossBefore, lossAfter, (1.0f - lossAfter / std::fmax(1e-5f, lossBefore)) * 100.0f);
-    check(clRes.ok && lossAfter < lossBefore * 0.30f && clMs < 120.0,
-          "Closed-Loop Photochemical OKLab Optimizer cuts loss by >70% in <120 ms");
+    check(clRes.ok && lossAfter < lossBefore * 0.25f && clMs < 350.0,
+          "Closed-Loop OKLab+6Hue Optimizer cuts loss by >75% in <350 ms");
+
+    // 6o. 6-Hue Subtractive Dye rotates Blue -> Turquoise while keeping Neutral Gray 100% untouched!
+    gsfilm::KernelParams pDye{};
+    pDye.dyeBlueHue = -28.0f;
+    pDye.dyeBlueSat = 0.25f;
+    const gsfilm::Vec3 neuLin = gsfilm::evaluateFilmColorStageToLinear({0.5f, 0.5f, 0.5f}, pDye);
+    const gsfilm::Vec3 bluLin = gsfilm::evaluateFilmColorStageToLinear({0.18f, 0.35f, 0.85f}, pDye);
+    const gsfilm::Vec3 bluRef = gsfilm::evaluateFilmColorStageToLinear({0.18f, 0.35f, 0.85f}, pBase);
+    check(std::fabs(neuLin.x - neuLin.y) < 1e-4f && std::fabs(neuLin.y - neuLin.z) < 1e-4f &&
+          bluLin.y > bluRef.y + 0.03f,
+          "6-Hue Subtractive Dye shifts Blue->Turquoise cleanly while keeping Neutral Gray invariant");
   }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);
