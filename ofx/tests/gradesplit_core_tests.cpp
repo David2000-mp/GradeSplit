@@ -1,0 +1,748 @@
+// GradeSplitFilm — Stage 3 Native C++17 + CUDA Verification, Parity & Benchmark Suite (Apache-2.0)
+//
+// Validates:
+//   1. Exact H&D curves, CMY density, DIR neutral invariance, and all 14 .gsfilm.json profiles
+//   2. Bit-exact 32-bit PCG32 PRNG determinism matching TypeScript/GLSL
+//   3. Full CPU vs CUDA GPU pixel parity (MAE & maxDiff) across Film + Halation + Bloom + Optics + Grain
+//   4. Real CUDA RTX 5060 (sm_120) performance & VRAM benchmarks at 1080p, 4K UHD, and 6K
+//   5. 24-frame video sequence temporal stability & zero VRAM leak
+//   6. Dynamic OpenFX DLL Load/Unload (OfxGetNumberOfPlugins + OfxGetPlugin verification)
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+#include "ofxCore.h"
+#include "gradesplit_params.h"
+#include "gradesplit_profiles.h"
+#include "gradesplit_cpu_pipeline.hpp"
+#include "gradesplit_refmatch.hpp"
+
+#ifdef GSF_ENABLE_CUDA
+#include <cuda_runtime.h>
+extern "C" bool RunGradeSplitCudaPipeline(
+    void* p_Stream, int width, int height,
+    const gsfilm::KernelParams* paramsPtr,
+    const float* d_InputRgba, float* d_OutputRgba);
+extern "C" bool RunGradeSplitCudaPipelineStrided(
+    void* p_Stream, int width, int height,
+    ptrdiff_t srcRowBytes, ptrdiff_t dstRowBytes,
+    const gsfilm::KernelParams* paramsPtr,
+    const float* d_InputRgba, float* d_OutputRgba);
+extern "C" bool CaptureGradeSplitCudaThumb80x45(
+    void* p_Stream, int width, int height, ptrdiff_t srcRowBytes,
+    const float* d_InputRgba, float* h_OutRgb3);
+extern "C" size_t GetGradeSplitCudaPoolBytes();
+extern "C" size_t GetGradeSplitCudaStreamSlotCount();
+extern "C" void RetainGradeSplitCudaPool();
+extern "C" void ReleaseGradeSplitCudaPoolRef();
+extern "C" void ReleaseGradeSplitCudaPool();
+#endif
+
+using namespace gsfilm;
+
+static int g_passed = 0;
+static int g_failed = 0;
+
+static void check(bool cond, const char* msg) {
+  if (cond) {
+    ++g_passed;
+  } else {
+    ++g_failed;
+    std::fprintf(stderr, "  [FAIL] %s\n", msg);
+  }
+}
+
+static std::vector<float> makeTestImageRGBA(int w, int h) {
+  std::vector<float> img(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 1.0f);
+  const float cx = w * 0.62f;
+  const float cy = h * 0.42f;
+  const float spotR = std::fmin(static_cast<float>(w), static_cast<float>(h)) * 0.08f;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const size_t o = (static_cast<size_t>(y) * w + x) * 4u;
+      const float dist = std::hypot(x - cx, y - cy);
+      if (dist <= spotR) {
+        img[o + 0] = 0.98f;
+        img[o + 1] = 0.96f;
+        img[o + 2] = 0.93f;
+      } else {
+        const float u = static_cast<float>(x) / w;
+        const float v = static_cast<float>(y) / h;
+        img[o + 0] = 0.14f + u * 0.52f;
+        img[o + 1] = 0.12f + v * 0.46f;
+        img[o + 2] = 0.10f + (1.0f - u) * 0.38f;
+      }
+      img[o + 3] = 1.0f;
+    }
+  }
+  return img;
+}
+
+int main() {
+  std::printf("GradeSplitFilm — Stage 3 Native C++17 / CUDA / OpenFX Verification Suite\n");
+
+  // -------------------------------------------------------------------------
+  // 1. FILM ENGINE & PROFILE TABLE VALIDATION
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 1. Film Engine (H&D, CMY, DIR, 14 Profiles, Print) ===\n");
+  check(kFilmProfileCount == 10, "10 film profiles synced in core/include/gradesplit_profiles.h");
+  check(kPrintProfileCount == 4, "4 print profiles synced in core/include/gradesplit_profiles.h");
+
+  int monoFails = 0;
+  int clipFails = 0;
+  float maxDirNeutralDrift = 0.0f;
+  for (int i = 0; i < kFilmProfileCount; ++i) {
+    const FilmProfileData prof = getFilmProfileByIndex(i);
+    float prevD = -1e9f;
+    for (int s = 0; s <= 140; ++s) {
+      const float ev = -6.0f + (14.0f * s) / 140.0f;
+      const float d = evalHurterDriffieldDensity(ev * kLog10_2, prof.curveG, 0.0f);
+      if (!(d > prevD)) ++monoFails;
+      prevD = d;
+    }
+    const float d8 = evalHurterDriffieldDensity(8.0f * kLog10_2, prof.curveG, 0.0f);
+    if (!(d8 < prof.curveG.dMax)) ++clipFails;
+
+    const Vec3 dirNeu = applyDirCouplerMatrix({0.42f, 0.42f, 0.42f}, prof.dirMatrix, 1.0f);
+    maxDirNeutralDrift = std::fmax(maxDirNeutralDrift, std::fabs(dirNeu.x - 0.42f));
+    maxDirNeutralDrift = std::fmax(maxDirNeutralDrift, std::fabs(dirNeu.y - 0.42f));
+    maxDirNeutralDrift = std::fmax(maxDirNeutralDrift, std::fabs(dirNeu.z - 0.42f));
+  }
+  check(monoFails == 0, "Strict H&D monotonicity across all 10 film stocks (-6..+8 EV)");
+  check(clipFails == 0, "Zero hard highlight clip up to +8 EV across all 10 film stocks");
+  check(maxDirNeutralDrift < 1e-6f, "DIR coupling 100% neutral-axis invariant");
+
+  // Emit 6 golden Macbeth/skin/foliage/gray/highlight reference patches for cross-language TS <-> C++/CUDA check
+  {
+    KernelParams cp{};
+    cp.filmEnabled = 1;
+    cp.filmProfileIdx = 2; // gs-tungsten-500t
+    cp.pushPullEv = 0.4f;
+    cp.dirCouplerStrength = 1.2f;
+    cp.cmyEnabled = 1;
+    cp.cmyCyan = 0.12f;
+    cp.cmyYellow = 0.08f;
+    cp.printEnabled = 1;
+    cp.printProfileIdx = 0; // gs-print-cinema-d65
+    cp.printerLightR = 2.0f;
+
+    const Vec3 patches[6] = {
+      {0.18f, 0.18f, 0.18f}, // dark gray
+      {0.50f, 0.50f, 0.50f}, // mid gray
+      {0.85f, 0.85f, 0.85f}, // highlight gray
+      {0.76f, 0.56f, 0.44f}, // skin tone
+      {0.24f, 0.48f, 0.22f}, // foliage green
+      {0.26f, 0.48f, 0.78f}, // sky blue
+    };
+    for (int i = 0; i < 6; ++i) {
+      const Vec3 lin = evaluateFilmColorStageToLinear(patches[i], cp);
+      const Vec3 disp = {
+        linearToDisplayRec709Ch(lin.x),
+        linearToDisplayRec709Ch(lin.y),
+        linearToDisplayRec709Ch(lin.z)
+      };
+      std::printf("  GOLDEN_COLOR[%d]=%.6f,%.6f,%.6f\n", i, disp.x, disp.y, disp.z);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. BIT-EXACT PCG32 DETERMINISM
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 2. PCG32 PRNG Determinism ===\n");
+  uint32_t s1 = pcg32Seed4(123u, 456u, 7u, 1337u);
+  uint32_t s2 = pcg32Seed4(123u, 456u, 7u, 1337u);
+  uint32_t sf = pcg32Seed4(123u, 456u, 8u, 1337u);
+  const float r1 = pcg32Float01(s1);
+  const float r2 = pcg32Float01(s2);
+  const float rf = pcg32Float01(sf);
+  check(r1 == r2, "PCG32 bit-for-bit repeatable for identical (x, y, frame, seed)");
+  check(r1 != rf, "PCG32 varies cleanly across consecutive video frames");
+  std::printf("  PCG32 golden sample(123,456,7,1337) = %.8f\n", r1);
+
+  // -------------------------------------------------------------------------
+  // 3. CPU vs CUDA GPU PARITY + 1080p / 4K / 6K BENCHMARKS
+  // -------------------------------------------------------------------------
+#ifdef GSF_ENABLE_CUDA
+  std::printf("\n=== 3. CUDA GPU Info, CPU/GPU Parity & Resolution Benchmarks ===\n");
+  int devCount = 0;
+  cudaError_t cErr = cudaGetDeviceCount(&devCount);
+  check(cErr == cudaSuccess && devCount > 0, "CUDA GPU detected by runtime");
+  if (cErr == cudaSuccess && devCount > 0) {
+    cudaDeviceProp prop{};
+    cudaGetDeviceProperties(&prop, 0);
+    std::printf("  CUDA Device 0: %s (sm_%d%d, %.0f MB VRAM)\n",
+        prop.name, prop.major, prop.minor, prop.totalGlobalMem / (1024.0 * 1024.0));
+
+    // Full stack parity at 320x180
+    const int pW = 320, pH = 180;
+    auto hSrc = makeTestImageRGBA(pW, pH);
+    std::vector<float> hCpu(hSrc.size(), 0.0f);
+    std::vector<float> hGpu(hSrc.size(), 0.0f);
+
+    KernelParams fullP{};
+    fullP.filmEnabled = 1;
+    fullP.filmProfileIdx = 2; // gs-tungsten-500t
+    fullP.pushPullEv = 0.4f;
+    fullP.dirCouplerStrength = 1.2f;
+    fullP.cmyEnabled = 1;
+    fullP.cmyCyan = 0.12f;
+    fullP.cmyYellow = 0.08f;
+    fullP.printEnabled = 1;
+    fullP.printProfileIdx = 0; // gs-print-cinema-d65
+    fullP.printerLightR = 2.0f;
+    fullP.halationEnabled = 1;
+    fullP.halationAmount = 0.55f;
+    fullP.halationThreshold = 0.68f;
+    fullP.halationRadius = 1.1f;
+    fullP.bloomEnabled = 1;
+    fullP.bloomAmount = 0.40f;
+    fullP.bloomThreshold = 0.64f;
+    fullP.bloomRadius = 1.1f;
+    fullP.bloomWarmth = 0.15f;
+    fullP.grainEnabled = 1;
+    fullP.grainFormatIdx = 2;
+    fullP.grainIso = 400;
+    fullP.grainAmount = 0.35f;
+    fullP.grainChroma = 0.25f;
+    fullP.vignetteEnabled = 1;
+    fullP.vignetteExposure = -0.65f;
+    fullP.chromaticAberration = 0.35f;
+    fullP.softFocus = 0.20f;
+    fullP.frameIndex = 1u;
+
+    runCpuFullPipelineRGBA(hSrc.data(), hCpu.data(), pW, pH, fullP);
+
+    float* dIn = nullptr;
+    float* dOut = nullptr;
+    const size_t pBytes = hSrc.size() * sizeof(float);
+    cudaMalloc(&dIn, pBytes);
+    cudaMalloc(&dOut, pBytes);
+    cudaMemcpy(dIn, hSrc.data(), pBytes, cudaMemcpyHostToDevice);
+
+    cudaStream_t stream = nullptr;
+    cudaStreamCreate(&stream);
+    const bool okGpu = RunGradeSplitCudaPipeline(stream, pW, pH, &fullP, dIn, dOut);
+    cudaStreamSynchronize(stream);
+    cudaMemcpy(hGpu.data(), dOut, pBytes, cudaMemcpyDeviceToHost);
+
+    double absSum = 0.0;
+    float maxDiff = 0.0f;
+    int nanCount = 0;
+    for (size_t i = 0; i < hCpu.size(); ++i) {
+      if (!std::isfinite(hGpu[i])) ++nanCount;
+      const float diff = std::fabs(hCpu[i] - hGpu[i]);
+      absSum += diff;
+      if (diff > maxDiff) maxDiff = diff;
+    }
+    const double mae = absSum / static_cast<double>(hCpu.size());
+    std::printf("  Full-Stack CPU vs CUDA Parity (320x180): MAE = %.6f | MaxDiff = %.6f | NaNs = %d\n",
+        mae, maxDiff, nanCount);
+    check(okGpu, "CUDA full-stack kernel launch succeeded");
+    check(nanCount == 0, "Zero NaN/Inf in CUDA output");
+    check(mae < 0.002, "CPU vs CUDA full-stack MAE < 0.002");
+
+    // 24-frame video sequence stability check
+    int seqFails = 0;
+    for (uint32_t f = 1; f <= 24; ++f) {
+      fullP.frameIndex = f;
+      if (!RunGradeSplitCudaPipeline(stream, pW, pH, &fullP, dIn, dOut)) ++seqFails;
+    }
+    cudaStreamSynchronize(stream);
+    check(seqFails == 0, "24-frame video sequence CUDA stability (0 errors)");
+
+    cudaFree(dIn);
+    cudaFree(dOut);
+
+    // Real CUDA GPU Performance & VRAM Benchmarks at 1080p, 4K UHD, and 6K
+    struct ResSpec { const char* name; int w; int h; int iters; };
+    const ResSpec specs[] = {
+      {"1080p (1920x1080)", 1920, 1080, 30},
+      {"4K UHD (3840x2160)", 3840, 2160, 15},
+      {"6K (6144x3456)", 6144, 3456, 8},
+    };
+    std::printf("\n  RESOLUTION          | AVG MS  | EST FPS  | POOL VRAM (MB) | STATUS\n");
+    std::printf("  ------------------------------------------------------------------\n");
+    for (const auto& sp : specs) {
+      const size_t bytes = static_cast<size_t>(sp.w) * sp.h * 4u * sizeof(float);
+      float* dBenchIn = nullptr;
+      float* dBenchOut = nullptr;
+      cudaMalloc(&dBenchIn, bytes);
+      cudaMalloc(&dBenchOut, bytes);
+      cudaMemset(dBenchIn, 0, bytes);
+
+      // Warmup allocates reusable pool
+      bool okW = RunGradeSplitCudaPipeline(stream, sp.w, sp.h, &fullP, dBenchIn, dBenchOut);
+      cudaStreamSynchronize(stream);
+
+      const auto t0 = std::chrono::steady_clock::now();
+      for (int it = 0; it < sp.iters; ++it) {
+        fullP.frameIndex = static_cast<uint32_t>(it + 1);
+        RunGradeSplitCudaPipeline(stream, sp.w, sp.h, &fullP, dBenchIn, dBenchOut);
+      }
+      cudaStreamSynchronize(stream);
+      const auto t1 = std::chrono::steady_clock::now();
+
+      const double avgMs = std::chrono::duration<double, std::milli>(t1 - t0).count() / sp.iters;
+      const double fps = 1000.0 / std::fmax(0.01, avgMs);
+      const double poolMB = GetGradeSplitCudaPoolBytes() / (1024.0 * 1024.0);
+      const bool underCap = poolMB < 1536.0;
+      std::printf("  %-19s | %7.2f | %8.1f | %14.2f | %s\n",
+          sp.name, avgMs, fps, poolMB, (okW && underCap) ? "PASS" : "FAIL");
+      check(okW && underCap, "CUDA resolution benchmark & VRAM < 1.5 GB cap");
+
+      cudaFree(dBenchIn);
+      cudaFree(dBenchOut);
+    }
+
+    ReleaseGradeSplitCudaPool();
+    check(GetGradeSplitCudaPoolBytes() == 0, "CUDA pool releases 100% VRAM cleanly on unload");
+    cudaStreamDestroy(stream);
+  }
+#else
+  std::printf("\n=== 3. CUDA Disabled (CPU-Only Build) ===\n");
+#endif
+
+  // -------------------------------------------------------------------------
+  // 4. OPENFX BUNDLE DYNAMIC LOAD / UNLOAD VERIFICATION
+  // -------------------------------------------------------------------------
+#if defined(_WIN32) && defined(GSF_OFX_BUNDLE_PATH)
+  std::printf("\n=== 4. OpenFX DLL Load/Unload & Entry-Point Verification ===\n");
+  HMODULE mod = LoadLibraryA(GSF_OFX_BUNDLE_PATH);
+  check(mod != nullptr, "LoadLibraryA(GradeSplitFilm.ofx) succeeded");
+  if (mod) {
+    using FnGetCount = int (*)();
+    using FnGetPlugin = OfxPlugin* (*)(int);
+    auto fnCount = reinterpret_cast<FnGetCount>(GetProcAddress(mod, "OfxGetNumberOfPlugins"));
+    auto fnPlugin = reinterpret_cast<FnGetPlugin>(GetProcAddress(mod, "OfxGetPlugin"));
+    check(fnCount != nullptr && fnPlugin != nullptr, "OfxGetNumberOfPlugins & OfxGetPlugin symbols exported");
+    if (fnCount && fnPlugin) {
+      const int n = fnCount();
+      check(n == 1, "OfxGetNumberOfPlugins() == 1");
+      OfxPlugin* plug = n >= 1 ? fnPlugin(0) : nullptr;
+      check(plug != nullptr && std::strcmp(plug->pluginIdentifier, gsfilm::kOfxIdentifier) == 0,
+          "Plugin identifier matches com.gradesplit.film.engine");
+      std::printf("  Verified OFX plugin: %s (api=%s v%d, plugin v%u.%u)\n",
+          plug ? plug->pluginIdentifier : "null",
+          plug ? plug->pluginApi : "null",
+          plug ? plug->apiVersion : 0,
+          plug ? plug->pluginVersionMajor : 0u,
+          plug ? plug->pluginVersionMinor : 0u);
+    }
+    const BOOL freed = FreeLibrary(mod);
+    check(freed != 0, "FreeLibrary(GradeSplitFilm.ofx) unloaded cleanly");
+  }
+#endif
+
+  // -------------------------------------------------------------------------
+  // 5. QUICK LOOK PRESETS, MASTER MIX & REFERENCE AUTO-MATCH SOLVER (WIC)
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 5. Quick Look Presets, Master Mix & Reference Auto-Match ===\n");
+  {
+    // 5a. All 7 curated presets preserve user Input Color Space (e.g. 7 = DJI D-Log M)
+    bool allPresetsOk = true;
+    for (int idx = 1; idx < gsfilm::kQuickLookCount; ++idx) {
+      const gsfilm::KernelParams pr = gsfilm::makeQuickLookPreset(idx, 7);
+      if (pr.inputSpaceIdx != 7 || pr.filmEnabled != 1 || pr.printEnabled != 1 ||
+          pr.filmProfileIdx < 0 || pr.filmProfileIdx >= gsfilm::kFilmProfileCount ||
+          pr.printProfileIdx < 0 || pr.printProfileIdx >= gsfilm::kPrintProfileCount) {
+        allPresetsOk = false;
+      }
+    }
+    check(allPresetsOk, "All 7 Quick Look presets preserve Input Space & populate valid 8-module recipes");
+
+    // 5b. Master Look Mix = 0.0 on Rec.709 is exact identity; 0.5 is exact midpoint
+    const int mw = 32, mh = 24;
+    std::vector<float> mSrc(mw * mh * 4), mOut0(mw * mh * 4), mOut5(mw * mh * 4), mOut1(mw * mh * 4);
+    for (int i = 0; i < mw * mh; ++i) {
+      mSrc[i * 4 + 0] = 0.2f + 0.6f * static_cast<float>(i % mw) / mw;
+      mSrc[i * 4 + 1] = 0.25f + 0.5f * static_cast<float>(i / mw) / mh;
+      mSrc[i * 4 + 2] = 0.3f + 0.4f * static_cast<float>((i * 7) % mw) / mw;
+      mSrc[i * 4 + 3] = 1.0f;
+    }
+    gsfilm::KernelParams pm0 = gsfilm::makeQuickLookPreset(1, 0);
+    pm0.exposureEv = 0.0f; pm0.tempShift = 0.0f; pm0.tintShift = 0.0f; pm0.masterMix = 0.0f;
+    gsfilm::runCpuFullPipelineRGBA(mSrc.data(), mOut0.data(), mw, mh, pm0);
+    float maxIdErr = 0.0f;
+    for (int i = 0; i < mw * mh * 4; ++i) maxIdErr = std::fmax(maxIdErr, std::fabs(mSrc[i] - mOut0[i]));
+    check(maxIdErr < 1e-4f, "Master Look Mix = 0.0 on Rec.709 produces exact identity");
+
+    gsfilm::KernelParams pm1 = pm0; pm1.masterMix = 1.0f;
+    gsfilm::KernelParams pm5 = pm0; pm5.masterMix = 0.5f;
+    gsfilm::runCpuFullPipelineRGBA(mSrc.data(), mOut1.data(), mw, mh, pm1);
+    gsfilm::runCpuFullPipelineRGBA(mSrc.data(), mOut5.data(), mw, mh, pm5);
+    float maxMidErr = 0.0f;
+    for (int i = 0; i < mw * mh * 4; ++i) {
+      const float expected = 0.5f * (mOut0[i] + mOut1[i]);
+      maxMidErr = std::fmax(maxMidErr, std::fabs(mOut5[i] - expected));
+    }
+    check(maxMidErr < 1e-4f, "Master Look Mix = 0.5 produces exact linear midpoint");
+
+    // 5c. Synthetic reference classification (B&W Noir, Cool Teal Night, Warm Golden)
+    auto makeSolidRef = [](uint8_t r, uint8_t g, uint8_t b, int n) {
+      std::vector<uint8_t> buf(static_cast<size_t>(n) * 3u);
+      for (int i = 0; i < n; ++i) {
+        const float k = 0.35f + 0.65f * static_cast<float>(i % 64) / 63.0f;
+        buf[i * 3 + 0] = static_cast<uint8_t>(std::min(255.0f, r * k));
+        buf[i * 3 + 1] = static_cast<uint8_t>(std::min(255.0f, g * k));
+        buf[i * 3 + 2] = static_cast<uint8_t>(std::min(255.0f, b * k));
+      }
+      return buf;
+    };
+    const auto bwRef = makeSolidRef(180, 180, 180, 64 * 48);
+    const auto bwMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(bwRef.data(), 64, 48), 7);
+    check(bwMatch.ok && bwMatch.analysis.isMonochrome && (bwMatch.recipe.filmProfileIdx == 8 || bwMatch.recipe.filmProfileIdx == 9) &&
+          bwMatch.recipe.grainChroma == 0.0f && bwMatch.recipe.inputSpaceIdx == 7,
+          "Reference Solver detects B&W monochrome -> Argentum/Ortho & preserves Input Space");
+
+    const auto coolRef = makeSolidRef(55, 110, 140, 64 * 48);
+    const auto coolMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(coolRef.data(), 64, 48), 1);
+    check(coolMatch.ok && (coolMatch.recipe.filmProfileIdx == 2 || coolMatch.recipe.filmProfileIdx == 5) && coolMatch.recipe.inputSpaceIdx == 1,
+          "Reference Solver detects Cool/Teal Night -> Tungsten 500T / Nocturne 800T");
+
+    const auto warmRef = makeSolidRef(210, 155, 95, 64 * 48);
+    const auto warmMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(warmRef.data(), 64, 48), 7);
+    check(warmMatch.ok && warmMatch.recipe.filmProfileIdx == 3 && warmMatch.recipe.printProfileIdx == 1,
+          "Reference Solver detects Warm Golden -> Aurelia 200 + Warm Enlarger D55");
+
+#ifdef _WIN32
+    // 5d. Real Windows WIC decode + solve on a real PNG reference still (if present in workspace)
+    const char* realRefPath = "C:\\Users\\SPARTAN PC\\.gemini\\antigravity\\scratch\\gradesplit\\test_output\\resolve_ofx_val\\00_baseline_before.png";
+    if (GetFileAttributesA(realRefPath) != INVALID_FILE_ATTRIBUTES) {
+      const auto t0 = std::chrono::steady_clock::now();
+      const auto realMatch = gsfilm::matchReferenceImageFile(realRefPath, 7);
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      std::printf("  WIC Real PNG Match (%.1f ms): %s\n", ms, realMatch.summary.c_str());
+      check(realMatch.ok && realMatch.recipe.inputSpaceIdx == 7 && ms < 250.0,
+            "Windows WIC decodes real PNG reference & solves 8-module recipe cleanly");
+    }
+#endif
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. HARDENING VERIFICATION (STRIDE, POOL HIGH-WATER-MARK, REFCOUNT, PRO-MIST, BORDER TRIM)
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 6. Hardening Verification (Stride, High-Water Pool, Pro-Mist, Border Trim) ===\n");
+  {
+    // 6a. Letterbox border trimming on Reference Auto-Match
+    const int rw = 80, rh = 60;
+    std::vector<uint8_t> lbRef(static_cast<size_t>(rw * rh) * 3u, 0);
+    for (int y = 10; y < rh - 10; ++y) {
+      for (int x = 12; x < rw - 12; ++x) {
+        const float k = 0.35f + 0.65f * static_cast<float>(x - 12) / static_cast<float>(rw - 24);
+        const int idx = (y * rw + x) * 3;
+        lbRef[idx + 0] = static_cast<uint8_t>(std::min(255.0f, 210.0f * k));
+        lbRef[idx + 1] = static_cast<uint8_t>(std::min(255.0f, 155.0f * k));
+        lbRef[idx + 2] = static_cast<uint8_t>(std::min(255.0f, 95.0f * k));
+      }
+    }
+    const auto lbMatch = gsfilm::solveFilmRecipeFromAnalysis(gsfilm::analyzeReferencePixelsRGB(lbRef.data(), rw, rh), 7);
+    check(lbMatch.ok && lbMatch.recipe.filmProfileIdx == 3 && lbMatch.recipe.printProfileIdx == 1,
+          "Letterboxed warm reference trims black margins & still selects Aurelia 200 + Warm D55");
+
+    // 6b. Decoupled Pro-Mist Optical Diffusion works even when Bloom is completely OFF
+    const int dw = 64, dh = 48;
+    std::vector<float> edgeIn(dw * dh * 4, 0.0f), edgeNoDiff(dw * dh * 4), edgeDiff(dw * dh * 4);
+    for (int y = 0; y < dh; ++y) {
+      for (int x = 0; x < dw; ++x) {
+        const float val = (x >= dw / 2) ? 0.90f : 0.12f;
+        const int o = (y * dw + x) * 4;
+        edgeIn[o + 0] = val; edgeIn[o + 1] = val; edgeIn[o + 2] = val; edgeIn[o + 3] = 1.0f;
+      }
+    }
+    gsfilm::KernelParams pNoDiff{}; pNoDiff.bloomEnabled = 0; pNoDiff.softFocus = 0.0f;
+    gsfilm::KernelParams pDiff{};   pDiff.bloomEnabled = 0;   pDiff.softFocus = 0.65f;
+    gsfilm::runCpuFullPipelineRGBA(edgeIn.data(), edgeNoDiff.data(), dw, dh, pNoDiff);
+    gsfilm::runCpuFullPipelineRGBA(edgeIn.data(), edgeDiff.data(), dw, dh, pDiff);
+    const int probeOff = ((dh / 2) * dw + (dw / 2 - 2)) * 4;
+    check(edgeDiff[probeOff] > edgeNoDiff[probeOff] + 0.01f,
+          "Decoupled Pro-Mist Optical Diffusion softens edge softly with Bloom OFF");
+
+#ifdef GSF_ENABLE_CUDA
+    int devCnt = 0;
+    if (cudaGetDeviceCount(&devCnt) == cudaSuccess && devCnt > 0) {
+      cudaStream_t st = nullptr;
+      cudaStreamCreate(&st);
+
+      // 6c. Padded rowBytes stride parity (CPU vs CUDA + padding sentinels untouched!)
+      const int sw = 64, sh = 48;
+      const int srcStridePx = sw + 13;
+      const int dstStridePx = sw + 9;
+      const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(srcStridePx) * 4 * sizeof(float);
+      const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(dstStridePx) * 4 * sizeof(float);
+      std::vector<float> hSrc(srcStridePx * sh * 4, -99.0f);
+      std::vector<float> hCpuDst(dstStridePx * sh * 4, 77.0f);
+      std::vector<float> hGpuDst(dstStridePx * sh * 4, 77.0f);
+      for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+          const int o = (y * srcStridePx + x) * 4;
+          hSrc[o + 0] = 0.15f + 0.7f * static_cast<float>(x) / sw;
+          hSrc[o + 1] = 0.20f + 0.5f * static_cast<float>(y) / sh;
+          hSrc[o + 2] = 0.35f;
+          hSrc[o + 3] = 1.0f;
+        }
+      }
+      gsfilm::KernelParams sp = gsfilm::makeQuickLookPreset(1, 0);
+      sp.softFocus = 0.40f;
+      sp.masterMix = 0.75f;
+      gsfilm::runCpuFullPipelineRGBA(hSrc.data(), hCpuDst.data(), sw, sh, sp, srcRowBytes, dstRowBytes);
+
+      float* dS = nullptr; float* dD = nullptr;
+      cudaMalloc(&dS, hSrc.size() * sizeof(float));
+      cudaMalloc(&dD, hGpuDst.size() * sizeof(float));
+      cudaMemcpy(dS, hSrc.data(), hSrc.size() * sizeof(float), cudaMemcpyHostToDevice);
+      cudaMemcpy(dD, hGpuDst.data(), hGpuDst.size() * sizeof(float), cudaMemcpyHostToDevice);
+
+      RetainGradeSplitCudaPool();
+      RetainGradeSplitCudaPool();
+      bool okStrided = RunGradeSplitCudaPipelineStrided(st, sw, sh, srcRowBytes, dstRowBytes, &sp, dS, dD);
+      cudaStreamSynchronize(st);
+      cudaMemcpy(hGpuDst.data(), dD, hGpuDst.size() * sizeof(float), cudaMemcpyDeviceToHost);
+
+      float maxStridedDiff = 0.0f;
+      bool sentinelIntact = true;
+      for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+          const int o = (y * dstStridePx + x) * 4;
+          for (int c = 0; c < 4; ++c) {
+            maxStridedDiff = std::fmax(maxStridedDiff, std::fabs(hCpuDst[o + c] - hGpuDst[o + c]));
+          }
+        }
+        for (int x = sw; x < dstStridePx; ++x) {
+          const int o = (y * dstStridePx + x) * 4;
+          if (hGpuDst[o] != 77.0f || hCpuDst[o] != 77.0f) sentinelIntact = false;
+        }
+      }
+      std::printf("  Strided CPU vs CUDA RGBA16F Parity (64x48, padded rowBytes): MaxDiff = %.6f | Sentinels = %s\n",
+          maxStridedDiff, sentinelIntact ? "OK" : "CORRUPT");
+      check(okStrided && maxStridedDiff < 0.003f && sentinelIntact,
+            "Padded rowBytes stride matches CPU<->CUDA RGBA16F & keeps padding sentinels intact");
+
+      // 6d. High-water-mark RGBA16F pool: grow to 1920x1080 (~58 MB) then 360x202 thumbnail -> zero shrink/realloc!
+      float* dBig = nullptr; float* dBigOut = nullptr;
+      cudaMalloc(&dBig, 1920u * 1080u * 4u * sizeof(float));
+      cudaMalloc(&dBigOut, 1920u * 1080u * 4u * sizeof(float));
+      cudaMemset(dBig, 0, 1920u * 1080u * 4u * sizeof(float));
+      RunGradeSplitCudaPipeline(st, 1920, 1080, &sp, dBig, dBigOut);
+      const size_t bytesAt1080 = GetGradeSplitCudaPoolBytes();
+      RunGradeSplitCudaPipeline(st, 360, 202, &sp, dBig, dBigOut);
+      const size_t bytesAfterThumb = GetGradeSplitCudaPoolBytes();
+      check(bytesAt1080 > 0 && bytesAt1080 < 68u * 1024u * 1024u && bytesAfterThumb == bytesAt1080,
+            "CUDA RGBA16F high-water pool < 68 MB at 1080p & zero realloc thrashing on 360x202 thumbnail");
+
+      // 6e. Multi-stream isolation: 2 distinct cudaStream_t concurrently processing Red vs Blue frames!
+      cudaStream_t stB = nullptr;
+      cudaStreamCreate(&stB);
+      const int mw = 64, mh = 48;
+      std::vector<float> hRed(mw * mh * 4), hBlue(mw * mh * 4), hOutRed(mw * mh * 4), hOutBlue(mw * mh * 4);
+      for (int i = 0; i < mw * mh; ++i) {
+        hRed[i * 4 + 0] = 0.85f; hRed[i * 4 + 1] = 0.12f; hRed[i * 4 + 2] = 0.10f; hRed[i * 4 + 3] = 1.0f;
+        hBlue[i * 4 + 0] = 0.10f; hBlue[i * 4 + 1] = 0.15f; hBlue[i * 4 + 2] = 0.85f; hBlue[i * 4 + 3] = 1.0f;
+      }
+      float *dRed = nullptr, *dBlue = nullptr, *dOutRed = nullptr, *dOutBlue = nullptr;
+      const size_t mBytes = hRed.size() * sizeof(float);
+      cudaMalloc(&dRed, mBytes); cudaMalloc(&dBlue, mBytes);
+      cudaMalloc(&dOutRed, mBytes); cudaMalloc(&dOutBlue, mBytes);
+      cudaMemcpy(dRed, hRed.data(), mBytes, cudaMemcpyHostToDevice);
+      cudaMemcpy(dBlue, hBlue.data(), mBytes, cudaMemcpyHostToDevice);
+
+      RunGradeSplitCudaPipeline(st, mw, mh, &sp, dRed, dOutRed);
+      RunGradeSplitCudaPipeline(stB, mw, mh, &sp, dBlue, dOutBlue);
+      cudaStreamSynchronize(st);
+      cudaStreamSynchronize(stB);
+      cudaMemcpy(hOutRed.data(), dOutRed, mBytes, cudaMemcpyDeviceToHost);
+      cudaMemcpy(hOutBlue.data(), dOutBlue, mBytes, cudaMemcpyDeviceToHost);
+      const size_t slotCnt = GetGradeSplitCudaStreamSlotCount();
+      const int cIdx = ((mh / 2) * mw + (mw / 2)) * 4;
+      check(slotCnt >= 2 && hOutRed[cIdx + 0] > hOutRed[cIdx + 2] + 0.25f &&
+            hOutBlue[cIdx + 2] > hOutBlue[cIdx + 0] + 0.25f,
+            "Per-stream CUDA pool isolates 2 concurrent streams with zero cross-stream contamination");
+
+      // 6f. NaN / +Inf / -Inf input sanitization (must NOT propagate black NaN halo box in CUDA!)
+      std::vector<float> hNan(mw * mh * 4, 0.45f), hNanOut(mw * mh * 4, 0.0f);
+      const int mid = ((mh / 2) * mw + (mw / 2)) * 4;
+      hNan[mid + 0] = std::numeric_limits<float>::quiet_NaN();
+      hNan[mid + 1] = std::numeric_limits<float>::infinity();
+      hNan[mid + 2] = -std::numeric_limits<float>::infinity();
+      cudaMemcpy(dRed, hNan.data(), mBytes, cudaMemcpyHostToDevice);
+      RunGradeSplitCudaPipeline(st, mw, mh, &sp, dRed, dOutRed);
+      cudaStreamSynchronize(st);
+      cudaMemcpy(hNanOut.data(), dOutRed, mBytes, cudaMemcpyDeviceToHost);
+      int badPx = 0;
+      for (float v : hNanOut) { if (!std::isfinite(v)) ++badPx; }
+      check(badPx == 0, "CUDA Pass 0 NaN/Inf sanitization prevents spatial blur corruption (0 NaNs)");
+
+      // 6f2. CUDA 80x45 raw clip thumbnail capture for Differential Reference Auto-Match
+      std::vector<float> hThumb(80u * 45u * 3u, -1.0f);
+      const bool okThumb = CaptureGradeSplitCudaThumb80x45(st, mw, mh, 0, dBlue, hThumb.data());
+      std::vector<uint8_t> decodedThumb;
+      gsfilm::decodeRawFloatThumbToRgb8(hThumb.data(), 80, 45, 0, decodedThumb);
+      const auto clipThumbA = gsfilm::analyzeReferencePixelsRGB(decodedThumb.data(), 80, 45);
+      const auto diffMatch = gsfilm::solveDifferentialFilmRecipe(clipThumbA, lbMatch.analysis, 0);
+      std::printf("  Differential Clip(Blue)->Ref(Warm) OKLab: %s\n", diffMatch.summary.c_str());
+      check(okThumb && hThumb[2] > 0.7f && diffMatch.ok && diffMatch.recipe.tempShift > 0.15f,
+            "CUDA 80x45 thumb capture + Differential OKLab solver compensates cool clip -> warm ref");
+
+      cudaFree(dRed); cudaFree(dBlue); cudaFree(dOutRed); cudaFree(dOutBlue);
+      cudaStreamDestroy(stB);
+
+      // 6g. Multi-instance ref-counting: releasing 1 of 2 instances keeps pools alive; 2nd frees cleanly
+      const size_t bytesBeforeRefDrop = GetGradeSplitCudaPoolBytes();
+      ReleaseGradeSplitCudaPoolRef();
+      const size_t bytesWithOneRef = GetGradeSplitCudaPoolBytes();
+      ReleaseGradeSplitCudaPoolRef();
+      const size_t bytesWithZeroRefs = GetGradeSplitCudaPoolBytes();
+      check(bytesWithOneRef == bytesBeforeRefDrop && bytesWithZeroRefs == 0,
+            "CUDA pool ref-counting preserves VRAM across active nodes & frees on last instance");
+
+      cudaFree(dBig); cudaFree(dBigOut);
+      cudaFree(dS); cudaFree(dD);
+      cudaStreamDestroy(st);
+    }
+#endif
+
+    // 6h. All 4 newly added camera gamut matrices (ARRI AWG4, Canon Cinema, DJI D-Gamut, REDWideGamutRGB)
+    bool allNewGamutsOk = true;
+    const int newSpaces[4] = {4, 5, 8, 9};
+    for (int spIdx : newSpaces) {
+      const gsfilm::Vec3 neu = gsfilm::applyInputGamutToRec709({0.5f, 0.5f, 0.5f}, spIdx);
+      const gsfilm::Vec3 red = gsfilm::applyInputGamutToRec709({1.0f, 0.0f, 0.0f}, spIdx);
+      if (std::fabs(neu.x - 0.5f) > 1e-4f || std::fabs(neu.y - 0.5f) > 1e-4f || std::fabs(neu.z - 0.5f) > 1e-4f ||
+          red.x <= 1.2f) {
+        allNewGamutsOk = false;
+      }
+    }
+    check(allNewGamutsOk, "ARRI AWG4, Canon Cinema, DJI D-Gamut, REDWideGamutRGB matrices preserve D65 neutral & map primaries");
+
+    // 6i. Extended HDR specular headroom (> 1.0 linear) preserved for Halation/Bloom on super-white Log inputs
+    gsfilm::KernelParams pHdr{};
+    pHdr.inputSpaceIdx = 1; // S-Log3
+    pHdr.filmEnabled = 1;
+    pHdr.filmProfileIdx = 1;
+    const gsfilm::Vec3 hdrOut = gsfilm::evaluateFilmColorStageToLinear({0.95f, 0.95f, 0.95f}, pHdr);
+    const gsfilm::Vec3 midOut = gsfilm::evaluateFilmColorStageToLinear({0.41f, 0.41f, 0.41f}, pHdr);
+    check(hdrOut.x > 1.05f && midOut.x < 0.5f,
+          "Extended HDR specular headroom (> 1.0 linear) preserved for Halation/Bloom while midtones stay anchored");
+
+    // 6j. Cooperative CPU abort() cancellation returns immediately without touching sentinel
+    std::vector<float> abIn(64 * 48 * 4, 0.5f), abOut(64 * 48 * 4, 123.0f);
+    auto alwaysAbort = [](void*) -> bool { return true; };
+    gsfilm::runCpuFullPipelineRGBA(abIn.data(), abOut.data(), 64, 48, pDiff, 0, 0, alwaysAbort, nullptr);
+    check(abOut[0] == 123.0f, "CPU fallback cooperative abort() cancels immediately on host scrub");
+
+    // 6k. OKLCh Skin Tone Protection preserves natural skin hue under heavy green/teal CMY cast
+    gsfilm::KernelParams pSkinOff{};
+    pSkinOff.cmyEnabled = 1; pSkinOff.cmyCyan = -0.55f; pSkinOff.cmyMagenta = -0.60f; pSkinOff.skinProtection = 0.0f;
+    gsfilm::KernelParams pSkinOn = pSkinOff; pSkinOn.skinProtection = 0.90f;
+    const gsfilm::Vec3 skinBase = {0.78f, 0.56f, 0.42f};
+    const gsfilm::Vec3 linOff = gsfilm::evaluateFilmColorStageToLinear(skinBase, pSkinOff);
+    const gsfilm::Vec3 linOn  = gsfilm::evaluateFilmColorStageToLinear(skinBase, pSkinOn);
+    const gsfilm::Vec3 dispOff = {gsfilm::linearToDisplayRec709Ch(linOff.x), gsfilm::linearToDisplayRec709Ch(linOff.y), gsfilm::linearToDisplayRec709Ch(linOff.z)};
+    const gsfilm::Vec3 dispOn  = {gsfilm::linearToDisplayRec709Ch(linOn.x),  gsfilm::linearToDisplayRec709Ch(linOn.y),  gsfilm::linearToDisplayRec709Ch(linOn.z)};
+    const gsfilm::Vec3 labBase = gsfilm::displayRgbToOklab(skinBase);
+    const gsfilm::Vec3 labOff  = gsfilm::displayRgbToOklab(dispOff);
+    const gsfilm::Vec3 labOn   = gsfilm::displayRgbToOklab(dispOn);
+    const float hBase = std::atan2(labBase.z, labBase.y) * 57.29578f;
+    const float errOff = std::fabs(gsfilm::angleDiffDeg(std::atan2(labOff.z, labOff.y) * 57.29578f, hBase));
+    const float errOn  = std::fabs(gsfilm::angleDiffDeg(std::atan2(labOn.z,  labOn.y)  * 57.29578f, hBase));
+    std::printf("  OKLCh Skin Protection Hue Drift: Off = %.1f deg -> On = %.1f deg\n", errOff, errOn);
+    check(errOn < errOff * 0.45f, "OKLCh Skin Protection reduces skin hue drift by >55% under extreme CMY cast");
+
+    // 6l. OKLCh Foliage Control tames fluorescent digital green into deeper organic forest green
+    gsfilm::KernelParams pVegOff{}; pVegOff.foliageProtection = 0.0f;
+    gsfilm::KernelParams pVegOn{};  pVegOn.foliageProtection = 0.85f;
+    const gsfilm::Vec3 neonGreen = {0.22f, 0.88f, 0.14f};
+    const gsfilm::Vec3 vOff = gsfilm::evaluateFilmColorStageToLinear(neonGreen, pVegOff);
+    const gsfilm::Vec3 vOn  = gsfilm::evaluateFilmColorStageToLinear(neonGreen, pVegOn);
+    check(vOn.y < vOff.y * 0.94f, "OKLCh Foliage Control tames fluorescent digital green luminance/chroma");
+
+    // 6m. Differential exposure direction: dark clip -> bright ref (+EV) vs bright clip -> dark ref (-EV)
+    auto makeToneRamp = [](uint8_t r, uint8_t g, uint8_t b, int n) {
+      std::vector<uint8_t> buf(static_cast<size_t>(n) * 3u);
+      for (int i = 0; i < n; ++i) {
+        const float k = 0.35f + 0.65f * static_cast<float>(i % 64) / 63.0f;
+        buf[i * 3 + 0] = static_cast<uint8_t>(std::min(255.0f, r * k));
+        buf[i * 3 + 1] = static_cast<uint8_t>(std::min(255.0f, g * k));
+        buf[i * 3 + 2] = static_cast<uint8_t>(std::min(255.0f, b * k));
+      }
+      return buf;
+    };
+    const auto darkClipBuf = makeToneRamp(80, 95, 115, 64 * 48);
+    const auto brightClipBuf = makeToneRamp(215, 200, 185, 64 * 48);
+    const auto darkClipA = gsfilm::analyzeReferencePixelsRGB(darkClipBuf.data(), 64, 48);
+    const auto brightClipA = gsfilm::analyzeReferencePixelsRGB(brightClipBuf.data(), 64, 48);
+    const auto upMatch = gsfilm::solveDifferentialFilmRecipe(darkClipA, brightClipA, 7);
+    const auto dnMatch = gsfilm::solveDifferentialFilmRecipe(brightClipA, darkClipA, 7);
+    check(upMatch.recipe.exposureEv > 0.30f && dnMatch.recipe.exposureEv < -0.30f &&
+          upMatch.recipe.inputSpaceIdx == 7 && dnMatch.recipe.inputSpaceIdx == 7,
+          "Differential OKLab solver lifts dark clips (+EV) & pulls bright clips (-EV) preserving Input Space");
+
+    // 6n. Closed-Loop Photochemical OKLab Optimizer convergence & speed verification
+    std::vector<float> clClip(80u * 45u * 3u);
+    for (int y = 0; y < 45; ++y) {
+      for (int x = 0; x < 80; ++x) {
+        const float t = static_cast<float>(x) / 79.0f;
+        const int o = (y * 80 + x) * 3;
+        // Simulated dark cool flat clip (p50 ~ 0.30, wide span, slightly cool)
+        clClip[o + 0] = 0.06f + 0.72f * t * t;
+        clClip[o + 1] = 0.07f + 0.74f * t * t;
+        clClip[o + 2] = 0.09f + 0.78f * t * t;
+      }
+    }
+    // Simulated bright creamy reference with warm shadows & cool cyan-turquoise highlights
+    std::vector<uint8_t> clRefRgb(80u * 45u * 3u);
+    for (int y = 0; y < 45; ++y) {
+      for (int x = 0; x < 80; ++x) {
+        const float t = static_cast<float>(x) / 79.0f;
+        const float L = 0.08f + 0.72f * std::pow(t, 0.72f); // p50 ~ 0.56, p98 ~ 0.80
+        const float r = std::min(1.0f, std::max(0.0f, L + (1.0f - t) * 0.06f - t * 0.14f));
+        const float g = std::min(1.0f, std::max(0.0f, L + (1.0f - t) * 0.02f + t * 0.03f));
+        const float b = std::min(1.0f, std::max(0.0f, L - (1.0f - t) * 0.05f + t * 0.08f));
+        const int o = (y * 80 + x) * 3;
+        clRefRgb[o + 0] = static_cast<uint8_t>(r * 255.0f + 0.5f);
+        clRefRgb[o + 1] = static_cast<uint8_t>(g * 255.0f + 0.5f);
+        clRefRgb[o + 2] = static_cast<uint8_t>(b * 255.0f + 0.5f);
+      }
+    }
+    const auto clRefA = gsfilm::analyzeReferencePixelsRGB(clRefRgb.data(), 80, 45);
+    const auto tCl0 = std::chrono::steady_clock::now();
+    const auto clRes = gsfilm::solveClosedLoopFilmRecipe(clClip.data(), 80, 45, clRefA, 0);
+    const double clMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCl0).count();
+    std::vector<gsfilm::Vec3> evalSample(80u * 45u);
+    for (size_t i = 0; i < 80u * 45u; ++i) evalSample[i] = {clClip[i * 3 + 0], clClip[i * 3 + 1], clClip[i * 3 + 2]};
+    std::vector<uint8_t> tmp8;
+    gsfilm::KernelParams pBase{}; pBase.inputSpaceIdx = 0;
+    const float lossBefore = gsfilm::computeOklabDistributionLoss(
+        gsfilm::evaluateGradedThumbAnalysis(evalSample, 80, 45, pBase, tmp8), clRefA, pBase);
+    const float lossAfter = gsfilm::computeOklabDistributionLoss(
+        gsfilm::evaluateGradedThumbAnalysis(evalSample, 80, 45, clRes.recipe, tmp8), clRefA, clRes.recipe);
+    std::printf("  Closed-Loop OKLab+6Hue Optimizer (%.1f ms): %s | Loss %.4f -> %.4f (-%.1f%%)\n",
+        clMs, clRes.summary.c_str(), lossBefore, lossAfter, (1.0f - lossAfter / std::fmax(1e-5f, lossBefore)) * 100.0f);
+    check(clRes.ok && lossAfter < lossBefore * 0.25f && clMs < 350.0,
+          "Closed-Loop OKLab+6Hue Optimizer cuts loss by >75% in <350 ms");
+
+    // 6o. 6-Hue Subtractive Dye rotates Blue -> Turquoise while keeping Neutral Gray 100% untouched!
+    gsfilm::KernelParams pDye{};
+    pDye.dyeBlueHue = -28.0f;
+    pDye.dyeBlueSat = 0.25f;
+    const gsfilm::Vec3 neuLin = gsfilm::evaluateFilmColorStageToLinear({0.5f, 0.5f, 0.5f}, pDye);
+    const gsfilm::Vec3 bluLin = gsfilm::evaluateFilmColorStageToLinear({0.18f, 0.35f, 0.85f}, pDye);
+    const gsfilm::Vec3 bluRef = gsfilm::evaluateFilmColorStageToLinear({0.18f, 0.35f, 0.85f}, pBase);
+    check(std::fabs(neuLin.x - neuLin.y) < 1e-4f && std::fabs(neuLin.y - neuLin.z) < 1e-4f &&
+          bluLin.y > bluRef.y + 0.03f,
+          "6-Hue Subtractive Dye shifts Blue->Turquoise cleanly while keeping Neutral Gray invariant");
+  }
+
+  std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);
+  return g_failed == 0 ? 0 : 1;
+}

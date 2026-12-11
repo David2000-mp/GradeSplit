@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-ortho-80",
+  "name": "GradeSplit Ortho 80 (B&W Orthochromatic)",
+  "shortName": "Ortho 80",
+  "description": "Emulsión ortocromática ISO 80 en blanco y negro: sensibilidad reducida al rojo profundo para retratos escultóricos, arquitectura y alto microcontraste.",
+  "category": "negative-bw",
+  "iso": 80,
+  "balancedKelvin": 5500,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Respuesta espectral ortocromática original (0.08R + 0.56G + 0.36B) de grano fino",
+  "hdCurves": {
+    "r": { "dMin": 0.11, "dMax": 2.65, "gamma": 0.80, "logEOffset": 0.0, "toeSoftness": 0.24, "shoulderSoftness": 0.34 },
+    "g": { "dMin": 0.11, "dMax": 2.65, "gamma": 0.80, "logEOffset": 0.0, "toeSoftness": 0.24, "shoulderSoftness": 0.34 },
+    "b": { "dMin": 0.11, "dMax": 2.65, "gamma": 0.80, "logEOffset": 0.0, "toeSoftness": 0.24, "shoulderSoftness": 0.34 }
+  },
+  "dirMatrix": [
+    1.0, 0.0, 0.0,
+    0.0, 1.0, 0.0,
+    0.0, 0.0, 1.0
+  ],
+  "subtractiveDensity": 0.0,
+  "saturation": 0.0,
+  "spectralSensitivity": [0.08, 0.56, 0.36],
+  "zoneTint": {
+    "shadows": [0.0, 0.0, 0.0],
+    "midtones": [0.0, 0.0, 0.0],
+    "highlights": [0.0, 0.0, 0.0]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 80,
+    "amount": 0.18,
+    "size": 0.80,
+    "roughness": 0.38,
+    "chroma": 0.0
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-nocturne-800t",
+  "name": "GradeSplit Nocturne 800T (High Speed)",
+  "shortName": "Nocturne 800T",
+  "description": "Emulsión de alta sensibilidad 800T para interiores nocturnos y neones urbanos: sombras abiertas con pie largo y fuerte separación DIR en luces prácticas.",
+  "category": "negative-color",
+  "iso": 800,
+  "balancedKelvin": 3200,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Modelo H&D original alta velocidad 800 ISO con pie extendido y acoplamiento DIR marcado",
+  "hdCurves": {
+    "r": { "dMin": 0.22, "dMax": 2.22, "gamma": 0.61, "logEOffset": 0.02, "toeSoftness": 0.60, "shoulderSoftness": 0.58 },
+    "g": { "dMin": 0.22, "dMax": 2.22, "gamma": 0.61, "logEOffset": 0.02, "toeSoftness": 0.60, "shoulderSoftness": 0.58 },
+    "b": { "dMin": 0.22, "dMax": 2.22, "gamma": 0.61, "logEOffset": 0.02, "toeSoftness": 0.60, "shoulderSoftness": 0.58 }
+  },
+  "dirMatrix": [
+    1.12, -0.07, -0.05,
+    -0.04, 1.06, -0.02,
+    -0.04, -0.07, 1.11
+  ],
+  "subtractiveDensity": 0.24,
+  "saturation": 1.03,
+  "zoneTint": {
+    "shadows": [-0.014, 0.007, 0.016],
+    "midtones": [-0.002, 0.001, 0.004],
+    "highlights": [0.015, 0.004, -0.012]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 800,
+    "amount": 0.48,
+    "size": 1.38,
+    "roughness": 0.68,
+    "chroma": 0.42
+  }
+}

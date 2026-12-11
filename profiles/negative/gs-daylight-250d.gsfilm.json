@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-daylight-250d",
+  "name": "GradeSplit Daylight 250D (Halide Cine)",
+  "shortName": "Daylight 250D",
+  "description": "Negativo daylight equilibrado de 250 ISO: pieles orgánicas, sombras limpias, acopladores DIR balanceados y roll-off progresivo de altas luces.",
+  "category": "negative-color",
+  "iso": 250,
+  "balancedKelvin": 5500,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Modelo sensitométrico H&D original daylight D55 de propósito general cinematográfico",
+  "legacyAlias": "neutral-250d",
+  "hdCurves": {
+    "r": { "dMin": 0.16, "dMax": 2.30, "gamma": 0.65, "logEOffset": 0.0, "toeSoftness": 0.38, "shoulderSoftness": 0.50 },
+    "g": { "dMin": 0.16, "dMax": 2.30, "gamma": 0.65, "logEOffset": 0.0, "toeSoftness": 0.38, "shoulderSoftness": 0.50 },
+    "b": { "dMin": 0.16, "dMax": 2.30, "gamma": 0.65, "logEOffset": 0.0, "toeSoftness": 0.38, "shoulderSoftness": 0.50 }
+  },
+  "dirMatrix": [
+    1.06, -0.03, -0.03,
+    -0.02, 1.05, -0.03,
+    -0.01, -0.05, 1.06
+  ],
+  "subtractiveDensity": 0.15,
+  "saturation": 1.04,
+  "zoneTint": {
+    "shadows": [-0.006, 0.002, 0.008],
+    "midtones": [0.003, 0.001, -0.004],
+    "highlights": [0.008, 0.003, -0.006]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 250,
+    "amount": 0.24,
+    "size": 1.0,
+    "roughness": 0.48,
+    "chroma": 0.28
+  }
+}

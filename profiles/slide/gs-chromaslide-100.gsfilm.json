@@ -1,0 +1,41 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-chromaslide-100",
+  "name": "GradeSplit ChromaSlide 100 (Reversal)",
+  "shortName": "ChromaSlide 100",
+  "description": "Película positiva reversible de 100 ISO: alto contraste sensitométrico, negros densos, separación cromática intensa y hombro firme.",
+  "category": "slide",
+  "iso": 100,
+  "balancedKelvin": 5500,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Curva H&D reversible original de alta densidad y pendiente elevada",
+  "legacyAlias": "vivid-slide-100",
+  "hdCurves": {
+    "r": { "dMin": 0.10, "dMax": 2.95, "gamma": 0.84, "logEOffset": 0.0, "toeSoftness": 0.18, "shoulderSoftness": 0.24 },
+    "g": { "dMin": 0.10, "dMax": 2.95, "gamma": 0.84, "logEOffset": 0.0, "toeSoftness": 0.18, "shoulderSoftness": 0.24 },
+    "b": { "dMin": 0.10, "dMax": 2.95, "gamma": 0.84, "logEOffset": 0.0, "toeSoftness": 0.18, "shoulderSoftness": 0.24 }
+  },
+  "dirMatrix": [
+    1.14, -0.08, -0.06,
+    -0.05, 1.11, -0.06,
+    -0.05, -0.07, 1.12
+  ],
+  "subtractiveDensity": 0.30,
+  "saturation": 1.18,
+  "zoneTint": {
+    "shadows": [-0.006, -0.003, 0.010],
+    "midtones": [0.003, -0.001, 0.001],
+    "highlights": [0.006, 0.002, -0.005]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 100,
+    "amount": 0.16,
+    "size": 0.82,
+    "roughness": 0.40,
+    "chroma": 0.20
+  }
+}

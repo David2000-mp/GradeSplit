@@ -155,11 +155,21 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('2.0.0');
+  const [appVersion, setAppVersion] = useState<string>('3.0.0');
   const [hotUpdateReady, setHotUpdateReady] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{
     latestVersion: string;
-    installerPath: string;
+    installerPath: string | null;
+    status?: string;
+    downloadPercent?: number;
+    source?: string;
+  } | null>(null);
+  const [ofxStatus, setOfxStatus] = useState<{
+    installed: boolean;
+    installedVersion: string | null;
+    bundledVersion: string;
+    installerAvailable: boolean;
+    needsUpdate: boolean;
   } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -380,29 +390,52 @@ export default function App() {
     [displayedRefStill, displayedFinalStill, config, similarityReport, postLutScore]
   );
 
-  // Check for live hot-updates & newer builds
+  // Check for live hot-updates, GitHub Releases auto-updates & OFX plugin status
   useEffect(() => {
+    const applyPayload = (info: Awaited<ReturnType<NonNullable<typeof window.electronAPI>['getUpdateInfo']>>) => {
+      setAppVersion(info.currentVersion);
+      setHotUpdateReady(Boolean(info.hotUpdateAvailable));
+      if (info.updateAvailable || info.status === 'downloading' || info.status === 'downloaded') {
+        setUpdateInfo({
+          latestVersion: info.latestVersion,
+          installerPath: info.installerPath,
+          status: info.status,
+          downloadPercent: info.downloadPercent,
+          source: info.source,
+        });
+      } else {
+        setUpdateInfo(null);
+      }
+    };
+
     const checkUpdates = async () => {
       if (!window.electronAPI?.getUpdateInfo) return;
       try {
         const info = await window.electronAPI.getUpdateInfo();
-        setAppVersion(info.currentVersion);
-        setHotUpdateReady(Boolean(info.hotUpdateAvailable));
-        if (info.updateAvailable && info.installerPath) {
-          setUpdateInfo({
-            latestVersion: info.latestVersion,
-            installerPath: info.installerPath,
-          });
-        } else {
-          setUpdateInfo(null);
-        }
+        applyPayload(info);
       } catch {
         // ignore
       }
     };
+
+    const checkOfx = async () => {
+      if (!window.electronAPI?.getOfxPluginStatus) return;
+      try {
+        const st = await window.electronAPI.getOfxPluginStatus();
+        setOfxStatus(st);
+      } catch {
+        // ignore
+      }
+    };
+
     checkUpdates();
-    const timer = window.setInterval(checkUpdates, 8000);
-    return () => window.clearInterval(timer);
+    checkOfx();
+    const unsub = window.electronAPI?.onUpdateStatus?.((payload) => applyPayload(payload));
+    const timer = window.setInterval(checkUpdates, 15000);
+    return () => {
+      window.clearInterval(timer);
+      unsub?.();
+    };
   }, []);
 
   // Auto-load preloaded session stills on startup
@@ -494,6 +527,8 @@ export default function App() {
   const followKeyRef = useRef('');
   const followPendingRef = useRef('');
   const followBusyRef = useRef(false);
+  // while the Lote reads the timeline the playhead jumps clip to clip: "Seguir" must not capture those frames
+  const timelineReadingRef = useRef(false);
   const finalStillRef = useRef(finalStill);
   finalStillRef.current = finalStill;
   useEffect(() => {
@@ -503,7 +538,7 @@ export default function App() {
     followKeyRef.current = '';
     followPendingRef.current = '';
     const tick = async () => {
-      if (stopped || document.hidden || followBusyRef.current) return;
+      if (stopped || document.hidden || followBusyRef.current || timelineReadingRef.current) return;
       followBusyRef.current = true;
       try {
         const st = await window.electronAPI!.getDaVinciBridgeStatus();
@@ -1057,6 +1092,7 @@ export default function App() {
     const api = window.electronAPI;
     if (!api?.readTimelineFrames || timelineProgress) return;
     setTimelineProgress({ done: 0, total: 0 });
+    timelineReadingRef.current = true;
     const loaded: LoadedStill[] = [];
     const info: Record<string, TimelineFrameItem> = {};
     let failed = 0;
@@ -1076,7 +1112,8 @@ export default function App() {
           }
           const still = {
             ...(await loadStillFromBytes({ bytes: it.bytes, name: `${(it.name ?? 'Clip').replace(/\.[^.]+$/, '')} @ ${it.timecode ?? ''}.png` })),
-            format: 'RESOLVE',
+            // its own mark: "Seguir" may replace a followed frame, never a timeline clip opened from the Lote
+            format: 'RESOLVE_TIMELINE',
           };
           const { bytes: _b, ...meta } = it;
           info[still.id] = meta;
@@ -1095,6 +1132,7 @@ export default function App() {
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : 'No se pudo leer la línea de tiempo.', type: 'error' });
     } finally {
+      timelineReadingRef.current = false;
       setTimelineProgress(null);
     }
   }, [timelineProgress, showToast]);
@@ -1735,16 +1773,70 @@ export default function App() {
             >
               Actualizar
             </button>
+          ) : updateInfo ? (
+            <button
+              className="btn btn-primary btn-sm"
+              style={{ borderRadius: 99, padding: '3px 10px' }}
+              disabled={updateInfo.status === 'downloading'}
+              title={
+                updateInfo.status === 'downloaded'
+                  ? `Reiniciar para instalar GradeSplit v${updateInfo.latestVersion}`
+                  : updateInfo.status === 'downloading'
+                    ? `Descargando GradeSplit v${updateInfo.latestVersion} desde GitHub Releases`
+                    : `Descargar actualización v${updateInfo.latestVersion}`
+              }
+              onClick={() => window.electronAPI?.applyUpdate()}
+            >
+              {updateInfo.status === 'downloading'
+                ? `Descargando ${updateInfo.downloadPercent ?? 0}%`
+                : updateInfo.status === 'downloaded'
+                  ? `Instalar v${updateInfo.latestVersion}`
+                  : `v${updateInfo.latestVersion}`}
+            </button>
           ) : (
-            updateInfo && (
-              <button
-                className="btn btn-primary btn-sm"
-                style={{ borderRadius: 99, padding: '3px 10px' }}
-                onClick={() => window.electronAPI?.applyUpdate()}
-              >
-                v{updateInfo.latestVersion}
-              </button>
-            )
+            <button
+              className="btn btn-ghost btn-sm"
+              style={{ borderRadius: 99, padding: '2px 8px', fontSize: 11, opacity: 0.72 }}
+              title="Buscar actualizaciones automáticas en GitHub Releases"
+              onClick={async () => {
+                const res = await window.electronAPI?.checkForUpdates?.();
+                if (!res) return;
+                if (res.updateAvailable) {
+                  showToast({ message: `Nueva versión v${res.latestVersion} disponible.`, type: 'info' });
+                } else if (res.status === 'error') {
+                  showToast({ message: `No se pudo comprobar GitHub: ${res.error || 'sin conexión'}`, type: 'error' });
+                } else {
+                  showToast({ message: `GradeSplit v${res.currentVersion} está actualizado.`, type: 'success' });
+                }
+              }}
+            >
+              v{appVersion}
+            </button>
+          )}
+
+          {ofxStatus?.installerAvailable && ofxStatus.needsUpdate && (
+            <button
+              className="btn btn-sm"
+              style={{
+                borderRadius: 99,
+                padding: '3px 10px',
+                background: 'rgba(245, 158, 11, 0.16)',
+                border: '1px solid rgba(245, 158, 11, 0.45)',
+                color: '#fbbf24',
+                fontSize: 11,
+              }}
+              title="Instalar o actualizar el plugin nativo GradeSplitFilm.ofx en DaVinci Resolve"
+              onClick={async () => {
+                const res = await window.electronAPI?.launchOfxInstaller?.();
+                if (res?.ok) {
+                  showToast({ message: 'Abriendo instalador de GradeSplitFilm OFX para DaVinci Resolve...', type: 'info' });
+                } else if (res?.error) {
+                  showToast({ message: res.error, type: 'error' });
+                }
+              }}
+            >
+              {ofxStatus.installed ? `Actualizar OFX v${ofxStatus.bundledVersion}` : 'Instalar Plugin OFX'}
+            </button>
           )}
         </div>
 
@@ -1838,7 +1930,7 @@ export default function App() {
       <main className="workspace">
         {workspaceView === 'powergrade' ? (
           <PowerGradeStudio
-            followResolve={followResolve}
+            followResolve={followResolve && !timelineProgress}
             onBridgeStatus={setResolveStatus}
             gallery={gallery}
             refLibrary={galleryRefs}

@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-print-warm-d55",
+  "name": "GradeSplit Warm Enlarger D55 (Dorado)",
+  "shortName": "Warm Print D55",
+  "description": "Copia óptica cálida con punto blanco D55: altas luces doradas, tonos piel ricos y sombras profundas ligeramente neutras.",
+  "category": "print",
+  "whitePointKelvin": 5500,
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Densitometría positiva óptica cálida original D55",
+  "legacyAlias": "warm-print-d55",
+  "hdCurves": {
+    "r": { "dMin": 0.08, "dMax": 2.52, "gamma": 1.80, "logEOffset": 0.0, "toeSoftness": 0.38, "shoulderSoftness": 0.44 },
+    "g": { "dMin": 0.08, "dMax": 2.52, "gamma": 1.80, "logEOffset": 0.0, "toeSoftness": 0.38, "shoulderSoftness": 0.44 },
+    "b": { "dMin": 0.08, "dMax": 2.52, "gamma": 1.80, "logEOffset": 0.0, "toeSoftness": 0.38, "shoulderSoftness": 0.44 }
+  },
+  "dirMatrix": [
+    1.05, -0.02, -0.03,
+    -0.01, 1.03, -0.02,
+    -0.02, -0.02, 1.04
+  ],
+  "blackFloor": 0.003,
+  "whiteClip": 0.986,
+  "saturation": 1.04,
+  "subtractiveDensity": 0.20,
+  "shadowSplitRgb": [-0.005, 0.002, 0.007],
+  "highlightSplitRgb": [0.012, 0.005, -0.011]
+}

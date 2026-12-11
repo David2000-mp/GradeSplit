@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-daylight-50d",
+  "name": "GradeSplit Daylight 50D (Fine Grain)",
+  "shortName": "Daylight 50D",
+  "description": "Negativo daylight de grano ultrafino (ISO 50): gran acutancia, reproducción neutra de pieles, verdes profundos y hombro limpio en exteriores soleados.",
+  "category": "negative-color",
+  "iso": 50,
+  "balancedKelvin": 5500,
+  "format": "35mm",
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Modelo sensitométrico H&D original daylight ISO 50 de baja sensibilidad y alto rango de densidad",
+  "hdCurves": {
+    "r": { "dMin": 0.14, "dMax": 2.38, "gamma": 0.68, "logEOffset": 0.0, "toeSoftness": 0.30, "shoulderSoftness": 0.42 },
+    "g": { "dMin": 0.14, "dMax": 2.38, "gamma": 0.68, "logEOffset": 0.0, "toeSoftness": 0.30, "shoulderSoftness": 0.42 },
+    "b": { "dMin": 0.14, "dMax": 2.38, "gamma": 0.68, "logEOffset": 0.0, "toeSoftness": 0.30, "shoulderSoftness": 0.42 }
+  },
+  "dirMatrix": [
+    1.07, -0.04, -0.03,
+    -0.03, 1.06, -0.03,
+    -0.02, -0.04, 1.06
+  ],
+  "subtractiveDensity": 0.16,
+  "saturation": 1.05,
+  "zoneTint": {
+    "shadows": [-0.004, 0.001, 0.005],
+    "midtones": [0.002, 0.001, -0.002],
+    "highlights": [0.006, 0.002, -0.005]
+  },
+  "grain": {
+    "defaultFormat": "35mm",
+    "recommendedIso": 50,
+    "amount": 0.12,
+    "size": 0.72,
+    "roughness": 0.35,
+    "chroma": 0.22
+  }
+}

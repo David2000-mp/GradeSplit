@@ -28,8 +28,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showInFolder: (filePath: string) => ipcRenderer.invoke('shell:showInFolder', filePath),
   getPreloadedStills: () => ipcRenderer.invoke('session:getPreloadedStills'),
   getUpdateInfo: () => ipcRenderer.invoke('app:getUpdateInfo'),
+  checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
+  onUpdateStatus: (callback: (payload: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on('app:updateStatus', listener);
+    return () => ipcRenderer.removeListener('app:updateStatus', listener);
+  },
   reloadLiveUpdate: () => ipcRenderer.invoke('app:reloadLiveUpdate'),
   applyUpdate: () => ipcRenderer.invoke('app:applyUpdate'),
+  getOfxPluginStatus: () => ipcRenderer.invoke('ofx:getPluginStatus'),
+  launchOfxInstaller: () => ipcRenderer.invoke('ofx:launchInstaller'),
   writeClipboardPng: (bytes: Uint8Array) => ipcRenderer.invoke('clipboard:writePng', bytes),
   openCubeLutDialog: (preferredDir?: string) => ipcRenderer.invoke('dialog:openCubeLut', preferredDir),
   saveBinaryDialog: (options: {

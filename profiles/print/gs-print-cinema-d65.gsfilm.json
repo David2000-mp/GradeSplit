@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "2.0.0",
+  "id": "gs-print-cinema-d65",
+  "name": "GradeSplit Cinema Print D65 (Sala 35mm)",
+  "shortName": "Cinema Print D65",
+  "description": "Copia positiva de proyección cinematográfica 35mm calibrada a D65: curva S firme, negros de alta densidad Dmax y altas luces cremosas.",
+  "category": "print",
+  "whitePointKelvin": 6500,
+  "version": "2.0.0",
+  "author": "GradeSplit Color Lab",
+  "license": "Apache-2.0",
+  "calibrationSource": "Densitometría positiva original de proyección cinematográfica D65",
+  "legacyAlias": "cine-print-d65",
+  "hdCurves": {
+    "r": { "dMin": 0.08, "dMax": 2.55, "gamma": 1.85, "logEOffset": 0.0, "toeSoftness": 0.35, "shoulderSoftness": 0.42 },
+    "g": { "dMin": 0.08, "dMax": 2.55, "gamma": 1.85, "logEOffset": 0.0, "toeSoftness": 0.35, "shoulderSoftness": 0.42 },
+    "b": { "dMin": 0.08, "dMax": 2.55, "gamma": 1.85, "logEOffset": 0.0, "toeSoftness": 0.35, "shoulderSoftness": 0.42 }
+  },
+  "dirMatrix": [
+    1.04, -0.02, -0.02,
+    -0.02, 1.04, -0.02,
+    -0.02, -0.02, 1.04
+  ],
+  "blackFloor": 0.004,
+  "whiteClip": 0.988,
+  "saturation": 1.06,
+  "subtractiveDensity": 0.18,
+  "shadowSplitRgb": [-0.009, 0.003, 0.011],
+  "highlightSplitRgb": [0.007, 0.003, -0.007]
+}
