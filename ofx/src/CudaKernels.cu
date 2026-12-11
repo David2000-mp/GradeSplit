@@ -105,6 +105,7 @@ struct StreamCudaPool {
   Half4* up2 = nullptr;
   Half4* up1 = nullptr;
   Half4* up0 = nullptr;
+  float* thumbDev = nullptr; // Lazy 80x45x3 (43.2 KB) raw clip thumbnail for differential Reference Match
 
   static void safeFree(Half4*& ptr) {
     if (ptr) {
@@ -114,7 +115,7 @@ struct StreamCudaPool {
   }
 
   void releaseUnlocked(bool syncOwnerStream) {
-    if (totalAllocatedBytes > 0) {
+    if (totalAllocatedBytes > 0 || thumbDev != nullptr) {
       if (syncOwnerStream && ownerStream != nullptr) {
         cudaStreamSynchronize(ownerStream);
       } else {
@@ -126,6 +127,10 @@ struct StreamCudaPool {
     safeFree(diffA); safeFree(diffB);
     safeFree(mip0);  safeFree(mip1); safeFree(mip2); safeFree(mip3);
     safeFree(up2);   safeFree(up1);  safeFree(up0);
+    if (thumbDev) {
+      cudaFree(thumbDev);
+      thumbDev = nullptr;
+    }
     capFullPx = capHalfPx = capQ4Px = capQ8Px = capQ16Px = 0;
     totalAllocatedBytes = 0;
   }
@@ -634,6 +639,22 @@ __global__ void kGrainAndDisplayEncode(
   dRow[x * 4 + 3] = px.w;
 }
 
+__global__ void kSampleRawThumb80x45(
+    int sw, int sh, ptrdiff_t srcRowBytes,
+    const float* __restrict__ src, float* __restrict__ dstRgb3) {
+  const int tx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int ty = blockIdx.y * blockDim.y + threadIdx.y;
+  if (tx >= 80 || ty >= 45) return;
+  const int sx = min(sw - 1, static_cast<int>((static_cast<float>(tx) + 0.5f) * static_cast<float>(sw) / 80.0f));
+  const int sy = min(sh - 1, static_cast<int>((static_cast<float>(ty) + 0.5f) * static_cast<float>(sh) / 45.0f));
+  const float* sRow = reinterpret_cast<const float*>(
+      reinterpret_cast<const uint8_t*>(src) + static_cast<ptrdiff_t>(sy) * srcRowBytes);
+  const int o = (ty * 80 + tx) * 3;
+  dstRgb3[o + 0] = sanitizeFinite(sRow[sx * 4 + 0]);
+  dstRgb3[o + 1] = sanitizeFinite(sRow[sx * 4 + 1]);
+  dstRgb3[o + 2] = sanitizeFinite(sRow[sx * 4 + 2]);
+}
+
 inline dim3 grid2D(int w, int h, dim3 blk) {
   return dim3((w + blk.x - 1) / blk.x, (h + blk.y - 1) / blk.y, 1);
 }
@@ -756,6 +777,31 @@ extern "C" bool RunGradeSplitCudaPipeline(
     float* d_OutputRgba) {
   return RunGradeSplitCudaPipelineStrided(
       p_Stream, width, height, 0, 0, paramsPtr, d_InputRgba, d_OutputRgba);
+}
+
+extern "C" bool CaptureGradeSplitCudaThumb80x45(
+    void* p_Stream,
+    int width,
+    int height,
+    ptrdiff_t srcRowBytes,
+    const float* d_InputRgba,
+    float* h_OutRgb3) {
+  if (!d_InputRgba || !h_OutRgb3 || width <= 0 || height <= 0) return false;
+  const ptrdiff_t sRowB = srcRowBytes != 0 ? srcRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);
+  cudaStream_t stream = static_cast<cudaStream_t>(p_Stream);
+  auto pool = g_poolMgr.acquire(stream);
+  std::lock_guard<std::mutex> lock(pool->slotMtx);
+  const size_t bytes = 80u * 45u * 3u * sizeof(float);
+  if (!pool->thumbDev) {
+    if (cudaMalloc(&pool->thumbDev, bytes) != cudaSuccess) return false;
+  }
+  const dim3 blk(16, 16, 1);
+  kSampleRawThumb80x45<<<grid2D(80, 45, blk), blk, 0, stream>>>(
+      width, height, sRowB, d_InputRgba, pool->thumbDev);
+  if (cudaMemcpyAsync(h_OutRgb3, pool->thumbDev, bytes, cudaMemcpyDeviceToHost, stream) != cudaSuccess) {
+    return false;
+  }
+  return cudaStreamSynchronize(stream) == cudaSuccess;
 }
 
 extern "C" size_t GetGradeSplitCudaPoolBytes() {

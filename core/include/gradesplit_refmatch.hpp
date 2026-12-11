@@ -151,6 +151,11 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
   p.damageEnabled = 1;
   p.damageGateWeave = 0.04f;
 
+  // Semantic OKLCh guards (natural skin & organic foliage out of the box!)
+  p.skinProtection = 0.45f;
+  p.foliageProtection = 0.40f;
+  p.earthRichness = 0.25f;
+
   switch (presetIdx) {
     case 1: // Prime 35mm Cinema (Daylight 250D + D65 Print)
       break;
@@ -318,6 +323,9 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
       p.vignetteExposure = -0.32f * 1.5f;
       p.chromaticAberration = 0.0f;
       p.softFocus = 0.10f;
+      p.skinProtection = 0.0f;
+      p.foliageProtection = 0.0f;
+      p.earthRichness = 0.0f;
       break;
 
     case 7: // High-Speed Grit 16mm (Nocturne 800T + Heavy Grain)
@@ -682,16 +690,101 @@ inline ReferenceMatchResult solveFilmRecipeFromAnalysis(
   p.damageEnabled = 1;
   p.damageGateWeave = 0.04f;
 
+  // Semantic OKLCh guards
+  p.skinProtection = a.isMonochrome ? 0.0f : 0.48f;
+  p.foliageProtection = a.isMonochrome ? 0.0f : 0.42f;
+  p.earthRichness = a.isMonochrome ? 0.0f : 0.25f;
+
   res.recipe = p;
   char buf[256];
   std::snprintf(
       buf, sizeof(buf),
-      "Matched: %s + %s (p50=%.2f, span=%.2f, sat=%.2f)",
+      "Matched (Ref): %s + %s (p50=%.2f, span=%.2f, sat=%.2f)",
       kFilmProfileIds[filmIdx],
       kPrintProfileIds[printIdx],
       a.p50,
       a.contrastSpan,
       a.meanSat);
+  res.summary = buf;
+  return res;
+}
+
+// Decode cached raw float3 thumbnail (80x45) with the user's current Input Color Space -> RGB8
+inline void decodeRawFloatThumbToRgb8(
+    const float* rawRgb3, int w, int h, int32_t inputSpaceIdx, std::vector<uint8_t>& outRgb8) {
+  const int n = w * h;
+  outRgb8.resize(static_cast<size_t>(n) * 3u);
+  for (int i = 0; i < n; ++i) {
+    const Vec3 raw = {rawRgb3[i * 3 + 0], rawRgb3[i * 3 + 1], rawRgb3[i * 3 + 2]};
+    const Vec3 disp = applyInputStage(raw, inputSpaceIdx, 0.0f, 0.0f, 0.0f);
+    outRgb8[i * 3 + 0] = static_cast<uint8_t>(clamp01(disp.x) * 255.0f + 0.5f);
+    outRgb8[i * 3 + 1] = static_cast<uint8_t>(clamp01(disp.y) * 255.0f + 0.5f);
+    outRgb8[i * 3 + 2] = static_cast<uint8_t>(clamp01(disp.z) * 255.0f + 0.5f);
+  }
+}
+
+// Differential Clip -> Reference OKLab Solver:
+// Compensates the ACTUAL clip exposure, contrast, white balance, and saturation relative to the reference still!
+inline ReferenceMatchResult solveDifferentialFilmRecipe(
+    const ReferenceAnalysis& clip,
+    const ReferenceAnalysis& ref,
+    int32_t preserveInputSpaceIdx = 0) {
+  ReferenceMatchResult res = solveFilmRecipeFromAnalysis(ref, preserveInputSpaceIdx);
+  if (!res.ok || clip.width <= 0 || clip.height <= 0) return res;
+
+  KernelParams& p = res.recipe;
+
+  // 1. Differential Exposure (EV) with highlight safety ceiling when clip has bright sky/peaks
+  const float deltaL = ref.p50 - clip.p50;
+  float maxPosEv = (clip.p98 > 0.90f) ? 0.55f : 1.25f;
+  p.exposureEv = clampf(deltaL * 2.15f, -1.40f, maxPosEv);
+
+  // 2. Differential Contrast & Midtone Gamma
+  const float deltaSpan = ref.contrastSpan - clip.contrastSpan;
+  p.developerContrast = clampf(deltaSpan * 0.58f, -0.24f, 0.30f);
+  p.developerGamma = clampf(deltaL * 0.25f, -0.16f, 0.16f);
+  p.printContrast = clampf(deltaSpan * 0.28f, -0.14f, 0.22f);
+  p.pushPullEv = clampf(deltaSpan * 0.70f, -0.45f, 0.65f);
+
+  // 3. Differential OKLab White Balance, CMY Color Head & Optical Printer Lights
+  if (!ref.isMonochrome) {
+    const float dMidWarm = ref.midWarmth - clip.midWarmth;
+    const float dMidTint = ref.midTint - clip.midTint;
+    const float dShWarm  = ref.shadowWarmth - clip.shadowWarmth;
+    const float dShTint  = ref.shadowTint - clip.shadowTint;
+    const float dHiWarm  = ref.hiWarmth - clip.hiWarmth;
+    const float dHiTint  = ref.hiTint - clip.hiTint;
+    const float dSplitWarm = dHiWarm - dShWarm;
+    const float dSplitTint = dHiTint - dShTint;
+
+    p.tempShift = clampf(dMidWarm * 1.15f, -0.45f, 0.45f);
+    p.tintShift = clampf(-dMidTint * 1.25f, -0.32f, 0.32f);
+
+    p.cmyEnabled = 1;
+    p.cmyCyan    = clampf(dMidWarm * 0.85f + dHiWarm * 0.35f, -0.42f, 0.42f);
+    p.cmyMagenta = clampf(-dMidTint * 1.15f - dShTint * 0.40f, -0.35f, 0.35f);
+    p.cmyYellow  = clampf(dMidWarm * 0.78f - dShWarm * 0.42f, -0.42f, 0.42f);
+    p.cmyDensityComp = 1;
+
+    p.printerLightR = clampf(dSplitWarm * 9.5f + dMidWarm * 5.5f, -5.5f, 5.5f);
+    p.printerLightG = clampf(dMidTint * 9.0f + dSplitTint * 4.5f, -4.5f, 4.5f);
+    p.printerLightB = clampf(-dSplitWarm * 9.5f + dShWarm * 5.5f, -5.5f, 5.5f);
+
+    // 4. Differential Saturation & Subtractive Density
+    const float dSat = ref.meanSat - clip.meanSat;
+    p.colorBoost = clampf(dSat * 0.65f, -0.25f, 0.28f);
+    p.colorSeparation = clampf(0.12f + dSat * 0.45f, 0.0f, 0.35f);
+    p.printSaturation = clampf(dSat * 0.48f, -0.22f, 0.20f);
+  }
+
+  char buf[256];
+  std::snprintf(
+      buf, sizeof(buf),
+      "Clip->Ref OKLab: %s + %s (dEV=%+.2f, dWarm=%+.2f)",
+      kFilmProfileIds[p.filmProfileIdx],
+      kPrintProfileIds[p.printProfileIdx],
+      p.exposureEv,
+      ref.midWarmth - clip.midWarmth);
   res.summary = buf;
   return res;
 }
@@ -797,7 +890,9 @@ inline bool loadReferenceImageWIC(
 }
 
 inline ReferenceMatchResult matchReferenceImageFile(
-    const std::string& utf8Path, int32_t preserveInputSpaceIdx = 0) {
+    const std::string& utf8Path,
+    int32_t preserveInputSpaceIdx = 0,
+    const ReferenceAnalysis* optionalClipAnalysis = nullptr) {
   ReferenceMatchResult res{};
   std::vector<uint8_t> rgb;
   int w = 0, h = 0;
@@ -807,8 +902,11 @@ inline ReferenceMatchResult matchReferenceImageFile(
     res.summary = err;
     return res;
   }
-  const ReferenceAnalysis a = analyzeReferencePixelsRGB(rgb.data(), w, h);
-  return solveFilmRecipeFromAnalysis(a, preserveInputSpaceIdx);
+  const ReferenceAnalysis refA = analyzeReferencePixelsRGB(rgb.data(), w, h);
+  if (optionalClipAnalysis && optionalClipAnalysis->width > 0 && optionalClipAnalysis->height > 0) {
+    return solveDifferentialFilmRecipe(*optionalClipAnalysis, refA, preserveInputSpaceIdx);
+  }
+  return solveFilmRecipeFromAnalysis(refA, preserveInputSpaceIdx);
 }
 #endif
 

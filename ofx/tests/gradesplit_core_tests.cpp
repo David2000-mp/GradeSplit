@@ -39,6 +39,9 @@ extern "C" bool RunGradeSplitCudaPipelineStrided(
     ptrdiff_t srcRowBytes, ptrdiff_t dstRowBytes,
     const gsfilm::KernelParams* paramsPtr,
     const float* d_InputRgba, float* d_OutputRgba);
+extern "C" bool CaptureGradeSplitCudaThumb80x45(
+    void* p_Stream, int width, int height, ptrdiff_t srcRowBytes,
+    const float* d_InputRgba, float* h_OutRgb3);
 extern "C" size_t GetGradeSplitCudaPoolBytes();
 extern "C" size_t GetGradeSplitCudaStreamSlotCount();
 extern "C" void RetainGradeSplitCudaPool();
@@ -579,6 +582,17 @@ int main() {
       for (float v : hNanOut) { if (!std::isfinite(v)) ++badPx; }
       check(badPx == 0, "CUDA Pass 0 NaN/Inf sanitization prevents spatial blur corruption (0 NaNs)");
 
+      // 6f2. CUDA 80x45 raw clip thumbnail capture for Differential Reference Auto-Match
+      std::vector<float> hThumb(80u * 45u * 3u, -1.0f);
+      const bool okThumb = CaptureGradeSplitCudaThumb80x45(st, mw, mh, 0, dBlue, hThumb.data());
+      std::vector<uint8_t> decodedThumb;
+      gsfilm::decodeRawFloatThumbToRgb8(hThumb.data(), 80, 45, 0, decodedThumb);
+      const auto clipThumbA = gsfilm::analyzeReferencePixelsRGB(decodedThumb.data(), 80, 45);
+      const auto diffMatch = gsfilm::solveDifferentialFilmRecipe(clipThumbA, lbMatch.analysis, 0);
+      std::printf("  Differential Clip(Blue)->Ref(Warm) OKLab: %s\n", diffMatch.summary.c_str());
+      check(okThumb && hThumb[2] > 0.7f && diffMatch.ok && diffMatch.recipe.tempShift > 0.15f,
+            "CUDA 80x45 thumb capture + Differential OKLab solver compensates cool clip -> warm ref");
+
       cudaFree(dRed); cudaFree(dBlue); cudaFree(dOutRed); cudaFree(dOutBlue);
       cudaStreamDestroy(stB);
 
@@ -625,6 +639,53 @@ int main() {
     auto alwaysAbort = [](void*) -> bool { return true; };
     gsfilm::runCpuFullPipelineRGBA(abIn.data(), abOut.data(), 64, 48, pDiff, 0, 0, alwaysAbort, nullptr);
     check(abOut[0] == 123.0f, "CPU fallback cooperative abort() cancels immediately on host scrub");
+
+    // 6k. OKLCh Skin Tone Protection preserves natural skin hue under heavy green/teal CMY cast
+    gsfilm::KernelParams pSkinOff{};
+    pSkinOff.cmyEnabled = 1; pSkinOff.cmyCyan = -0.55f; pSkinOff.cmyMagenta = -0.60f; pSkinOff.skinProtection = 0.0f;
+    gsfilm::KernelParams pSkinOn = pSkinOff; pSkinOn.skinProtection = 0.90f;
+    const gsfilm::Vec3 skinBase = {0.78f, 0.56f, 0.42f};
+    const gsfilm::Vec3 linOff = gsfilm::evaluateFilmColorStageToLinear(skinBase, pSkinOff);
+    const gsfilm::Vec3 linOn  = gsfilm::evaluateFilmColorStageToLinear(skinBase, pSkinOn);
+    const gsfilm::Vec3 dispOff = {gsfilm::linearToDisplayRec709Ch(linOff.x), gsfilm::linearToDisplayRec709Ch(linOff.y), gsfilm::linearToDisplayRec709Ch(linOff.z)};
+    const gsfilm::Vec3 dispOn  = {gsfilm::linearToDisplayRec709Ch(linOn.x),  gsfilm::linearToDisplayRec709Ch(linOn.y),  gsfilm::linearToDisplayRec709Ch(linOn.z)};
+    const gsfilm::Vec3 labBase = gsfilm::displayRgbToOklab(skinBase);
+    const gsfilm::Vec3 labOff  = gsfilm::displayRgbToOklab(dispOff);
+    const gsfilm::Vec3 labOn   = gsfilm::displayRgbToOklab(dispOn);
+    const float hBase = std::atan2(labBase.z, labBase.y) * 57.29578f;
+    const float errOff = std::fabs(gsfilm::angleDiffDeg(std::atan2(labOff.z, labOff.y) * 57.29578f, hBase));
+    const float errOn  = std::fabs(gsfilm::angleDiffDeg(std::atan2(labOn.z,  labOn.y)  * 57.29578f, hBase));
+    std::printf("  OKLCh Skin Protection Hue Drift: Off = %.1f deg -> On = %.1f deg\n", errOff, errOn);
+    check(errOn < errOff * 0.45f, "OKLCh Skin Protection reduces skin hue drift by >55% under extreme CMY cast");
+
+    // 6l. OKLCh Foliage Control tames fluorescent digital green into deeper organic forest green
+    gsfilm::KernelParams pVegOff{}; pVegOff.foliageProtection = 0.0f;
+    gsfilm::KernelParams pVegOn{};  pVegOn.foliageProtection = 0.85f;
+    const gsfilm::Vec3 neonGreen = {0.22f, 0.88f, 0.14f};
+    const gsfilm::Vec3 vOff = gsfilm::evaluateFilmColorStageToLinear(neonGreen, pVegOff);
+    const gsfilm::Vec3 vOn  = gsfilm::evaluateFilmColorStageToLinear(neonGreen, pVegOn);
+    check(vOn.y < vOff.y * 0.94f, "OKLCh Foliage Control tames fluorescent digital green luminance/chroma");
+
+    // 6m. Differential exposure direction: dark clip -> bright ref (+EV) vs bright clip -> dark ref (-EV)
+    auto makeToneRamp = [](uint8_t r, uint8_t g, uint8_t b, int n) {
+      std::vector<uint8_t> buf(static_cast<size_t>(n) * 3u);
+      for (int i = 0; i < n; ++i) {
+        const float k = 0.35f + 0.65f * static_cast<float>(i % 64) / 63.0f;
+        buf[i * 3 + 0] = static_cast<uint8_t>(std::min(255.0f, r * k));
+        buf[i * 3 + 1] = static_cast<uint8_t>(std::min(255.0f, g * k));
+        buf[i * 3 + 2] = static_cast<uint8_t>(std::min(255.0f, b * k));
+      }
+      return buf;
+    };
+    const auto darkClipBuf = makeToneRamp(80, 95, 115, 64 * 48);
+    const auto brightClipBuf = makeToneRamp(215, 200, 185, 64 * 48);
+    const auto darkClipA = gsfilm::analyzeReferencePixelsRGB(darkClipBuf.data(), 64, 48);
+    const auto brightClipA = gsfilm::analyzeReferencePixelsRGB(brightClipBuf.data(), 64, 48);
+    const auto upMatch = gsfilm::solveDifferentialFilmRecipe(darkClipA, brightClipA, 7);
+    const auto dnMatch = gsfilm::solveDifferentialFilmRecipe(brightClipA, darkClipA, 7);
+    check(upMatch.recipe.exposureEv > 0.30f && dnMatch.recipe.exposureEv < -0.30f &&
+          upMatch.recipe.inputSpaceIdx == 7 && dnMatch.recipe.inputSpaceIdx == 7,
+          "Differential OKLab solver lifts dark clips (+EV) & pulls bright clips (-EV) preserving Input Space");
   }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);

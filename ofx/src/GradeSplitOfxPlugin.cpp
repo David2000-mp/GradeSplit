@@ -13,7 +13,9 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "ofxsImageEffect.h"
 #include "ofxsMultiThread.h"
@@ -37,6 +39,13 @@ extern "C" bool RunGradeSplitCudaPipelineStrided(
     const gsfilm::KernelParams* paramsPtr,
     const float* d_InputRgba,
     float* d_OutputRgba);
+extern "C" bool CaptureGradeSplitCudaThumb80x45(
+    void* p_Stream,
+    int width,
+    int height,
+    ptrdiff_t srcRowBytes,
+    const float* d_InputRgba,
+    float* h_OutRgb3);
 extern "C" void RetainGradeSplitCudaPool();
 extern "C" void ReleaseGradeSplitCudaPoolRef();
 #endif
@@ -117,6 +126,12 @@ public:
 
   void setSrcImg(OFX::Image* srcImg) { _srcImg = srcImg; }
   void setKernelParams(const gsfilm::KernelParams& params) { _params = params; }
+  void setThumbCaptureTarget(float* outRgb3, bool shouldCapture) {
+    _thumbOut = outRgb3;
+    _captureThumb = shouldCapture;
+    _thumbCaptured = false;
+  }
+  bool wasThumbCaptured() const { return _thumbCaptured; }
 
 #ifdef GSF_ENABLE_CUDA
   virtual void processImagesCUDA() override {
@@ -129,6 +144,10 @@ public:
     const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
     const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
     if (input && output && width > 0 && height > 0) {
+      if (_captureThumb && _thumbOut) {
+        _thumbCaptured = CaptureGradeSplitCudaThumb80x45(
+            _pCudaStream, width, height, srcRowBytes, input, _thumbOut);
+      }
       const bool ok = RunGradeSplitCudaPipelineStrided(
           _pCudaStream, width, height, srcRowBytes, dstRowBytes, &_params, input, output);
       if (!ok) {
@@ -154,6 +173,22 @@ public:
     const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
     const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
     if (input && output && width > 0 && height > 0) {
+      if (_captureThumb && _thumbOut) {
+        const ptrdiff_t sRowB = srcRowBytes != 0 ? srcRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);
+        for (int ty = 0; ty < 45; ++ty) {
+          const int sy = std::min(height - 1, static_cast<int>((static_cast<float>(ty) + 0.5f) * height / 45.0f));
+          const float* sRow = reinterpret_cast<const float*>(
+              reinterpret_cast<const uint8_t*>(input) + static_cast<ptrdiff_t>(sy) * sRowB);
+          for (int tx = 0; tx < 80; ++tx) {
+            const int sx = std::min(width - 1, static_cast<int>((static_cast<float>(tx) + 0.5f) * width / 80.0f));
+            const int o = (ty * 80 + tx) * 3;
+            _thumbOut[o + 0] = gsfilm::sanitizeFinite(sRow[sx * 4 + 0]);
+            _thumbOut[o + 1] = gsfilm::sanitizeFinite(sRow[sx * 4 + 1]);
+            _thumbOut[o + 2] = gsfilm::sanitizeFinite(sRow[sx * 4 + 2]);
+          }
+        }
+        _thumbCaptured = true;
+      }
       gsfilm::runCpuFullPipelineRGBA(
           input, output, width, height, _params, srcRowBytes, dstRowBytes,
           &GradeSplitProcessor::checkOfxAbort, &_effect);
@@ -176,6 +211,9 @@ public:
 private:
   OFX::Image* _srcImg;
   gsfilm::KernelParams _params;
+  float* _thumbOut = nullptr;
+  bool _captureThumb = false;
+  bool _thumbCaptured = false;
 };
 
 // ============================================================================
@@ -279,6 +317,11 @@ public:
     m_ChromaticAberr = fetchDoubleParam(gsfilm::kParam_OPTICS_CHROMATICABERRATION);
     m_GateWeave = fetchDoubleParam(gsfilm::kParam_OPTICS_GATEWEAVE);
     m_SoftFocus = fetchDoubleParam(gsfilm::kParam_OPTICS_SOFTFOCUS);
+
+    // Semantic OKLCh Protection
+    m_SkinProt = fetchDoubleParam(gsfilm::kParam_MASKS_SKINPROTECTION);
+    m_FoliageProt = fetchDoubleParam(gsfilm::kParam_MASKS_FOLIAGEPROTECTION);
+    m_EarthRich = fetchDoubleParam(gsfilm::kParam_MASKS_EARTHRICHNESS);
   }
 
   ~GradeSplitFilmEffect() override {
@@ -363,6 +406,10 @@ public:
     m_ChromaticAberr->setValue(static_cast<double>(r.chromaticAberration));
     m_SoftFocus->setValue(static_cast<double>(r.softFocus));
     m_GateWeave->setValue(static_cast<double>(r.damageGateWeave));
+
+    m_SkinProt->setValue(static_cast<double>(r.skinProtection));
+    m_FoliageProt->setValue(static_cast<double>(r.foliageProtection));
+    m_EarthRich->setValue(static_cast<double>(r.earthRichness));
     endEditBlock();
   }
 
@@ -393,7 +440,20 @@ public:
         return;
       }
 #ifdef _WIN32
-      const gsfilm::ReferenceMatchResult match = gsfilm::matchReferenceImageFile(path, curInputSpace);
+      // Decode cached 80x45 raw clip thumbnail (if captured) with CURRENT Input Color Space for differential OKLab matching!
+      gsfilm::ReferenceAnalysis clipAnalysis{};
+      bool hasClip = false;
+      {
+        std::lock_guard<std::mutex> lk(m_ThumbMtx);
+        if (m_HasClipThumb && m_ClipThumbRgb3.size() == 80u * 45u * 3u) {
+          std::vector<uint8_t> clipRgb8;
+          gsfilm::decodeRawFloatThumbToRgb8(m_ClipThumbRgb3.data(), 80, 45, curInputSpace, clipRgb8);
+          clipAnalysis = gsfilm::analyzeReferencePixelsRGB(clipRgb8.data(), 80, 45);
+          hasClip = true;
+        }
+      }
+      const gsfilm::ReferenceMatchResult match = gsfilm::matchReferenceImageFile(
+          path, curInputSpace, hasClip ? &clipAnalysis : nullptr);
       if (match.ok) {
         applyRecipeToParams(match.recipe, args.time, "Match Reference Image");
         m_QuickLook->setValue(0); // Custom (Reference Matched)
@@ -495,6 +555,10 @@ public:
     const float weave = static_cast<float>(m_GateWeave->getValueAtTime(t));
     kp.damageEnabled = weave > 0.001f ? 1 : 0;
     kp.damageGateWeave = weave;
+
+    kp.skinProtection = static_cast<float>(m_SkinProt->getValueAtTime(t));
+    kp.foliageProtection = static_cast<float>(m_FoliageProt->getValueAtTime(t));
+    kp.earthRichness = static_cast<float>(m_EarthRich->getValueAtTime(t));
     return kp;
   }
 
@@ -513,7 +577,8 @@ public:
         p.printEnabled || (p.grainEnabled && p.grainAmount > 0.001f) ||
         (p.halationEnabled && p.halationAmount > 0.001f) || (p.bloomEnabled && p.bloomAmount > 0.001f) ||
         (p.vignetteEnabled && fabsf(p.vignetteExposure) > 0.002f) ||
-        p.chromaticAberration > 0.001f || p.softFocus > 0.001f || p.damageEnabled;
+        p.chromaticAberration > 0.001f || p.softFocus > 0.001f || p.damageEnabled ||
+        p.skinProtection > 0.001f || p.foliageProtection > 0.001f || p.earthRichness > 0.001f;
     if (!anyActive) {
       identityClip = m_SrcClip;
       identityTime = args.time;
@@ -541,7 +606,29 @@ public:
     proc.setGPURenderArgs(args);
     proc.setRenderWindow(args.renderWindow);
     proc.setKernelParams(readParamsAtTime(args.time));
+
+    // Capture a lightweight 80x45 raw clip thumbnail (first frame or time jump >= 12f) for differential Reference Match
+    bool needThumb = false;
+    {
+      std::lock_guard<std::mutex> lk(m_ThumbMtx);
+      if (!m_HasClipThumb || std::fabs(args.time - m_LastThumbTime) >= 12.0) {
+        needThumb = true;
+      }
+    }
+    std::vector<float> tmpThumb;
+    if (needThumb) {
+      tmpThumb.resize(80u * 45u * 3u, 0.0f);
+      proc.setThumbCaptureTarget(tmpThumb.data(), true);
+    }
+
     proc.processSmart();
+
+    if (needThumb && proc.wasThumbCaptured()) {
+      std::lock_guard<std::mutex> lk(m_ThumbMtx);
+      m_ClipThumbRgb3.swap(tmpThumb);
+      m_LastThumbTime = args.time;
+      m_HasClipThumb = true;
+    }
   }
 
 private:
@@ -627,6 +714,15 @@ private:
   DoubleParam* m_ChromaticAberr;
   DoubleParam* m_GateWeave;
   DoubleParam* m_SoftFocus;
+
+  DoubleParam* m_SkinProt;
+  DoubleParam* m_FoliageProt;
+  DoubleParam* m_EarthRich;
+
+  std::mutex m_ThumbMtx;
+  std::vector<float> m_ClipThumbRgb3;
+  double m_LastThumbTime = -1e9;
+  bool m_HasClipThumb = false;
 };
 
 // ============================================================================
@@ -838,6 +934,14 @@ public:
     addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_CHROMATICABERRATION, "Chromatic Aberration", "Radial R/B lateral dispersion", 0.07, 0.0, 1.0, 0.01);
     addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_SOFTFOCUS, "Optical Diffusion (Pro-Mist)", "Soft diffuse micro-veil", 0.10, 0.0, 1.0, 0.01);
     addDouble(desc, page, gOpt, gsfilm::kParam_OPTICS_GATEWEAVE, "Gate Weave", "Deterministic PCG32 sub-pixel weave", 0.04, 0.0, 1.0, 0.01);
+
+    // 9. SKIN & FOLIAGE PROTECTION (OKLCh Semantic Guards)
+    GroupParamDescriptor* gMsk = desc.defineGroupParam("grp_masks");
+    gMsk->setLabels("9. Skin & Foliage Protection (OKLCh)", "9. Protection", "Protection");
+    gMsk->setOpen(false);
+    addDouble(desc, page, gMsk, gsfilm::kParam_MASKS_SKINPROTECTION, "Skin Tone Protection", "Preserves natural OKLCh skin hue & chroma", 0.45, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gMsk, gsfilm::kParam_MASKS_FOLIAGEPROTECTION, "Foliage Control", "Tames fluorescent digital greens into filmic foliage", 0.40, 0.0, 1.0, 0.01);
+    addDouble(desc, page, gMsk, gsfilm::kParam_MASKS_EARTHRICHNESS, "Earth & Wood Richness", "Adds organic subtractive depth to earth/amber tones", 0.25, 0.0, 1.0, 0.01);
   }
 
   ImageEffect* createInstance(OfxImageEffectHandle handle, ContextEnum /*ctx*/) override {

@@ -343,12 +343,121 @@ struct KernelParams {
   float damageFlicker = 0.0f;
   float damageGateWeave = 0.0f;
   float damageAging = 0.0f;
+
+  // Semantic OKLCh Guards (0.0 = bypassed for exact legacy parity)
+  float skinProtection = 0.0f;
+  float foliageProtection = 0.0f;
+  float earthRichness = 0.0f;
 };
+
+// Exact Björn Ottosson Display Rec.709 -> OKLab / OKLCh helpers for semantic skin & foliage guards
+GSF_HOST_DEVICE inline Vec3 displayRgbToOklab(Vec3 c) {
+  const float r = powf(clamp01(c.x), 2.4f);
+  const float g = powf(clamp01(c.y), 2.4f);
+  const float b = powf(clamp01(c.z), 2.4f);
+  const float l = cbrtf(fmaxf(0.0f, 0.4122214708f * r + 0.5363325363f * g + 0.0514459929f * b));
+  const float m = cbrtf(fmaxf(0.0f, 0.2119034982f * r + 0.6806995451f * g + 0.1073969566f * b));
+  const float s = cbrtf(fmaxf(0.0f, 0.0883024619f * r + 0.2817188376f * g + 0.6299787005f * b));
+  return {
+    0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+    1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+    0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s
+  };
+}
+
+GSF_HOST_DEVICE inline Vec3 oklabToDisplayRgb(Vec3 lab) {
+  const float l_ = lab.x + 0.3963377774f * lab.y + 0.2158037573f * lab.z;
+  const float m_ = lab.x - 0.1055613458f * lab.y - 0.0638541728f * lab.z;
+  const float s_ = lab.x - 0.0894841775f * lab.y - 1.2914855480f * lab.z;
+  const float l = l_ * l_ * l_;
+  const float m = m_ * m_ * m_;
+  const float s = s_ * s_ * s_;
+  const float r = fmaxf(0.0f,  4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s);
+  const float g = fmaxf(0.0f, -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s);
+  const float b = fmaxf(0.0f, -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s);
+  return {linearToDisplayRec709Ch(r), linearToDisplayRec709Ch(g), linearToDisplayRec709Ch(b)};
+}
+
+GSF_HOST_DEVICE inline float angleDiffDeg(float a, float b) {
+  float d = a - b;
+  while (d > 180.0f) d -= 360.0f;
+  while (d < -180.0f) d += 360.0f;
+  return d;
+}
+
+GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
+    Vec3 cGraded, Vec3 cBase, float skinProt, float foliageProt, float earthRich) {
+  if (skinProt <= 0.001f && foliageProt <= 0.001f && earthRich <= 0.001f) {
+    return cGraded;
+  }
+  const Vec3 labB = displayRgbToOklab(cBase);
+  const Vec3 labG = displayRgbToOklab(cGraded);
+
+  const float cB = sqrtf(labB.y * labB.y + labB.z * labB.z);
+  float cG = sqrtf(labG.y * labG.y + labG.z * labG.z);
+  if (cB < 0.015f && cG < 0.015f) return cGraded;
+
+  const float radToDeg = 57.2957795f;
+  const float degToRad = 0.0174532925f;
+  const float hB = atan2f(labB.z, labB.y) * radToDeg;
+  float hG = atan2f(labG.z, labG.y) * radToDeg;
+  float L = labG.x;
+
+  // 1. Skin Tone Protection (OKLCh hue centered ~46 deg, preserves film contrast L while guarding hue/chroma)
+  if (skinProt > 0.001f && cB > 0.020f && labB.x > 0.22f && labB.x < 0.90f) {
+    const float dh = angleDiffDeg(hB, 46.0f);
+    const float wHue = expf(-(dh * dh) / (2.0f * 16.0f * 16.0f));
+    const float wChr = clamp01((cB - 0.020f) / 0.035f) * clamp01((0.18f - cB) / 0.06f);
+    const float wLum = clamp01((labB.x - 0.22f) / 0.14f) * clamp01((0.92f - labB.x) / 0.12f);
+    const float wSkin = wHue * wChr * wLum * clamp01(skinProt);
+    if (wSkin > 0.002f) {
+      // Pull hue smoothly back toward natural base skin hue & prevent orange/neon oversaturation
+      hG += angleDiffDeg(hB, hG) * (wSkin * 0.78f);
+      const float maxSafeC = fmaxf(cB * 1.12f, 0.065f);
+      if (cG > maxSafeC) {
+        cG = cG + (maxSafeC - cG) * (wSkin * 0.72f);
+      }
+    }
+  }
+
+  // 2. Foliage Protection (tames fluorescent digital yellow-greens into deep cinematic forest greens)
+  if (foliageProt > 0.001f && cG > 0.030f && L > 0.15f && L < 0.88f) {
+    const float dh = angleDiffDeg(hG, 134.0f);
+    const float wHue = expf(-(dh * dh) / (2.0f * 22.0f * 22.0f));
+    const float wChr = clamp01((cG - 0.030f) / 0.055f);
+    const float wVeg = wHue * wChr * clamp01(foliageProt);
+    if (wVeg > 0.002f) {
+      // Gently steer electric lime (<135 deg) slightly deeper emerald (+5 deg) and cap neon chroma
+      if (hG < 138.0f && hG > 95.0f) {
+        hG += (138.0f - hG) * 0.14f * wVeg;
+      }
+      const float neonExcess = fmaxf(0.0f, cG - 0.115f);
+      cG -= neonExcess * 0.42f * wVeg;
+      L *= (1.0f - 0.045f * wVeg);
+    }
+  }
+
+  // 3. Earth Richness (adds organic subtractive depth to wood, soil, stone, and warm golden browns)
+  if (earthRich > 0.001f && cG > 0.025f && L > 0.16f && L < 0.74f) {
+    const float dh = angleDiffDeg(hG, 78.0f);
+    const float wHue = expf(-(dh * dh) / (2.0f * 15.0f * 15.0f));
+    const float wChr = clamp01((cG - 0.025f) / 0.04f) * clamp01((0.18f - cG) / 0.06f);
+    const float wEarth = wHue * wChr * clamp01(earthRich);
+    if (wEarth > 0.002f) {
+      cG *= (1.0f + 0.14f * wEarth);
+      L *= (1.0f - 0.035f * wEarth);
+    }
+  }
+
+  const float hRad = hG * degToRad;
+  return oklabToDisplayRgb({clamp01(L), cG * cosf(hRad), cG * sinf(hRad)});
+}
 
 // Complete per-pixel Color + Film Engine stage (Output: linear RGB [0..inf) ready for Optical Engine!)
 GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const KernelParams& p) {
   float scenePeakLin = 0.0f;
   Vec3 c = applyInputStageWithPeak(inRgb, p.inputSpaceIdx, p.exposureEv, p.tempShift, p.tintShift, &scenePeakLin);
+  const Vec3 cBase = c;
 
   // 1. Film Negative H&D + DIR
   if (p.filmEnabled) {
@@ -480,6 +589,11 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
       clamp01(c.y + (pDisp.y - c.y) * mix),
       clamp01(c.z + (pDisp.z - c.z) * mix)
     };
+  }
+
+  // 7. Semantic OKLCh Skin Protection, Foliage Control & Earth Richness
+  if (p.skinProtection > 0.001f || p.foliageProtection > 0.001f || p.earthRichness > 0.001f) {
+    c = applySemanticOklchGuards(c, cBase, p.skinProtection, p.foliageProtection, p.earthRichness);
   }
 
   // Return display-linear RGB ready for the Linear Optical Engine (Halation, Bloom, Optics, Grain).
