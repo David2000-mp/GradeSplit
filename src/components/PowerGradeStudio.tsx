@@ -434,6 +434,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [isBypassHeld, setIsBypassHeld] = useState(false);
   const [maskOverlay, setMaskOverlay] = useState<SemanticMaskOverlayMode>('off');
   const [gpuActive, setGpuActive] = useState(false);
+  const [glEpoch, setGlEpoch] = useState(0); // bumps after a WebGL2 context restore to force a re-render
   const stageRef = useRef<HTMLDivElement>(null);
   const glCanvasRef = useRef<HTMLCanvasElement>(null);
   const glRendererRef = useRef<WebGLLutStageRenderer | null>(null);
@@ -1526,6 +1527,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     const renderer = new WebGLLutStageRenderer(canvas);
     if (renderer.isReady()) {
       glRendererRef.current = renderer;
+      renderer.onContextRestored = () => setGlEpoch((n) => n + 1);
       setGpuActive(true);
     }
     return () => {
@@ -1586,6 +1588,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     isBypassHeld,
     filmTexture,
     maskOverlay,
+    glEpoch,
   ]);
 
   // White-Balance Eyedropper

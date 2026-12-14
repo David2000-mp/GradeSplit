@@ -9,6 +9,16 @@
 
 namespace gsfilm {
 
+// Blur sizes in half-res pixels. They scale linearly with the half-res width (no upper clamp) so a 1080p frame and its
+// 4K / 6K version get the same optical look; the old 28 px / 8.5 px caps made halation 40% smaller at 4K and 70% at 6K.
+// Mirror of halationRadiusPx in src/engine/cpuOpticalReference.ts. The floors only protect thumbnails.
+GSF_HOST_DEVICE inline float halationRadiusPx(int w2, float radiusNorm) {
+  return clampf(radiusNorm, 0.1f, 2.0f) * fmaxf(3.0f, static_cast<float>(w2) * 0.025f);
+}
+GSF_HOST_DEVICE inline float diffuseSigmaPx(int w2) {
+  return fmaxf(1.4f, static_cast<float>(w2) * 0.0045f);
+}
+
 // ============================================================================
 // EXACT 32-BIT PCG32 PRNG (BIT-IDENTICAL TO GLSL uint & TS Math.imul)
 // ============================================================================

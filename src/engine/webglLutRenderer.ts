@@ -510,6 +510,27 @@ export class WebGLLutStageRenderer {
 
   private loc: Record<string, WebGLUniformLocation | null> = {};
 
+  /** Fired after the GPU context came back and every resource was rebuilt: the owner should re-render. */
+  public onContextRestored: (() => void) | null = null;
+
+  private readonly handleContextLost = (e: Event): void => {
+    e.preventDefault(); // without this the browser never fires webglcontextrestored
+    // Every GL object died with the context: drop the handles so isReady() is false until restore.
+    this.program = null;
+    this.clipTex = null;
+    this.leftTex = null;
+    this.lutTex = null;
+    this.opticalPipeline = null;
+    this.loc = {};
+  };
+
+  private readonly handleContextRestored = (): void => {
+    this.clipUploadedId = '';
+    this.leftUploadedId = '';
+    this.initResources();
+    if (this.isReady()) this.onContextRestored?.();
+  };
+
   constructor(private canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', {
       alpha: false,
@@ -519,6 +540,15 @@ export class WebGLLutStageRenderer {
     });
     if (!gl) return;
     this.gl = gl;
+    canvas.addEventListener('webglcontextlost', this.handleContextLost);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
+    this.initResources();
+  }
+
+  /** Builds program, textures and uniform locations; runs at construction and again after a context restore. */
+  private initResources(): void {
+    const gl = this.gl;
+    if (!gl) return;
 
     const vs = this.compile(gl.VERTEX_SHADER, VERT_SRC);
     const fs = this.compile(gl.FRAGMENT_SHADER, FRAG_SRC);
@@ -839,6 +869,8 @@ export class WebGLLutStageRenderer {
   }
 
   public dispose(): void {
+    this.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored);
     const gl = this.gl;
     if (!gl) return;
     if (this.opticalPipeline) {

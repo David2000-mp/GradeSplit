@@ -703,7 +703,7 @@ extern "C" bool RunGradeSplitCudaPipelineStrided(
   if (halActive) {
     kHalationExtract<<<grid2D(w2, h2, blk), blk, 0, stream>>>(
         width, height, w2, h2, p.halationThreshold, current, pool->halA);
-    const float radiusPx = clampf(p.halationRadius, 0.1f, 2.0f) * clampf(static_cast<float>(w2) * 0.025f, 3.0f, 28.0f);
+    const float radiusPx = halationRadiusPx(w2, p.halationRadius);
     kHalationBlur1D<<<grid2D(w2, h2, blkH), blkH, 0, stream>>>(
         w2, h2, 1.0f, 0.0f, radiusPx, pool->halA, pool->halB);
     kHalationBlur1D<<<grid2D(w2, h2, blk), blk, 0, stream>>>(
@@ -739,7 +739,7 @@ extern "C" bool RunGradeSplitCudaPipelineStrided(
   if (softFocusActive) {
     kDiffuseDownsample<<<grid2D(w2, h2, blk), blk, 0, stream>>>(
         width, height, w2, h2, current, pool->diffA);
-    const float sigma = clampf(static_cast<float>(w2) * 0.0045f, 1.4f, 8.5f);
+    const float sigma = diffuseSigmaPx(w2);
     kDiffuseBlur1D<<<grid2D(w2, h2, blkH), blkH, 0, stream>>>(
         w2, h2, 1.0f, 0.0f, sigma, pool->diffA, pool->diffB);
     kDiffuseBlur1D<<<grid2D(w2, h2, blk), blk, 0, stream>>>(

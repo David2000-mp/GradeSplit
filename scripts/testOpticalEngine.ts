@@ -29,7 +29,8 @@ import {
   runCpuOpticalPipeline,
 } from '../src/engine/cpuOpticalReference';
 import { estimateOpticalPoolVramBytes } from '../src/engine/webglBufferPool';
-import { DEFAULT_FILM_TEXTURE, FilmTextureSettings } from '../src/engine/webglLutRenderer';
+import { DEFAULT_FILM_TEXTURE, FilmTextureSettings, WebGLLutStageRenderer } from '../src/engine/webglLutRenderer';
+import { halationRadiusPx } from '../src/engine/cpuOpticalReference';
 
 let passed = 0;
 let failed = 0;
@@ -430,6 +431,43 @@ function main(): void {
     const outPath = path.join(root, 'test_output', 'stage2_optics', 'stage2_optics_visual_grid.png');
     encodePng(grid, outPath);
     assert(fs.existsSync(outPath), `Visual optical comparison grid exported: ${outPath}`);
+  }
+
+  // #21 halation radius is resolution independent
+  {
+    const r1080 = halationRadiusPx(960, 1.0);
+    const r4k = halationRadiusPx(1920, 1.0);
+    const r6k = halationRadiusPx(3072, 1.0);
+    assert(
+      Math.abs(r4k / r1080 - 2) < 1e-9 && Math.abs(r6k / r1080 - 3.2) < 1e-9,
+      `Halation radius scales with width: 1080p ${r1080.toFixed(1)} px, 4K ${r4k.toFixed(1)} px, 6K ${r6k.toFixed(1)} px`
+    );
+  }
+
+  // #23 WebGL2 context loss / restore (fake GL: every call succeeds)
+  {
+    const listeners: Record<string, ((e: Event) => void) | undefined> = {};
+    const gl = new Proxy({}, {
+      get: (_t, k) => (k === 'getShaderParameter' || k === 'getProgramParameter' ? () => true : () => ({})),
+    });
+    const canvas = {
+      width: 1,
+      height: 1,
+      getContext: () => gl,
+      addEventListener: (type: string, fn: (e: Event) => void) => { listeners[type] = fn; },
+      removeEventListener: (type: string) => { delete listeners[type]; },
+    } as unknown as HTMLCanvasElement;
+    const renderer = new WebGLLutStageRenderer(canvas);
+    let restored = 0;
+    renderer.onContextRestored = () => { restored++; };
+    assert(renderer.isReady(), 'Renderer ready after init');
+    let prevented = false;
+    listeners['webglcontextlost']?.({ preventDefault: () => { prevented = true; } } as unknown as Event);
+    assert(prevented && !renderer.isReady(), 'Context loss is prevented (so restore can fire) and renderer reports not ready');
+    listeners['webglcontextrestored']?.({} as unknown as Event);
+    assert(renderer.isReady() && restored === 1, 'Context restore rebuilds GPU resources and notifies the owner once');
+    renderer.dispose();
+    assert(!listeners['webglcontextlost'] && !listeners['webglcontextrestored'], 'dispose() removes the context listeners');
   }
 
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed.`);

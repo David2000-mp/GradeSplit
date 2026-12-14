@@ -146,6 +146,11 @@ export function linearFloatToRgba8(img: FloatRgbImage): Rgba8Image {
 // 1. HALATION PASS (Linear Soft-Knee + Dual-Scale Separable Exponential PSF)
 // ============================================================================
 
+/** Halation PSF radius in half-res px; linear in width so 1080p/4K/6K look alike. Mirror of halationRadiusPx in gradesplit_optics.hpp. */
+export function halationRadiusPx(w2: number, radiusNorm: number): number {
+  return clamp(radiusNorm, 0.1, 2.0) * Math.max(3, w2 * 0.025);
+}
+
 export function computeCpuHalationMap(
   src: FloatRgbImage,
   threshold: number,
@@ -173,7 +178,7 @@ export function computeCpuHalationMap(
     }
   }
 
-  const radiusPx = clamp(radiusNorm, 0.1, 2.0) * Math.max(3, Math.min(28, w2 * 0.025));
+  const radiusPx = halationRadiusPx(w2, radiusNorm);
   const sigma1 = Math.max(0.8, radiusPx * 0.35);
   const sigma2 = Math.max(1.8, radiusPx * 1.0);
   const stride = Math.max(1.0, radiusPx / 14.0);

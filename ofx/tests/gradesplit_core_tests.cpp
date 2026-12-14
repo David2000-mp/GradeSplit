@@ -289,6 +289,21 @@ int main() {
     check(worstSlope < 0.6f, "6-Hue dye hue-shift stays smooth across sectors (no jumps)");
   }
 
+  // Optical blur sizes must be resolution independent (#21): 1080p / 4K UHD / 6K half-res widths
+  {
+    const int w2s[3] = {960, 1920, 3072};
+    float worstRel = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+      const float k = static_cast<float>(w2s[i]) / static_cast<float>(w2s[0]);
+      const float hr = halationRadiusPx(w2s[i], 1.0f), ds = diffuseSigmaPx(w2s[i]);
+      worstRel = std::fmax(worstRel, std::fabs(hr / (halationRadiusPx(w2s[0], 1.0f) * k) - 1.0f));
+      worstRel = std::fmax(worstRel, std::fabs(ds / (diffuseSigmaPx(w2s[0]) * k) - 1.0f));
+      std::printf("  OPTICS w2=%4d halation radius=%6.2f px (%.4f of w2) diffuse sigma=%5.2f px (%.4f of w2)\n",
+                  w2s[i], hr, hr / static_cast<float>(w2s[i]), ds, ds / static_cast<float>(w2s[i]));
+    }
+    check(worstRel < 1e-5f, "Halation radius and diffusion sigma scale linearly with resolution (1080p/4K/6K)");
+  }
+
   // Cross-language goldens (consumed by scripts/verifyCrossParity.ts):
   //  - GOLDEN_INPUT: Input CST of the 13 camera spaces (log code values -> Display Rec.709)
   //  - GOLDEN_STAGES: Developer + Compression + Expand chain

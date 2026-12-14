@@ -32,7 +32,7 @@ import {
   FINAL_COMPOSITE_FRAGMENT,
   LINEAR_COMBINE_HALATION_BLOOM_FRAGMENT,
 } from './shaders/composite.glsl';
-import { grainPitchForStock } from './cpuOpticalReference';
+import { grainPitchForStock, halationRadiusPx } from './cpuOpticalReference';
 import type { FilmTextureSettings, SemanticMaskOverlayMode } from './webglLutRenderer';
 
 function compileProgram(
@@ -198,7 +198,7 @@ export class WebGLOpticalPipeline {
       gl.uniform1f(gl.getUniformLocation(this.progHalExtract, 'uKnee'), 0.08);
       this.drawQuadTo(halA, w2, h2);
 
-      const radiusPx = Math.max(3, Math.min(28, w2 * 0.025)) * Math.max(0.1, ft.halationRadius);
+      const radiusPx = halationRadiusPx(w2, ft.halationRadius);
 
       // Horizontal exponential PSF
       gl.useProgram(this.progHalBlur);
@@ -320,7 +320,7 @@ export class WebGLOpticalPipeline {
       gl.uniform2f(gl.getUniformLocation(this.progBloomDown, 'uSrcTexelSize'), 1 / width, 1 / height);
       this.drawQuadTo(diffA, w2, h2);
 
-      const diffRadius = Math.max(2.0, Math.min(10.0, w2 * 0.006));
+      const diffRadius = Math.max(2.0, w2 * 0.006);
       gl.useProgram(this.progHalBlur);
       this.bindTex2D(0, diffA.texture);
       gl.uniform1i(gl.getUniformLocation(this.progHalBlur, 'uTex'), 0);

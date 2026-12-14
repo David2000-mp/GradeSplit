@@ -61,7 +61,7 @@ import {
   dwgToSceneLinearRec709,
   sceneLinearRec709ToDwg,
 } from '../src/engine/colorSpaceEngine';
-import { lutWorkerClient } from '../src/engine/workers/lutWorkerClient';
+import { lutWorkerClient, LutWorkerClient, LutJobSuperseded } from '../src/engine/workers/lutWorkerClient';
 
 let passed = 0;
 let failed = 0;
@@ -445,6 +445,47 @@ async function main(): Promise<void> {
     Math.abs(compiled17.data[midIdx + 2] - directMid[2])
   );
   assert(lutDiff < 1e-6, `lutWorkerClient matches direct evaluation (maxDiff=${lutDiff.toExponential(2)})`);
+
+  // #24 stale LUT jobs are superseded; the busy worker is restarted and other kinds are replayed
+  {
+    interface FakeMsg { id: number; kind: string }
+    const made: FakeWorker[] = [];
+    class FakeWorker {
+      terminated = false;
+      posted: FakeMsg[] = [];
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: ((ev: { message: string }) => void) | null = null;
+      constructor() { made.push(this); }
+      postMessage(m: FakeMsg) { this.posted.push(m); }
+      terminate() { this.terminated = true; }
+    }
+    class TestClient extends LutWorkerClient {
+      protected createWorker(): Worker { return new FakeWorker() as unknown as Worker; }
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    g.window = {};
+    g.Worker = FakeWorker;
+    try {
+      const c = new TestClient();
+      const p1 = c.compilePhotochemicalLut3D(17, fullLab);
+      const other = c.compileOutputCstLut3D(17, false);
+      const p1Result = p1.then(() => 'resolved', (e) => (e instanceof LutJobSuperseded ? 'superseded' : 'error'));
+      const p2 = c.compilePhotochemicalLut3D(33, fullLab);
+      const w0 = made[0], w1 = made[1];
+      assert(made.length === 2 && w0.terminated, 'Superseding request restarts the busy LUT worker');
+      assert((await p1Result) === 'superseded', 'Stale LUT job rejects with LutJobSuperseded');
+      const replayed = w1.posted.map((m) => m.kind).join(',');
+      assert(replayed === 'output_cst,photochemical', `Other-kind job is replayed, then the new job runs (${replayed})`);
+      w1.onmessage?.({ data: { id: w1.posted[0].id, size: 17, data: new Float32Array(17 * 17 * 17 * 3), elapsedMs: 0 } });
+      w1.onmessage?.({ data: { id: w1.posted[1].id, size: 33, data: new Float32Array(33 * 33 * 33 * 3), elapsedMs: 0 } });
+      const [o, n] = await Promise.all([other, p2]);
+      assert(o.size === 17 && n.size === 33, 'Replayed and latest jobs both resolve with their own LUT');
+      c.dispose();
+    } finally {
+      delete g.window;
+      delete g.Worker;
+    }
+  }
 
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exit(1);

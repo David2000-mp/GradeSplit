@@ -19,15 +19,30 @@ import {
   LutWorkerResponse,
 } from './lutWorker';
 
+/** Rejection reason for a job replaced by a newer request of the same kind (callers should ignore it). */
+export class LutJobSuperseded extends Error {
+  constructor() {
+    super('LUT job superseded by a newer request');
+    this.name = 'LutJobSuperseded';
+  }
+}
+
 interface PendingJob {
+  req: LutWorkerPayload;
   resolve: (lut: CompiledLut3D) => void;
   reject: (err: Error) => void;
 }
 
-class LutWorkerClient {
+export class LutWorkerClient {
   private worker: Worker | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingJob>();
+
+  protected createWorker(): Worker {
+    return new Worker(new URL('./lutWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+  }
 
   private ensureWorker(): Worker | null {
     if (typeof Worker === 'undefined' || typeof window === 'undefined') {
@@ -35,9 +50,7 @@ class LutWorkerClient {
     }
     if (!this.worker) {
       try {
-        this.worker = new Worker(new URL('./lutWorker.ts', import.meta.url), {
-          type: 'module',
-        });
+        this.worker = this.createWorker();
         this.worker.onmessage = (ev: MessageEvent<LutWorkerResponse>) => {
           const msg = ev.data;
           const job = this.pending.get(msg.id);
@@ -64,28 +77,50 @@ class LutWorkerClient {
     return this.worker;
   }
 
+  private compileSync(req: LutWorkerPayload): Promise<CompiledLut3D> {
+    // Clean synchronous fallback (Node test suites / SSR)
+    if (req.kind === 'photochemical') {
+      return Promise.resolve({
+        size: req.size,
+        data: compilePhotochemicalLut3DSync(req.size, req.lab),
+      });
+    }
+    if (req.kind === 'input_cst') {
+      return Promise.resolve(
+        compileInputCstLut3D(req.space, req.size, null, req.workingSpace)
+      );
+    }
+    return Promise.resolve(compileDwgToRec709Lut3D(req.size, req.inputWasRec709));
+  }
+
   private dispatch(req: LutWorkerPayload): Promise<CompiledLut3D> {
-    const worker = this.ensureWorker();
-    if (!worker) {
-      // Clean synchronous fallback (Node test suites / SSR)
-      if (req.kind === 'photochemical') {
-        return Promise.resolve({
-          size: req.size,
-          data: compilePhotochemicalLut3DSync(req.size, req.lab),
-        });
+    let worker = this.ensureWorker();
+    if (!worker) return this.compileSync(req);
+
+    // Latest request of a kind wins (slider drags queue many): reject the stale ones and restart the worker so it
+    // abandons the compile in flight (a busy worker cannot see later messages). Other kinds are replayed.
+    const stale = [...this.pending].filter(([, j]) => j.req.kind === req.kind);
+    if (stale.length > 0) {
+      for (const [staleId, job] of stale) {
+        this.pending.delete(staleId);
+        job.reject(new LutJobSuperseded());
       }
-      if (req.kind === 'input_cst') {
-        return Promise.resolve(
-          compileInputCstLut3D(req.space, req.size, null, req.workingSpace)
-        );
+      worker.terminate();
+      this.worker = null;
+      worker = this.ensureWorker();
+      if (!worker) {
+        for (const [, job] of this.pending) job.reject(new Error('LUT Worker unavailable'));
+        this.pending.clear();
+        return this.compileSync(req);
       }
-      return Promise.resolve(compileDwgToRec709Lut3D(req.size, req.inputWasRec709));
+      for (const [keptId, job] of this.pending) worker.postMessage({ ...job.req, id: keptId });
     }
 
     const id = this.nextId++;
+    const w = worker;
     return new Promise<CompiledLut3D>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      worker.postMessage({ ...req, id });
+      this.pending.set(id, { req, resolve, reject });
+      w.postMessage({ ...req, id });
     });
   }
 

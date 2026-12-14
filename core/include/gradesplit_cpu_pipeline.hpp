@@ -91,7 +91,7 @@ inline void runCpuFullPipelineRGBA(
       }
     }
 
-    const float radiusPx = clampf(p.halationRadius, 0.1f, 2.0f) * clampf(static_cast<float>(w2) * 0.025f, 3.0f, 28.0f);
+    const float radiusPx = halationRadiusPx(w2, p.halationRadius);
     const float sigma1 = fmaxf(0.8f, radiusPx * 0.35f);
     const float sigma2 = fmaxf(1.8f, radiusPx * 1.0f);
     const float stride = fmaxf(1.0f, radiusPx / 14.0f);
@@ -272,7 +272,7 @@ inline void runCpuFullPipelineRGBA(
         diffA[o + 0] = c.x; diffA[o + 1] = c.y; diffA[o + 2] = c.z; diffA[o + 3] = 1.0f;
       }
     }
-    const float sigma = clampf(static_cast<float>(w2) * 0.0045f, 1.4f, 8.5f);
+    const float sigma = diffuseSigmaPx(w2);
     const float inv2s2 = 1.0f / (2.0f * sigma * sigma);
     const float stepPx = fmaxf(1.0f, sigma * 0.45f);
     auto blurDiff1D = [&](const float* inp, float* out, float ax, float ay) {
