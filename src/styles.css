@@ -112,8 +112,8 @@ select {
   padding: 0 6px;
 }
 .brand-title b {
-  font-weight: 800;
-  letter-spacing: 0.12em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
 }
 .brand-title span:last-child {
   font-weight: 500;
@@ -124,9 +124,7 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-left: 6px;
-  padding-left: 12px;
-  border-left: 1px solid var(--border-strong);
+  margin-left: 14px;
 }
 
 .nav-link {
@@ -152,7 +150,6 @@ select {
 .nav-link.active {
   color: var(--text-primary);
   font-weight: 600;
-  background: var(--bg-elevated);
 }
 /* one of the three INTENZA bars as the active indicator */
 .nav-link.active::after {
@@ -721,10 +718,11 @@ select {
 }
 
 .empty-stage h2 {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
   text-transform: uppercase;
+  color: var(--text-secondary);
   color: var(--text-primary);
 }
 
@@ -3919,12 +3917,16 @@ input[type='range']::-webkit-slider-thumb:hover {
   content: attr(data-n);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--intenza-yellow);
+  color: var(--text-muted);
   flex: none;
 }
 .similarity-empty-steps strong {
   color: var(--text-primary);
-  font-weight: 600;
+  font-weight: 500;
+}
+.empty-stage .intenza-mark {
+  color: var(--text-muted);
+  opacity: 0.5;
 }
 
 /* Match score meter: three bars, echoing the INTENZA symbol */

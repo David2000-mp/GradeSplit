@@ -438,7 +438,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       >
         {!hasAnyStill ? (
           <div className="empty-stage">
-            <IntenzaMark size={44} />
+            <IntenzaMark size={26} mono />
             <h2>INTENZA Color</h2>
             <p>
               Arrastra tus stills de <strong>Referencia</strong> y <strong>Final</strong> aquí
