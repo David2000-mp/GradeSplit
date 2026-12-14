@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -41,9 +41,29 @@ interface SimilarityPanelProps {
 }
 
 function scoreColor(score: number): string {
-  if (score >= 82) return '#5fb878';
-  if (score >= 66) return '#FFC400';
-  return '#d65a56';
+  if (score >= 82) return '#7DBB91';
+  if (score >= 66) return '#FDC500';
+  return '#F04424';
+}
+
+/** Eases the displayed score toward `target` so changes read as motion, not a jump. */
+function useCountUp(target: number, ms = 600): number {
+  const [v, setV] = useState(target);
+  const from = useRef(target);
+  useEffect(() => {
+    const start = from.current;
+    if (start === target) return;
+    const t0 = performance.now();
+    let raf = requestAnimationFrame(function tick(now) {
+      const k = Math.min(1, (now - t0) / ms);
+      const cur = start + (target - start) * (1 - Math.pow(1 - k, 3));
+      from.current = cur;
+      setV(cur);
+      if (k < 1) raf = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [target, ms]);
+  return Math.round(v);
 }
 
 function buildAreaPath(bins: number[], w: number, h: number, maxVal: number): string {
@@ -90,6 +110,7 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
 }) => {
   const [showAdvancedLut, setShowAdvancedLut] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const shownScore = useCountUp(report?.overall ?? 0);
 
   if (!report) {
     return (
@@ -122,8 +143,9 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
       <div className="control-group">
         <div className="match-hero-minimal">
           <div>
-            <div className="match-big-score" style={{ color: scoreColor(report.overall) }}>
-              {report.overall}%
+            <div className="match-big-score">
+              {shownScore}
+              <span>%</span>
             </div>
             <div className="match-sub-meta">
               {hasRoi && (
@@ -143,16 +165,7 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
         </div>
 
         <div className="match-meter" aria-hidden="true">
-          {[0, 1, 2].map((i) => (
-            <span key={i}>
-              <i
-                style={{
-                  width: `${Math.max(0, Math.min(1, (report.overall - i * 33.34) / 33.34)) * 100}%`,
-                  background: scoreColor(report.overall),
-                }}
-              />
-            </span>
-          ))}
+          <i style={{ width: `${Math.max(0, Math.min(100, report.overall))}%` }} />
         </div>
 
         {report.suggestions[0] && (

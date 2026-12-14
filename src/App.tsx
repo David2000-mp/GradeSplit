@@ -1739,7 +1739,7 @@ export default function App() {
           </button>
 
           <span className="brand-title">
-            <IntenzaMark size={14} />
+            <IntenzaMark size={13} mono />
             <b>INTENZA</b>
             <span>Color</span>
           </span>
@@ -1765,7 +1765,6 @@ export default function App() {
               onClick={() => setWorkspaceView('powergrade')}
               title="Estudio visual de PowerGrades (Rec.709 / Log + LUTs locales de tu PC + Referencia)"
             >
-              <GitBranch size={12} style={{ color: 'var(--accent)' }} />
               PowerGrade
             </button>
           </nav>
@@ -1798,26 +1797,7 @@ export default function App() {
                   ? `Instalar v${updateInfo.latestVersion}`
                   : `v${updateInfo.latestVersion}`}
             </button>
-          ) : (
-            <button
-              className="btn btn-ghost btn-sm"
-              style={{ borderRadius: 99, padding: '2px 8px', fontSize: 11, opacity: 0.72 }}
-              title="Buscar actualizaciones automáticas en GitHub Releases"
-              onClick={async () => {
-                const res = await window.electronAPI?.checkForUpdates?.();
-                if (!res) return;
-                if (res.updateAvailable) {
-                  showToast({ message: `Nueva versión v${res.latestVersion} disponible.`, type: 'info' });
-                } else if (res.status === 'error') {
-                  showToast({ message: `No se pudo comprobar GitHub: ${res.error || 'sin conexión'}`, type: 'error' });
-                } else {
-                  showToast({ message: `INTENZA Color v${res.currentVersion} está actualizado.`, type: 'success' });
-                }
-              }}
-            >
-              v{appVersion}
-            </button>
-          )}
+          ) : null}
 
           {ofxStatus?.installerAvailable && ofxStatus.needsUpdate && (
             <button
@@ -1901,12 +1881,10 @@ export default function App() {
           </button>
 
           <button
-            className="btn btn-primary btn-sm"
-            style={{ padding: '5px 12px' }}
+            className="btn btn-outline"
             disabled={!canExport || isExporting}
             onClick={handleExport}
           >
-            <Download size={13} />
             <span>{isExporting ? '...' : 'Exportar'}</span>
           </button>
 
