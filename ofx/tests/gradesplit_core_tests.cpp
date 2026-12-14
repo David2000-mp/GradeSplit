@@ -231,6 +231,64 @@ int main() {
     check(worstKneeSlope < 5e-3f && worstKneeCurv < 10.0f, "Compression soft-knee: slope 1 at the knee (no kink) with bounded curvature");
   }
 
+  // Skin mask calibration (#5) and dye sector continuity (#6)
+  {
+    struct Sw { const char* name; float r, g, b; };
+    auto maskOf = [](const Sw& s) {
+      const Vec3 lab = displayRgbToOklab({s.r / 255.0f, s.g / 255.0f, s.b / 255.0f});
+      const float C = std::sqrt(lab.y * lab.y + lab.z * lab.z);
+      const float h = std::atan2(lab.z, lab.y) * 57.2957795f;
+      return skinMaskOklch(lab.x, C, h);
+    };
+    // Fitzpatrick I-VI, Macbeth skins, and the same tones under a tungsten / mixed-light cast (display-linear gains)
+    auto cast = [](float v, float k) { return 255.0f * std::pow(std::fmin(1.0f, std::pow(v / 255.0f, 2.4f) * k), 1.0f / 2.4f); };
+    const float tone[5][3] = {{241, 194, 164}, {224, 172, 125}, {198, 134, 86}, {141, 85, 52}, {90, 56, 37}};
+    float minSkin = 1.0f;
+    const char* minName = "";
+    const Sw skins[] = {{"skin I", 255, 224, 196}, {"skin II", 241, 194, 164}, {"skin III", 224, 172, 125},
+                        {"skin IV", 198, 134, 86}, {"skin V", 141, 85, 52}, {"skin VI", 90, 56, 37},
+                        {"Macbeth dark", 115, 82, 68}, {"Macbeth light", 194, 150, 130}};
+    for (const Sw& s : skins) {
+      const float m = maskOf(s);
+      if (m < minSkin) { minSkin = m; minName = s.name; }
+    }
+    for (int i = 0; i < 5; ++i) {
+      const Sw tung = {"tungsten", cast(tone[i][0], 1.35f), cast(tone[i][1], 1.0f), cast(tone[i][2], 0.55f)};
+      const Sw mixd = {"mixed", cast(tone[i][0], 1.1f), cast(tone[i][1], 1.12f), cast(tone[i][2], 0.85f)};
+      for (const Sw& s : {tung, mixd}) {
+        const float m = maskOf(s);
+        if (m < minSkin) { minSkin = m; minName = s.name; }
+      }
+    }
+    const Sw firebrick = {"firebrick", 178, 34, 34}, brick = {"brick", 150, 62, 45}, sand = {"sand", 194, 178, 128},
+             grass = {"dry grass", 189, 183, 107}, oak = {"dark oak", 101, 67, 33}, orange = {"orange", 255, 140, 0};
+    const float mFire = maskOf(firebrick), mBrick = maskOf(brick), mSand = maskOf(sand), mGrass = maskOf(grass),
+                mOak = maskOf(oak), mOrange = maskOf(orange);
+    std::printf("  SKINMASK min skin=%.2f (%s) | firebrick=%.2f brick=%.2f sand=%.2f grass=%.2f oak=%.2f orange=%.2f\n",
+                minSkin, minName, mFire, mBrick, mSand, mGrass, mOak, mOrange);
+    check(minSkin >= 0.5f, "Skin mask covers Fitzpatrick I-VI + tungsten/mixed-light casts (min weight >= 0.5)");
+    check(mFire <= 0.15f && mSand <= 0.15f && mGrass <= 0.15f, "Skin mask rejects firebrick, sand and dry grass (<= 0.15)");
+    check(mBrick <= 0.5f && mOak <= 0.6f && mOrange <= 0.15f, "Skin mask keeps brick, dark oak and saturated orange low");
+
+    // Dye sectors: partition of unity (uniform trim moves every hue equally) and bounded slope for distinct trims
+    float worstSumErr = 0.0f, worstSlope = 0.0f;
+    const float par[5] = {10.0f, -8.0f, 12.0f, -10.0f, 15.0f};
+    float prevShift = 0.0f;
+    for (int i = 0; i <= 720; ++i) {
+      const float h = i * 0.5f;
+      float w[5];
+      dyeSectorWeights(h, w);
+      worstSumErr = std::fmax(worstSumErr, std::fabs(w[0] + w[1] + w[2] + w[3] + w[4] - 1.0f));
+      float shift = 0.0f;
+      for (int k = 0; k < 5; ++k) shift += w[k] * par[k];
+      if (i > 0) worstSlope = std::fmax(worstSlope, std::fabs(shift - prevShift) / 0.5f);
+      prevShift = shift;
+    }
+    std::printf("  DYE partition-of-unity error=%.2e | max slope=%.3f deg/deg\n", worstSumErr, worstSlope);
+    check(worstSumErr < 1e-5f, "6-Hue dye sectors sum to 1 at every hue (no coverage gap, no overshoot)");
+    check(worstSlope < 0.6f, "6-Hue dye hue-shift stays smooth across sectors (no jumps)");
+  }
+
   // Cross-language goldens (consumed by scripts/verifyCrossParity.ts):
   //  - GOLDEN_INPUT: Input CST of the 13 camera spaces (log code values -> Display Rec.709)
   //  - GOLDEN_STAGES: Developer + Compression + Expand chain
@@ -256,12 +314,14 @@ int main() {
       fp.skinProtection = 0.5f; fp.foliageProtection = 0.4f; fp.earthRichness = 0.3f;
       fp.dyeRedHue = 10.0f; fp.dyeYellowHue = -8.0f; fp.dyeGreenHue = 12.0f; fp.dyeCyanHue = -10.0f; fp.dyeBlueHue = 15.0f;
       fp.dyeBlueSat = 0.20f; fp.dyeGreenSat = -0.15f; fp.dyeWarmSat = 0.25f;
-      const Vec3 fullPatches[12] = {
+      const Vec3 fullPatches[18] = {
         {0.80f, 0.15f, 0.12f}, {0.85f, 0.50f, 0.15f}, {0.85f, 0.80f, 0.20f}, {0.55f, 0.80f, 0.15f},
         {0.24f, 0.48f, 0.22f}, {0.15f, 0.70f, 0.70f}, {0.26f, 0.48f, 0.78f}, {0.75f, 0.20f, 0.65f},
         {0.76f, 0.56f, 0.44f}, {0.45f, 0.30f, 0.22f}, {0.55f, 0.40f, 0.22f}, {0.50f, 0.50f, 0.50f},
+        {1.00f, 0.878f, 0.769f}, {0.85f, 0.60f, 0.30f}, {0.95f, 0.80f, 0.62f}, {0.59f, 0.24f, 0.18f},
+        {0.76f, 0.70f, 0.50f}, {0.78f, 0.59f, 0.35f},
       };
-      for (int i = 0; i < 12; ++i) {
+      for (int i = 0; i < 18; ++i) {
         const Vec3 lin = evaluateFilmColorStageToLinear(fullPatches[i], fp);
         std::printf("  GOLDEN_FULL[%d]=%.6f,%.6f,%.6f\n", i,
                     linearToDisplayRec709Ch(lin.x), linearToDisplayRec709Ch(lin.y), linearToDisplayRec709Ch(lin.z));

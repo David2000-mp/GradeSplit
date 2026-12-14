@@ -770,6 +770,35 @@ function angleDiffDegGs(a: number, b: number): number {
   return d;
 }
 
+function smoothstep01Gs(x: number, a: number, b: number): number {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+}
+
+/** Skin mask in OKLCh (0..1) from the BASE colour. Mirror of skinMaskOklch in gradesplit_film.hpp (see its notes). */
+export function skinMaskOklch(L: number, C: number, hDeg: number): number {
+  if (!(C > 0.016 && L > 0.18 && L < 0.985)) return 0;
+  const dh = angleDiffDegGs(hDeg, 48);
+  const sigma = dh < 0 ? 12 : 13 + 8 * smoothstep01Gs(L, 0.55, 0.8);
+  const wHue = Math.exp(-(dh * dh) / (2 * sigma * sigma));
+  const wChr = clamp01((C - 0.016) / 0.024) * clamp01((0.19 - C) / 0.065);
+  const wLum = clamp01((L - 0.18) / 0.12) * clamp01((1 - L) / 0.07);
+  return wHue * wChr * wLum;
+}
+
+const DYE_CENTERS = [28, 92, 142, 198, 256];
+const DYE_SIGMAS = [24, 24, 26, 26, 30];
+
+/** Normalised Red/Yellow/Green/Cyan/Blue hue-sector weights (partition of unity). Mirror of dyeSectorWeights in the C++ header. */
+export function dyeSectorWeights(hDeg: number): number[] {
+  const w = DYE_CENTERS.map((c, i) => {
+    const d = angleDiffDegGs(hDeg, c);
+    return Math.exp(-(d * d) / (2 * DYE_SIGMAS[i] * DYE_SIGMAS[i]));
+  });
+  const inv = 1 / Math.max(1e-4, w.reduce((a, b) => a + b, 0));
+  return w.map((v) => v * inv);
+}
+
 export function applySemanticOklchGuards(
   cGraded: [number, number, number],
   cBase: [number, number, number],
@@ -798,15 +827,7 @@ export function applySemanticOklchGuards(
   // 0. 6-Hue Subtractive Dye Calibration (Gaussian OKLCh hue sectors)
   if (hasDye && cG > 0.015) {
     const chrGate = clamp01((cG - 0.015) / 0.045);
-    const hueW = (centerDeg: number, sigmaDeg: number): number => {
-      const d = angleDiffDegGs(hG, centerDeg);
-      return Math.exp(-(d * d) / (2 * sigmaDeg * sigmaDeg));
-    };
-    const wR = hueW(28, 24);
-    const wY = hueW(92, 24);
-    const wG = hueW(142, 26);
-    const wC = hueW(198, 26);
-    const wB = hueW(256, 30);
+    const [wR, wY, wG, wC, wB] = dyeSectorWeights(hG);
     const hueShift =
       wR * p.dyeRedHue + wY * p.dyeYellowHue + wG * p.dyeGreenHue + wC * p.dyeCyanHue + wB * p.dyeBlueHue;
     hG += hueShift * chrGate;
@@ -822,13 +843,9 @@ export function applySemanticOklchGuards(
     }
   }
 
-  // 1. Skin Tone Protection (OKLCh hue ~46 deg, applied AFTER dye shifts)
-  if (p.skinProtection > 0.001 && cB > 0.02 && labB[0] > 0.22 && labB[0] < 0.9) {
-    const dh = angleDiffDegGs(hB, 46);
-    const wHue = Math.exp(-(dh * dh) / (2 * 16 * 16));
-    const wChr = clamp01((cB - 0.02) / 0.035) * clamp01((0.18 - cB) / 0.06);
-    const wLum = clamp01((labB[0] - 0.22) / 0.14) * clamp01((0.92 - labB[0]) / 0.12);
-    const wSkin = wHue * wChr * wLum * clamp01(p.skinProtection);
+  // 1. Skin Tone Protection (OKLCh hue ~48 deg, applied AFTER dye shifts)
+  if (p.skinProtection > 0.001) {
+    const wSkin = skinMaskOklch(labB[0], cB, hB) * clamp01(p.skinProtection);
     if (wSkin > 0.002) {
       hG += angleDiffDegGs(hB, hG) * (wSkin * 0.8);
       const maxSafeC = Math.max(cB * 1.12, 0.065);

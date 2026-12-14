@@ -425,6 +425,44 @@ GSF_HOST_DEVICE inline float angleDiffDeg(float a, float b) {
   return d;
 }
 
+GSF_HOST_DEVICE inline float smoothstep01(float x, float a, float b) {
+  const float t = clamp01((x - a) / (b - a));
+  return t * t * (3.0f - 2.0f * t);
+}
+
+// Skin mask in OKLCh (the "gsf_msk_skin" weight, 0..1) from the BASE (pre-grade) colour.
+// Calibrated on Fitzpatrick I-VI swatches incl. tungsten / mixed-light casts (see gradesplit_core_tests.cpp):
+//  - hue centre 48 deg; tolerance toward red (brick) is tight (12 deg) while the tolerance toward yellow
+//    grows with lightness (13 -> 21 deg): light skin under tungsten drifts to 65-70 deg, dark wood does not
+//  - chroma gate 0.016..0.040 up, falls 0.125..0.19 (skin under tungsten reaches ~0.14, saturated orange 0.18)
+//  - lightness covers very light skin (up to L 0.985) and very dark skin (from L 0.18)
+// Mirror of skinMaskOklch in src/engine/filmResponseEngine.ts.
+GSF_HOST_DEVICE inline float skinMaskOklch(float L, float C, float hDeg) {
+  if (!(C > 0.016f && L > 0.18f && L < 0.985f)) return 0.0f;
+  const float dh = angleDiffDeg(hDeg, 48.0f);
+  const float sigma = dh < 0.0f ? 12.0f : 13.0f + 8.0f * smoothstep01(L, 0.55f, 0.80f);
+  const float wHue = expf(-(dh * dh) / (2.0f * sigma * sigma));
+  const float wChr = clamp01((C - 0.016f) / 0.024f) * clamp01((0.19f - C) / 0.065f);
+  const float wLum = clamp01((L - 0.18f) / 0.12f) * clamp01((1.0f - L) / 0.07f);
+  return wHue * wChr * wLum;
+}
+
+// Normalised Gaussian hue sectors Red/Yellow/Green/Cyan/Blue (centres 28/92/142/198/256 deg).
+// Weights sum to exactly 1 at every hue (partition of unity): a uniform dye trim moves every hue equally, with no
+// uncovered gap (the raw Gaussians left magenta at ~10% coverage and over-covered lime/turquoise at ~125%).
+GSF_HOST_DEVICE inline void dyeSectorWeights(float hDeg, float w[5]) {
+  const float centers[5] = {28.0f, 92.0f, 142.0f, 198.0f, 256.0f};
+  const float sigmas[5] = {24.0f, 24.0f, 26.0f, 26.0f, 30.0f};
+  float sum = 0.0f;
+  for (int i = 0; i < 5; ++i) {
+    const float d = angleDiffDeg(hDeg, centers[i]);
+    w[i] = expf(-(d * d) / (2.0f * sigmas[i] * sigmas[i]));
+    sum += w[i];
+  }
+  const float inv = 1.0f / fmaxf(1e-4f, sum);
+  for (int i = 0; i < 5; ++i) w[i] *= inv;
+}
+
 GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
     Vec3 cGraded, Vec3 cBase, const KernelParams& p) {
   const bool hasDye =
@@ -451,15 +489,9 @@ GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
   // 0. 6-Hue Subtractive Dye Calibration (smooth Gaussian OKLCh hue sectors — neutrals remain 100% untouched!)
   if (hasDye && cG > 0.015f) {
     const float chrGate = clamp01((cG - 0.015f) / 0.045f);
-    auto hueW = [&](float centerDeg, float sigmaDeg) -> float {
-      const float d = angleDiffDeg(hG, centerDeg);
-      return expf(-(d * d) / (2.0f * sigmaDeg * sigmaDeg));
-    };
-    const float wR = hueW(28.0f, 24.0f);
-    const float wY = hueW(92.0f, 24.0f);
-    const float wG = hueW(142.0f, 26.0f);
-    const float wC = hueW(198.0f, 26.0f);
-    const float wB = hueW(256.0f, 30.0f);
+    float sw[5];
+    dyeSectorWeights(hG, sw);
+    const float wR = sw[0], wY = sw[1], wG = sw[2], wC = sw[3], wB = sw[4];
 
     const float hueShift =
         wR * p.dyeRedHue + wY * p.dyeYellowHue + wG * p.dyeGreenHue +
@@ -480,13 +512,9 @@ GSF_HOST_DEVICE inline Vec3 applySemanticOklchGuards(
     }
   }
 
-  // 1. Skin Tone Protection (OKLCh hue centered ~46 deg — applied AFTER dye shifts so faces stay pristine!)
-  if (p.skinProtection > 0.001f && cB > 0.020f && labB.x > 0.22f && labB.x < 0.90f) {
-    const float dh = angleDiffDeg(hB, 46.0f);
-    const float wHue = expf(-(dh * dh) / (2.0f * 16.0f * 16.0f));
-    const float wChr = clamp01((cB - 0.020f) / 0.035f) * clamp01((0.18f - cB) / 0.06f);
-    const float wLum = clamp01((labB.x - 0.22f) / 0.14f) * clamp01((0.92f - labB.x) / 0.12f);
-    const float wSkin = wHue * wChr * wLum * clamp01(p.skinProtection);
+  // 1. Skin Tone Protection (OKLCh hue centered ~48 deg — applied AFTER dye shifts so faces stay pristine!)
+  if (p.skinProtection > 0.001f) {
+    const float wSkin = skinMaskOklch(labB.x, cB, hB) * clamp01(p.skinProtection);
     if (wSkin > 0.002f) {
       hG += angleDiffDeg(hB, hG) * (wSkin * 0.80f);
       const float maxSafeC = fmaxf(cB * 1.12f, 0.065f);

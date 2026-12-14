@@ -153,6 +153,8 @@ function main(): void {
     ['red', [0.8, 0.15, 0.12]], ['orange', [0.85, 0.5, 0.15]], ['yellow', [0.85, 0.8, 0.2]], ['lime', [0.55, 0.8, 0.15]],
     ['green', [0.24, 0.48, 0.22]], ['cyan', [0.15, 0.7, 0.7]], ['blue', [0.26, 0.48, 0.78]], ['magenta', [0.75, 0.2, 0.65]],
     ['skin', [0.76, 0.56, 0.44]], ['dark skin', [0.45, 0.3, 0.22]], ['earth', [0.55, 0.4, 0.22]], ['gray', [0.5, 0.5, 0.5]],
+    ['light skin I', [1.0, 0.878, 0.769]], ['tungsten tan', [0.85, 0.6, 0.3]], ['mixed light', [0.95, 0.8, 0.62]],
+    ['brick', [0.59, 0.24, 0.18]], ['sand', [0.76, 0.7, 0.5]], ['pine wood', [0.78, 0.59, 0.35]],
   ];
   console.log('\nFULL CHAIN + SPLIT-TONE TRIMS + OKLCh GUARDS + 6-HUE DYE | ΔE2000');
   let maxFull = 0;
