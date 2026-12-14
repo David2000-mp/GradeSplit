@@ -110,6 +110,20 @@ def _selftest_drop_frame():
     assert _parse_tc_to_frames("01:00:02:12", 23.976) == (3602 * 24 + 12)  # non-drop unchanged
 
 
+def _abandon_new_version(item, previous, created):
+    """A send failed after AddVersion: put the clip back on the user's grade and drop the half-built version.
+    The new version is deleted only once the previous one is confirmed active, so the user's grade is never at risk."""
+    if not created or not previous or created == previous:
+        return
+    try:
+        item.LoadVersionByName(previous, 0)
+        cur = item.GetCurrentVersion()
+        if isinstance(cur, dict) and cur.get("versionName") == previous:
+            item.DeleteVersionByName(created, 0)
+    except Exception:
+        pass
+
+
 def read_template_meta(template_path):
     if not template_path or not os.path.isfile(template_path):
         return None, "TEMPLATE_REQUIRED"
@@ -561,6 +575,7 @@ def cmd_apply_grade(payload):
         if not graph:
             graph = item.GetNodeGraph()
         if not graph or int(graph.GetNumNodes() or 0) < 1:
+            _abandon_new_version(item, previous_version, active_version)
             return {"ok": False, "connected": True, "bridgeState": "APPLY_FAILED", "error": "El clip no tiene nodos disponibles."}
 
         # CRITICAL: AddVersion copies the active graph (which might have 13+ nodes!).
@@ -590,6 +605,8 @@ def cmd_apply_grade(payload):
             pass
 
         verified_master = bool(ok_lut and readback_lut and os.path.basename(master_lut_rel).lower() in readback_lut.lower())
+        if not verified_master:
+            _abandon_new_version(item, previous_version, active_version)
         post_info, _, _, _, _ = read_context(resolve_app)
         return {
             "ok": verified_master,
@@ -690,6 +707,8 @@ def cmd_apply_grade(payload):
     if not graph:
         graph = item.GetNodeGraph()
     if not graph:
+        if will_create_new_version:
+            _abandon_new_version(item, previous_version, active_version)
         return {"ok": False, "connected": True, "error": "No se pudo obtener el Graph de nodos del clip."}
 
     num_nodes = int(graph.GetNumNodes() or 0)
@@ -698,6 +717,8 @@ def cmd_apply_grade(payload):
     template_applied = False
     if num_nodes < needed:
         if not has_template:
+            if will_create_new_version:
+                _abandon_new_version(item, previous_version, active_version)
             return {
                 "ok": False,
                 "connected": True,
@@ -713,6 +734,8 @@ def cmd_apply_grade(payload):
             num_nodes = int(graph.GetNumNodes() or 0) if graph else 0
             template_applied = ok_tpl and num_nodes >= needed
             if not template_applied:
+                if will_create_new_version:
+                    _abandon_new_version(item, previous_version, active_version)
                 return {
                     "ok": False,
                     "connected": True,
@@ -725,6 +748,8 @@ def cmd_apply_grade(payload):
                     ),
                 }
         except Exception as ex:
+            if will_create_new_version:
+                _abandon_new_version(item, previous_version, active_version)
             return {"ok": False, "connected": True, "error": f"Error aplicando plantilla DRX: {ex}"}
 
     # 4. Verify every single node 1..needed exists, apply ONLY its own transform, and READ BACK to confirm!
@@ -1374,10 +1399,18 @@ def cmd_apply_drx_item(payload):
         item.LoadVersionByName(cand, 0)
     except Exception:
         pass
+    cv = item.GetCurrentVersion()
+    if not (isinstance(cv, dict) and cv.get("versionName") == cand):
+        # Without this check the DRX would overwrite the user's original version.
+        _abandon_new_version(item, previous, cand)
+        return {"ok": False, "connected": True, "error": f"No se pudo activar la versión nueva '{cand}'; se canceló y no se tocó '{previous}'."}
     graph = item.GetNodeGraph()
     ok = bool(graph and graph.ApplyGradeFromDRX(drx, 0))
-    return {"ok": ok, "connected": True, "clipName": item.GetName(), "previousVersion": previous, "activeVersion": cand,
-            "error": None if ok else "Resolve no aplicó el .drx (la versión nueva quedó con el grade anterior)."}
+    if not ok:
+        _abandon_new_version(item, previous, cand)
+    return {"ok": ok, "connected": True, "clipName": item.GetName(), "previousVersion": previous,
+            "activeVersion": cand if ok else previous,
+            "error": None if ok else f"Resolve no aplicó el .drx; se restauró '{previous}' y se descartó la versión nueva."}
 
 
 def main():
