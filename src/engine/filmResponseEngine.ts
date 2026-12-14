@@ -131,6 +131,11 @@ export interface FilmPrintEvalOptions {
   density: number; // 0 .. 1 (0.5 = nominal)
   saturation: number; // -0.5 .. +0.5
   mix?: number; // 0 .. 1
+  // Print split-tone trims (mirror of gradesplit_film.hpp), each -0.25 .. +0.25; 0 = bypass
+  shadowWarm?: number;
+  shadowTint?: number;
+  highlightWarm?: number;
+  highlightTint?: number;
 }
 
 export interface NegativeEmulsionResult {
@@ -605,9 +610,19 @@ export function evaluateFilmPrintSceneLinear(
   let dg = Math.pow(clamp01(pg), 1 / 2.4);
   let db = Math.pow(clamp01(pb), 1 / 2.4);
 
-  dr = clamp01(dr + printProfile.shadowSplitRgb[0] * wSh + printProfile.highlightSplitRgb[0] * wHi);
-  dg = clamp01(dg + printProfile.shadowSplitRgb[1] * wSh + printProfile.highlightSplitRgb[1] * wHi);
-  db = clamp01(db + printProfile.shadowSplitRgb[2] * wSh + printProfile.highlightSplitRgb[2] * wHi);
+  // Extended trim weights so the user Split-Tone trims can tint creamy skies (0.65..0.95) cleanly
+  const wShTrim = Math.pow(1 - yDispApprox, 2.0) * Math.min(1, yDispApprox * 8 + 0.15);
+  const wHiTrim = Math.pow(yDispApprox, 2.0) * Math.min(1, (1 - yDispApprox) * 12 + 0.25);
+  const shW = options.shadowWarm ?? 0;
+  const shT = options.shadowTint ?? 0;
+  const hiW = options.highlightWarm ?? 0;
+  const hiT = options.highlightTint ?? 0;
+  const shTrim = [shW * 0.22 - shT * 0.1, shT * 0.22, -shW * 0.22 - shT * 0.1];
+  const hiTrim = [hiW * 0.22 - hiT * 0.1, hiT * 0.22, -hiW * 0.22 - hiT * 0.1];
+
+  dr = clamp01(dr + printProfile.shadowSplitRgb[0] * wSh + printProfile.highlightSplitRgb[0] * wHi + shTrim[0] * wShTrim + hiTrim[0] * wHiTrim);
+  dg = clamp01(dg + printProfile.shadowSplitRgb[1] * wSh + printProfile.highlightSplitRgb[1] * wHi + shTrim[1] * wShTrim + hiTrim[1] * wHiTrim);
+  db = clamp01(db + printProfile.shadowSplitRgb[2] * wSh + printProfile.highlightSplitRgb[2] * wHi + shTrim[2] * wShTrim + hiTrim[2] * wHiTrim);
 
   const sat = printProfile.saturation * (1 + clamp(options.saturation, -0.5, 0.5) * 0.6);
   [dr, dg, db] = applySoftSatDisplay(dr, dg, db, sat);
@@ -693,4 +708,160 @@ export function evaluatePrintDisplay709(
     clamp01(g + (outG - g) * mix),
     clamp01(b + (outB - b) * mix),
   ];
+}
+
+// ============================================================================
+// SEMANTIC OKLCh GUARDS + 6-HUE SUBTRACTIVE DYE (mirror of applySemanticOklchGuards in gradesplit_film.hpp)
+// All params 0 = bypass (exact legacy parity). Neutrals are never touched by the dye sectors.
+// ============================================================================
+
+export interface SemanticGuardParams {
+  skinProtection: number;
+  foliageProtection: number;
+  earthRichness: number;
+  dyeRedHue: number; // deg
+  dyeYellowHue: number;
+  dyeGreenHue: number;
+  dyeCyanHue: number;
+  dyeBlueHue: number;
+  dyeBlueSat: number;
+  dyeGreenSat: number;
+  dyeWarmSat: number;
+}
+
+export const NO_SEMANTIC_GUARDS: SemanticGuardParams = {
+  skinProtection: 0, foliageProtection: 0, earthRichness: 0,
+  dyeRedHue: 0, dyeYellowHue: 0, dyeGreenHue: 0, dyeCyanHue: 0, dyeBlueHue: 0,
+  dyeBlueSat: 0, dyeGreenSat: 0, dyeWarmSat: 0,
+};
+
+function displayRgbToOklabGs(c: [number, number, number]): [number, number, number] {
+  const r = Math.pow(clamp01(c[0]), 2.4);
+  const g = Math.pow(clamp01(c[1]), 2.4);
+  const b = Math.pow(clamp01(c[2]), 2.4);
+  const l = Math.cbrt(Math.max(0, 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b));
+  const m = Math.cbrt(Math.max(0, 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b));
+  const s = Math.cbrt(Math.max(0, 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b));
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+
+function oklabToDisplayRgbGs(lab: [number, number, number]): [number, number, number] {
+  const l_ = lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2];
+  const m_ = lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2];
+  const s_ = lab[0] - 0.0894841775 * lab[1] - 1.291485548 * lab[2];
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  const r = Math.max(0, 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+  const g = Math.max(0, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+  const b = Math.max(0, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+  const enc = (v: number) => Math.pow(clamp01(v), 1 / 2.4);
+  return [enc(r), enc(g), enc(b)];
+}
+
+function angleDiffDegGs(a: number, b: number): number {
+  let d = a - b;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return d;
+}
+
+export function applySemanticOklchGuards(
+  cGraded: [number, number, number],
+  cBase: [number, number, number],
+  p: SemanticGuardParams
+): [number, number, number] {
+  const hasDye =
+    Math.abs(p.dyeRedHue) > 0.05 || Math.abs(p.dyeYellowHue) > 0.05 ||
+    Math.abs(p.dyeGreenHue) > 0.05 || Math.abs(p.dyeCyanHue) > 0.05 ||
+    Math.abs(p.dyeBlueHue) > 0.05 || Math.abs(p.dyeBlueSat) > 0.002 ||
+    Math.abs(p.dyeGreenSat) > 0.002 || Math.abs(p.dyeWarmSat) > 0.002;
+  if (p.skinProtection <= 0.001 && p.foliageProtection <= 0.001 && p.earthRichness <= 0.001 && !hasDye) {
+    return cGraded;
+  }
+  const labB = displayRgbToOklabGs(cBase);
+  const labG = displayRgbToOklabGs(cGraded);
+  const cB = Math.hypot(labB[1], labB[2]);
+  let cG = Math.hypot(labG[1], labG[2]);
+  if (cB < 0.012 && cG < 0.012) return cGraded;
+
+  const radToDeg = 57.2957795;
+  const degToRad = 0.0174532925;
+  const hB = Math.atan2(labB[2], labB[1]) * radToDeg;
+  let hG = Math.atan2(labG[2], labG[1]) * radToDeg;
+  let L = labG[0];
+
+  // 0. 6-Hue Subtractive Dye Calibration (Gaussian OKLCh hue sectors)
+  if (hasDye && cG > 0.015) {
+    const chrGate = clamp01((cG - 0.015) / 0.045);
+    const hueW = (centerDeg: number, sigmaDeg: number): number => {
+      const d = angleDiffDegGs(hG, centerDeg);
+      return Math.exp(-(d * d) / (2 * sigmaDeg * sigmaDeg));
+    };
+    const wR = hueW(28, 24);
+    const wY = hueW(92, 24);
+    const wG = hueW(142, 26);
+    const wC = hueW(198, 26);
+    const wB = hueW(256, 30);
+    const hueShift =
+      wR * p.dyeRedHue + wY * p.dyeYellowHue + wG * p.dyeGreenHue + wC * p.dyeCyanHue + wB * p.dyeBlueHue;
+    hG += hueShift * chrGate;
+
+    const satTrim =
+      (wB + wC * 0.7) * p.dyeBlueSat + (wG + wY * 0.55) * p.dyeGreenSat + (wR + wY * 0.45) * p.dyeWarmSat;
+    if (Math.abs(satTrim) > 0.002) {
+      const mult = clamp(1 + satTrim * chrGate, 0.4, 1.65);
+      cG *= mult;
+      if (satTrim > 0) {
+        L *= 1 - clamp(satTrim * cG * 0.22 * chrGate, 0, 0.08);
+      }
+    }
+  }
+
+  // 1. Skin Tone Protection (OKLCh hue ~46 deg, applied AFTER dye shifts)
+  if (p.skinProtection > 0.001 && cB > 0.02 && labB[0] > 0.22 && labB[0] < 0.9) {
+    const dh = angleDiffDegGs(hB, 46);
+    const wHue = Math.exp(-(dh * dh) / (2 * 16 * 16));
+    const wChr = clamp01((cB - 0.02) / 0.035) * clamp01((0.18 - cB) / 0.06);
+    const wLum = clamp01((labB[0] - 0.22) / 0.14) * clamp01((0.92 - labB[0]) / 0.12);
+    const wSkin = wHue * wChr * wLum * clamp01(p.skinProtection);
+    if (wSkin > 0.002) {
+      hG += angleDiffDegGs(hB, hG) * (wSkin * 0.8);
+      const maxSafeC = Math.max(cB * 1.12, 0.065);
+      if (cG > maxSafeC) cG = cG + (maxSafeC - cG) * (wSkin * 0.74);
+    }
+  }
+
+  // 2. Foliage Protection
+  if (p.foliageProtection > 0.001 && cG > 0.03 && L > 0.15 && L < 0.88) {
+    const dh = angleDiffDegGs(hG, 134);
+    const wHue = Math.exp(-(dh * dh) / (2 * 22 * 22));
+    const wChr = clamp01((cG - 0.03) / 0.055);
+    const wVeg = wHue * wChr * clamp01(p.foliageProtection);
+    if (wVeg > 0.002) {
+      if (hG < 138 && hG > 95) hG += (138 - hG) * 0.14 * wVeg;
+      const neonExcess = Math.max(0, cG - 0.115);
+      cG -= neonExcess * 0.42 * wVeg;
+      L *= 1 - 0.045 * wVeg;
+    }
+  }
+
+  // 3. Earth Richness
+  if (p.earthRichness > 0.001 && cG > 0.025 && L > 0.16 && L < 0.74) {
+    const dh = angleDiffDegGs(hG, 78);
+    const wHue = Math.exp(-(dh * dh) / (2 * 15 * 15));
+    const wChr = clamp01((cG - 0.025) / 0.04) * clamp01((0.18 - cG) / 0.06);
+    const wEarth = wHue * wChr * clamp01(p.earthRichness);
+    if (wEarth > 0.002) {
+      cG *= 1 + 0.14 * wEarth;
+      L *= 1 - 0.035 * wEarth;
+    }
+  }
+
+  const hRad = hG * degToRad;
+  return oklabToDisplayRgbGs([clamp01(L), cG * Math.cos(hRad), cG * Math.sin(hRad)]);
 }

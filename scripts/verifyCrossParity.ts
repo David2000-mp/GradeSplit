@@ -139,9 +139,35 @@ function main(): void {
     maxSt = Math.max(maxSt, de);
     console.log(`  patch ${i} ${de.toFixed(4)} ${de < 0.05 ? 'PASS' : 'FAIL'}`);
   });
-  console.log(`\nInput CST max ΔE2000 = ${maxIn.toFixed(4)} | Stages max ΔE2000 = ${maxSt.toFixed(4)}`);
-  if (inFails.length || maxSt >= 0.05) {
-    throw new Error(`Cross-language parity FAILED: input spaces [${inFails.join(', ')}], stages ΔE ${maxSt.toFixed(4)}`);
+  // 5. Full chain with Print Split-Tone trims + Skin/Foliage/Earth guards + 6-Hue Subtractive Dye
+  const fullLab: PhotochemicalLabState = {
+    ...lab,
+    print: { ...lab.print, shadowWarm: 0.15, shadowTint: -0.1, highlightWarm: -0.12, highlightTint: 0.08 },
+    guards: {
+      skinProtection: 0.5, foliageProtection: 0.4, earthRichness: 0.3,
+      dyeRedHue: 10, dyeYellowHue: -8, dyeGreenHue: 12, dyeCyanHue: -10, dyeBlueHue: 15,
+      dyeBlueSat: 0.2, dyeGreenSat: -0.15, dyeWarmSat: 0.25,
+    },
+  };
+  const fullPatches: Array<[string, [number, number, number]]> = [
+    ['red', [0.8, 0.15, 0.12]], ['orange', [0.85, 0.5, 0.15]], ['yellow', [0.85, 0.8, 0.2]], ['lime', [0.55, 0.8, 0.15]],
+    ['green', [0.24, 0.48, 0.22]], ['cyan', [0.15, 0.7, 0.7]], ['blue', [0.26, 0.48, 0.78]], ['magenta', [0.75, 0.2, 0.65]],
+    ['skin', [0.76, 0.56, 0.44]], ['dark skin', [0.45, 0.3, 0.22]], ['earth', [0.55, 0.4, 0.22]], ['gray', [0.5, 0.5, 0.5]],
+  ];
+  console.log('\nFULL CHAIN + SPLIT-TONE TRIMS + OKLCh GUARDS + 6-HUE DYE | ΔE2000');
+  let maxFull = 0;
+  fullPatches.forEach(([name, p], i) => {
+    const m = stdout.match(new RegExp(`GOLDEN_FULL\\[${i}\\]=([0-9.\\-]+),([0-9.\\-]+),([0-9.\\-]+)`));
+    if (!m) throw new Error(`Missing GOLDEN_FULL[${i}]`);
+    const ts = applyPhotochemicalStagesRgb(p[0], p[1], p[2], fullLab);
+    const de = deltaE2000Rgb01(ts[0], ts[1], ts[2], Number(m[1]), Number(m[2]), Number(m[3]));
+    maxFull = Math.max(maxFull, de);
+    console.log(`  ${name.padEnd(10)} ${de.toFixed(4)} ${de < 0.05 ? 'PASS' : 'FAIL'}`);
+  });
+
+  console.log(`\nInput CST max ΔE2000 = ${maxIn.toFixed(4)} | Stages max ΔE2000 = ${maxSt.toFixed(4)} | Full+Dye max ΔE2000 = ${maxFull.toFixed(4)}`);
+  if (inFails.length || maxSt >= 0.05 || maxFull >= 0.05) {
+    throw new Error(`Cross-language parity FAILED: input spaces [${inFails.join(', ')}], stages ΔE ${maxSt.toFixed(4)}, full+dye ΔE ${maxFull.toFixed(4)}`);
   }
 }
 

@@ -246,6 +246,28 @@ int main() {
       }
     }
 
+    // GOLDEN_FULL: film + CMY + print + split-tone trims + skin/foliage/earth guards + 6-Hue Dye, 12 hue patches
+    {
+      KernelParams fp{};
+      fp.filmEnabled = 1; fp.filmProfileIdx = 2; fp.pushPullEv = 0.4f; fp.dirCouplerStrength = 1.2f;
+      fp.cmyEnabled = 1; fp.cmyCyan = 0.12f; fp.cmyYellow = 0.08f;
+      fp.printEnabled = 1; fp.printProfileIdx = 0; fp.printerLightR = 2.0f;
+      fp.printShadowWarm = 0.15f; fp.printShadowTint = -0.10f; fp.printHighlightWarm = -0.12f; fp.printHighlightTint = 0.08f;
+      fp.skinProtection = 0.5f; fp.foliageProtection = 0.4f; fp.earthRichness = 0.3f;
+      fp.dyeRedHue = 10.0f; fp.dyeYellowHue = -8.0f; fp.dyeGreenHue = 12.0f; fp.dyeCyanHue = -10.0f; fp.dyeBlueHue = 15.0f;
+      fp.dyeBlueSat = 0.20f; fp.dyeGreenSat = -0.15f; fp.dyeWarmSat = 0.25f;
+      const Vec3 fullPatches[12] = {
+        {0.80f, 0.15f, 0.12f}, {0.85f, 0.50f, 0.15f}, {0.85f, 0.80f, 0.20f}, {0.55f, 0.80f, 0.15f},
+        {0.24f, 0.48f, 0.22f}, {0.15f, 0.70f, 0.70f}, {0.26f, 0.48f, 0.78f}, {0.75f, 0.20f, 0.65f},
+        {0.76f, 0.56f, 0.44f}, {0.45f, 0.30f, 0.22f}, {0.55f, 0.40f, 0.22f}, {0.50f, 0.50f, 0.50f},
+      };
+      for (int i = 0; i < 12; ++i) {
+        const Vec3 lin = evaluateFilmColorStageToLinear(fullPatches[i], fp);
+        std::printf("  GOLDEN_FULL[%d]=%.6f,%.6f,%.6f\n", i,
+                    linearToDisplayRec709Ch(lin.x), linearToDisplayRec709Ch(lin.y), linearToDisplayRec709Ch(lin.z));
+      }
+    }
+
     KernelParams sp{};
     sp.developerEnabled = 1; sp.developerContrast = 0.30f; sp.developerGamma = 0.10f;
     sp.colorSeparation = 0.40f; sp.colorBoost = 0.30f;

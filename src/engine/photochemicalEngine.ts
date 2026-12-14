@@ -10,6 +10,9 @@ import {
   displayRec709ToExtendedLinear,
   evaluateNegativeDisplay709,
   evaluatePrintDisplay709,
+  applySemanticOklchGuards,
+  NO_SEMANTIC_GUARDS,
+  type SemanticGuardParams,
   extendedLinearToDisplayRec709,
   transmittanceToDensity,
 } from './filmResponseEngine';
@@ -111,7 +114,13 @@ export interface PhotochemicalLabState {
     contrast: number; // -0.4 .. +0.5
     density: number; // 0 .. 1
     saturation: number; // -0.5 .. +0.5
+    shadowWarm?: number; // Print split-tone trims, -0.25 .. +0.25 (0 = bypass)
+    shadowTint?: number;
+    highlightWarm?: number;
+    highlightTint?: number;
   };
+  /** Skin/Foliage/Earth protection + 6-Hue Subtractive Dye (OKLCh). Omitted / zeros = bypass. */
+  guards?: Partial<SemanticGuardParams>;
   cmyHead: {
     enabled: boolean;
     cyan: number; // -1 .. +1 (+cyan / -red)
@@ -517,6 +526,10 @@ export function applyPhotochemicalStagesRgb(
         density: lab.print.density,
         saturation: lab.print.saturation,
         mix: lab.print.lutMix ?? 1,
+        shadowWarm: lab.print.shadowWarm ?? 0,
+        shadowTint: lab.print.shadowTint ?? 0,
+        highlightWarm: lab.print.highlightWarm ?? 0,
+        highlightTint: lab.print.highlightTint ?? 0,
       });
     } else {
       const pr = getPrintProfile(lab.print.profileId);
@@ -546,6 +559,14 @@ export function applyPhotochemicalStagesRgb(
 
       [r, g, b] = applySubtractiveDensity(r, g, b, pr.density * (0.4 + lab.print.density * 1.2));
     }
+  }
+
+  if (lab.guards) {
+    [r, g, b] = applySemanticOklchGuards(
+      [clamp01(r), clamp01(g), clamp01(b)],
+      [clamp01(rIn), clamp01(gIn), clamp01(bIn)],
+      { ...NO_SEMANTIC_GUARDS, ...lab.guards }
+    );
   }
 
   return [clamp01(r), clamp01(g), clamp01(b)];
