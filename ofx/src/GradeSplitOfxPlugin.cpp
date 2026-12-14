@@ -343,8 +343,19 @@ public:
 #endif
   }
 
+  // RAII: an exception from any setValue() must never leave Resolve's undo block open.
+  struct EditBlockGuard {
+    OFX::ImageEffect& fx;
+    explicit EditBlockGuard(OFX::ImageEffect& f, const char* label) : fx(f) { fx.beginEditBlock(label); }
+    ~EditBlockGuard() {
+      try { fx.endEditBlock(); } catch (...) {}
+    }
+    EditBlockGuard(const EditBlockGuard&) = delete;
+    EditBlockGuard& operator=(const EditBlockGuard&) = delete;
+  };
+
   void applyRecipeToParams(const gsfilm::KernelParams& r, double /*t*/, const char* editLabel) {
-    beginEditBlock(editLabel);
+    EditBlockGuard editGuard(*this, editLabel);
     // Deliberately preserve user's Input Color Space (m_InputSpace)!
     m_ExposureEv->setValue(static_cast<double>(r.exposureEv));
     m_TempShift->setValue(static_cast<double>(r.tempShift));
@@ -435,7 +446,6 @@ public:
     m_DyeBlueSat->setValue(static_cast<double>(r.dyeBlueSat));
     m_DyeGreenSat->setValue(static_cast<double>(r.dyeGreenSat));
     m_DyeWarmSat->setValue(static_cast<double>(r.dyeWarmSat));
-    endEditBlock();
   }
 
   void changedParam(const InstanceChangedArgs& args, const std::string& paramName) override {
@@ -649,9 +659,17 @@ public:
     if (!dst || !src) {
       OFX::throwSuiteStatusException(kOfxStatFailed);
     }
-    if (src->getPixelDepth() != dst->getPixelDepth() || src->getPixelComponents() != dst->getPixelComponents()) {
-      OFX::throwSuiteStatusException(kOfxStatErrValue);
+    // Validate the fetched images themselves (not only the clips): the kernels assume packed float RGBA.
+    if (dst->getPixelDepth() != eBitDepthFloat || dst->getPixelComponents() != ePixelComponentRGBA ||
+        src->getPixelDepth() != eBitDepthFloat || src->getPixelComponents() != ePixelComponentRGBA) {
+      OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
     }
+    // A null buffer would otherwise skip processing silently and leave garbage in the output frame.
+    if (!src->getPixelData() || !dst->getPixelData()) {
+      OFX::throwSuiteStatusException(kOfxStatErrBadHandle);
+    }
+    // kSupportsTiles/MultiResolution are false: Resolve hands full frames, and the kernels index from
+    // the image bounds origin, so grain/vignette/CA coordinates stay frame-absolute with any renderWindow.
 
     GradeSplitProcessor proc(*this);
     proc.setDstImg(dst.get());
