@@ -509,7 +509,7 @@ public:
           clipThumbCopy = m_ClipThumbRgb3;
         }
       }
-      const gsfilm::ReferenceMatchResult match = gsfilm::matchReferenceImageFile(
+      const gsfilm::ReferenceMatchResult match = gsfilm::matchReferenceImageFiles(
           path, curInputSpace,
           clipThumbCopy.empty() ? nullptr : clipThumbCopy.data(),
           clipThumbCopy.empty() ? 0 : 80,
@@ -889,14 +889,14 @@ public:
     PushButtonParamDescriptor* refBtn = desc.definePushButtonParam(gsfilm::kParam_UX_REFMATCHBTN);
     refBtn->setLabels("Browse & Match Reference...", "Browse Reference...", "Browse Reference");
     refBtn->setScriptName(gsfilm::kParam_UX_REFMATCHBTN);
-    refBtn->setHint("Opens Windows Explorer to pick a .jpg/.png reference and auto-configure all modules");
+    refBtn->setHint("Opens Windows Explorer to pick one or several (Ctrl/Shift) .jpg/.png references; with several, each clip is matched to its closest reference(s)");
     refBtn->setParent(*gUx);
     page->addChild(*refBtn);
 
     StringParamDescriptor* refPath = desc.defineStringParam(gsfilm::kParam_UX_REFPATH);
     refPath->setLabels("Reference Image Path", "Reference Path", "Reference Path");
     refPath->setScriptName(gsfilm::kParam_UX_REFPATH);
-    refPath->setHint("Selected reference image file path (or paste a path directly)");
+    refPath->setHint("Reference image path(s): paste one path, or several separated by | (Re-match picks the closest per clip)");
     refPath->setStringType(eStringTypeSingleLine);
     refPath->setDefault("");
     refPath->setAnimates(false);

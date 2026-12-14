@@ -1204,6 +1204,130 @@ int main() {
     }
   }
 
+  // 8. Multi-reference matching: closest-reference pick, blend, and the file-level entry point
+  std::printf("\n[8] Multi-reference matching\n");
+  {
+    auto mkRef = [](float p02, float p50, float p98, float span, float sat) {
+      ReferenceAnalysis a;
+      a.width = a.height = 100;
+      a.p02 = p02; a.p50 = p50; a.p98 = p98; a.contrastSpan = span; a.meanSat = sat;
+      return a;
+    };
+    // 8a. path splitting
+    {
+      const auto one = splitReferencePaths("C:\\refs\\a.png");
+      const auto two = splitReferencePaths(" \"C:\\refs\\a.png\" | C:\\refs\\b b.png\n C:\\refs\\c.png ");
+      check(one.size() == 1 && one[0] == "C:\\refs\\a.png", "splitReferencePaths: a single path is returned untouched");
+      check(two.size() == 3 && two[0] == "C:\\refs\\a.png" && two[1] == "C:\\refs\\b b.png" && two[2] == "C:\\refs\\c.png",
+            "splitReferencePaths: '|' and newline separate, spaces/quotes are trimmed, spaces inside a name survive");
+      check(splitReferencePaths("").empty() && splitReferencePaths(" | |\n").empty(), "splitReferencePaths: empty entries are dropped");
+      check(splitReferencePaths("C:\\a;b.png").size() == 1, "splitReferencePaths: ';' is a legal file-name character, not a separator");
+    }
+    // 8b. picking
+    const ReferenceAnalysis dark = mkRef(0.02f, 0.25f, 0.70f, 0.50f, 0.15f);
+    const ReferenceAnalysis mid = mkRef(0.04f, 0.45f, 0.88f, 0.65f, 0.22f);
+    const ReferenceAnalysis bright = mkRef(0.08f, 0.66f, 0.98f, 0.72f, 0.30f);
+    const std::vector<ReferenceAnalysis> refs = {bright, dark, mid};
+    {
+      const MultiRefPick pd = pickNearestReferences(mkRef(0.02f, 0.24f, 0.69f, 0.49f, 0.14f), refs);
+      const MultiRefPick pb = pickNearestReferences(mkRef(0.08f, 0.67f, 0.98f, 0.73f, 0.30f), refs);
+      check(!pd.idx.empty() && pd.idx[0] == 1, "A dark clip picks the dark reference first (not the first in the list)");
+      check(!pb.idx.empty() && pb.idx[0] == 0, "A bright clip picks the bright reference first");
+      check(pd.idx.size() == 1 && std::fabs(pd.w[0] - 1.0f) < 1e-6f, "A clip very close to one reference follows it alone (runner-up dropped)");
+      const MultiRefPick pm = pickNearestReferences(mkRef(0.05f, 0.455f, 0.84f, 0.61f, 0.225f), {dark, bright}); // exact midpoint of the two
+      check(pm.idx.size() == 2 && std::fabs(pm.w[0] + pm.w[1] - 1.0f) < 1e-5f && pm.w[0] >= pm.w[1],
+            "A clip between two references blends both with normalised weights, closest weighted higher");
+      check(std::fabs(pm.w[0] - 0.5f) < 0.15f, "A clip halfway between two references weights them near 50/50");
+      const MultiRefPick pf = pickNearestReferences(mkRef(0.02f, 0.24f, 0.69f, 0.49f, 0.14f), {dark, bright});
+      check(pf.idx.size() == 1, "A clearly worse runner-up (bright ref for a dark clip) is not blended in");
+      ReferenceAnalysis mono = dark; mono.isMonochrome = true;
+      const MultiRefPick pmono = pickNearestReferences(mkRef(0.02f, 0.25f, 0.70f, 0.50f, 0.15f), {mono, mid});
+      check(pmono.idx[0] == 1, "A colour clip prefers a colour reference over an equally close monochrome one");
+      check(pickNearestReferences(dark, {}).idx.empty(), "No references -> empty pick");
+    }
+    // 8c. blending
+    {
+      const MultiRefPick two = {{1, 0}, {0.75f, 0.25f}, {0.1f, 0.2f}};
+      const ReferenceAnalysis b = blendReferenceAnalyses(refs, two.idx, two.w);
+      check(std::fabs(b.p50 - (0.75f * dark.p50 + 0.25f * bright.p50)) < 1e-6f &&
+            std::fabs(b.meanSat - (0.75f * dark.meanSat + 0.25f * bright.meanSat)) < 1e-6f, "Blend: scalar statistics are the weighted average");
+      const ReferenceAnalysis single = blendReferenceAnalyses(refs, {1}, {1.0f});
+      check(single.p50 == dark.p50 && single.width == dark.width, "Blend of a single pick is that reference unchanged");
+      ReferenceAnalysis ga = dark, gb = bright;
+      ga.sectorWeight[2] = 0.30f; ga.sectorChroma[2] = 0.10f; ga.sectorHueDelta[2] = 10.0f;
+      gb.sectorWeight[2] = 0.01f; gb.sectorChroma[2] = 0.20f; gb.sectorHueDelta[2] = -20.0f;
+      const ReferenceAnalysis g = blendReferenceAnalyses({ga, gb}, {0, 1}, {0.5f, 0.5f});
+      check(g.sectorHueDelta[2] > 5.0f, "Blend: a reference with much more green in frame dominates the green hue shift");
+      check(std::fabs(g.sectorWeight[2] - 0.155f) < 1e-5f, "Blend: sector presence is the weighted average");
+    }
+    // 8d. the solver sees a blend that lies between the single-reference results
+    {
+      const ReferenceMatchResult rd = solveFilmRecipeFromAnalysis(dark, 1);
+      const ReferenceMatchResult rb = solveFilmRecipeFromAnalysis(bright, 1);
+      const ReferenceMatchResult rm = solveFilmRecipeFromAnalysis(blendReferenceAnalyses({dark, bright}, {0, 1}, {0.5f, 0.5f}), 1);
+      const float lo = std::fmin(rd.recipe.developerContrast, rb.recipe.developerContrast);
+      const float hi = std::fmax(rd.recipe.developerContrast, rb.recipe.developerContrast);
+      std::printf("  developerContrast: dark %.3f | blend %.3f | bright %.3f\n", rd.recipe.developerContrast, rm.recipe.developerContrast, rb.recipe.developerContrast);
+      check(rd.ok && rb.ok && rm.ok && rm.recipe.inputSpaceIdx == 1, "Solver accepts a blended analysis and preserves the Input Color Space");
+      check(rm.recipe.developerContrast >= lo - 1e-4f && rm.recipe.developerContrast <= hi + 1e-4f, "Blended recipe stays between the two single-reference recipes");
+    }
+    // 8e. file-level entry point (Windows/WIC): real images, closest reference chosen from a clip thumbnail
+    {
+      auto writeBmp = [](const std::string& path, int w, int h, float v0, float v1) {
+        const int rowBytes = (w * 3 + 3) & ~3;
+        std::vector<uint8_t> px(static_cast<size_t>(rowBytes) * h, 0);
+        for (int y = 0; y < h; ++y)
+          for (int x = 0; x < w; ++x) {
+            const float v = v0 + (v1 - v0) * (static_cast<float>(x) / static_cast<float>(w - 1));
+            const uint8_t c = static_cast<uint8_t>(v * 255.0f + 0.5f);
+            for (int k = 0; k < 3; ++k) px[static_cast<size_t>(y) * rowBytes + x * 3 + k] = c;
+          }
+        uint8_t hdr[54] = {'B', 'M'};
+        const uint32_t size = 54u + static_cast<uint32_t>(px.size()), off = 54u, dib = 40u;
+        const int32_t bw = w, bh = h;
+        const uint16_t planes = 1, bpp = 24;
+        std::memcpy(hdr + 2, &size, 4); std::memcpy(hdr + 10, &off, 4); std::memcpy(hdr + 14, &dib, 4);
+        std::memcpy(hdr + 18, &bw, 4); std::memcpy(hdr + 22, &bh, 4); std::memcpy(hdr + 26, &planes, 2); std::memcpy(hdr + 28, &bpp, 2);
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return false;
+        std::fwrite(hdr, 1, 54, f); std::fwrite(px.data(), 1, px.size(), f); std::fclose(f);
+        return true;
+      };
+      char tmp[MAX_PATH] = {};
+      GetTempPathA(MAX_PATH, tmp);
+      const std::string dir = tmp;
+      const std::string pDark = dir + "gsf_ref_dark.bmp", pBright = dir + "gsf_ref_bright.bmp";
+      const bool wrote = writeBmp(pDark, 64, 36, 0.03f, 0.50f) && writeBmp(pBright, 64, 36, 0.45f, 0.97f);
+      check(wrote, "Test reference images written");
+      if (wrote) {
+        std::vector<float> thumbDark(80u * 45u * 3u), thumbBright(80u * 45u * 3u);
+        for (int y = 0; y < 45; ++y) for (int x = 0; x < 80; ++x) for (int k = 0; k < 3; ++k) {
+          thumbDark[(static_cast<size_t>(y) * 80 + x) * 3 + k] = 0.04f + 0.42f * x / 79.0f;
+          thumbBright[(static_cast<size_t>(y) * 80 + x) * 3 + k] = 0.48f + 0.46f * x / 79.0f;
+        }
+        const std::string both = pBright + "|" + pDark;
+        const ReferenceMatchResult rDark = matchReferenceImageFiles(both, 0, thumbDark.data(), 80, 45);
+        const ReferenceMatchResult rBright = matchReferenceImageFiles(both, 0, thumbBright.data(), 80, 45);
+        std::printf("  dark clip   -> %s\n  bright clip -> %s\n", rDark.summary.c_str(), rBright.summary.c_str());
+        auto firstPos = [](const std::string& s, const char* k) { const size_t p = s.find(k); return p == std::string::npos ? static_cast<size_t>(1u << 30) : p; };
+        check(rDark.ok && firstPos(rDark.summary, "gsf_ref_dark") < firstPos(rDark.summary, "gsf_ref_bright"), "File entry point: a dark clip is matched to the dark reference first");
+        check(rBright.ok && firstPos(rBright.summary, "gsf_ref_bright") < firstPos(rBright.summary, "gsf_ref_dark"), "File entry point: a bright clip is matched to the bright reference first");
+        check(rDark.ok && rBright.ok && rDark.recipe.exposureEv != rBright.recipe.exposureEv, "Different clips get different recipes from the same reference list");
+        const ReferenceMatchResult single = matchReferenceImageFiles(pDark, 0, thumbDark.data(), 80, 45);
+        const ReferenceMatchResult legacy = matchReferenceImageFile(pDark, 0, thumbDark.data(), 80, 45);
+        check(single.ok && legacy.ok && single.recipe.exposureEv == legacy.recipe.exposureEv && single.summary == legacy.summary,
+              "One path behaves exactly like the single-reference function");
+        const ReferenceMatchResult partial = matchReferenceImageFiles(pDark + "|" + dir + "gsf_missing_ref.bmp", 0, thumbDark.data(), 80, 45);
+        check(partial.ok, "An unreadable reference in the list is skipped, the readable one is still used");
+        const ReferenceMatchResult none = matchReferenceImageFiles(dir + "gsf_missing_a.bmp|" + dir + "gsf_missing_b.bmp", 0, thumbDark.data(), 80, 45);
+        check(!none.ok && !none.summary.empty(), "All references unreadable -> error with a message");
+        const ReferenceMatchResult noThumb = matchReferenceImageFiles(both, 0, nullptr, 0, 0);
+        check(noThumb.ok, "Without a clip thumbnail all references are blended equally and a recipe is still produced");
+      }
+      std::remove(pDark.c_str()); std::remove(pBright.c_str());
+    }
+  }
+
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);
   return g_failed == 0 ? 0 : 1;
 }

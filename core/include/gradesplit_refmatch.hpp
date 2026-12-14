@@ -1106,6 +1106,113 @@ inline ReferenceMatchResult solveClosedLoopFilmRecipe(
   return res;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Multi-reference matching (host only: the solver output is plain KernelParams, so TS/C++/CUDA parity is untouched).
+// Each clip is matched against the reference(s) closest to it (key, tonal range, saturation, palette composition);
+// the two closest are blended with inverse-distance weights, a clearly worse second one is dropped.
+// ---------------------------------------------------------------------------------------------------------------
+
+// Reference paths are separated by '|' (illegal in Windows file names) or a newline; surrounding spaces/quotes are trimmed.
+inline std::vector<std::string> splitReferencePaths(const std::string& s) {
+  std::vector<std::string> out;
+  std::string cur;
+  auto flush = [&]() {
+    const size_t a = cur.find_first_not_of(" \t\r\"");
+    const size_t b = cur.find_last_not_of(" \t\r\"");
+    if (a != std::string::npos) out.push_back(cur.substr(a, b - a + 1));
+    cur.clear();
+  };
+  for (char c : s) {
+    if (c == '|' || c == '\n') flush();
+    else cur.push_back(c);
+  }
+  flush();
+  return out;
+}
+
+inline float referenceSceneDistance(const ReferenceAnalysis& clip, const ReferenceAnalysis& ref) {
+  auto sq = [](float v) { return v * v; };
+  float palette = 0.0f;
+  for (int k = 0; k < 5; ++k) palette += fabsf(clip.sectorWeight[k] - ref.sectorWeight[k]);
+  float d2 = sq((clip.p50 - ref.p50) / 0.12f) + sq((clip.p02 - ref.p02) / 0.08f) + sq((clip.p98 - ref.p98) / 0.15f) +
+             sq((clip.contrastSpan - ref.contrastSpan) / 0.18f) + sq((clip.meanSat - ref.meanSat) / 0.10f) +
+             sq(palette / 0.25f);
+  if (clip.isMonochrome != ref.isMonochrome) d2 += 9.0f; // a B&W reference never adopts a colour clip (and vice versa) unless it is the only choice
+  return sqrtf(d2);
+}
+
+struct MultiRefPick {
+  std::vector<int> idx;     // up to 2 reference indices, closest first
+  std::vector<float> w;     // normalised blend weights (sum 1)
+  std::vector<float> dist;  // scene distance of each pick
+};
+
+inline MultiRefPick pickNearestReferences(const ReferenceAnalysis& clip, const std::vector<ReferenceAnalysis>& refs) {
+  MultiRefPick pick;
+  if (refs.empty()) return pick;
+  int i1 = 0, i2 = -1;
+  float d1 = referenceSceneDistance(clip, refs[0]), d2 = 1e30f;
+  for (int i = 1; i < static_cast<int>(refs.size()); ++i) {
+    const float d = referenceSceneDistance(clip, refs[static_cast<size_t>(i)]);
+    if (d < d1) { i2 = i1; d2 = d1; i1 = i; d1 = d; }
+    else if (d < d2) { i2 = i; d2 = d; }
+  }
+  pick.idx.push_back(i1);
+  pick.dist.push_back(d1);
+  // The runner-up only joins when it is genuinely close; otherwise the clip follows its best reference alone.
+  if (i2 >= 0 && d2 <= d1 * 1.6f + 0.35f) {
+    const float w1 = 1.0f / (d1 + 0.25f), w2 = 1.0f / (d2 + 0.25f);
+    pick.idx.push_back(i2);
+    pick.dist.push_back(d2);
+    pick.w = {w1 / (w1 + w2), w2 / (w1 + w2)};
+  } else {
+    pick.w = {1.0f};
+  }
+  return pick;
+}
+
+// Weighted blend of reference analyses. Percentile fields are averaged (an approximation of the mixture's quantiles,
+// fine for the two similar references the picker allows). Palette hue/chroma are weighted by how much of the frame
+// each reference has in that sector.
+inline ReferenceAnalysis blendReferenceAnalyses(
+    const std::vector<ReferenceAnalysis>& refs, const std::vector<int>& idx, const std::vector<float>& w) {
+  ReferenceAnalysis out = refs[static_cast<size_t>(idx[0])];
+  if (idx.size() < 2) return out;
+  auto mix = [&](float ReferenceAnalysis::*f) {
+    float s = 0.0f;
+    for (size_t j = 0; j < idx.size(); ++j) s += w[j] * (refs[static_cast<size_t>(idx[j])].*f);
+    out.*f = s;
+  };
+  float ReferenceAnalysis::* const scalars[] = {
+      &ReferenceAnalysis::p02, &ReferenceAnalysis::p10, &ReferenceAnalysis::p25, &ReferenceAnalysis::p50,
+      &ReferenceAnalysis::p75, &ReferenceAnalysis::p85, &ReferenceAnalysis::p90, &ReferenceAnalysis::p98,
+      &ReferenceAnalysis::contrastSpan, &ReferenceAnalysis::highlightEnergy, &ReferenceAnalysis::peakEnergy,
+      &ReferenceAnalysis::meanSat, &ReferenceAnalysis::p85Sat, &ReferenceAnalysis::chromaDensityBias,
+      &ReferenceAnalysis::shadowWarmth, &ReferenceAnalysis::shadowTint, &ReferenceAnalysis::midWarmth,
+      &ReferenceAnalysis::midTint, &ReferenceAnalysis::hiWarmth, &ReferenceAnalysis::hiTint,
+      &ReferenceAnalysis::shOkA, &ReferenceAnalysis::shOkB, &ReferenceAnalysis::mdOkA, &ReferenceAnalysis::mdOkB,
+      &ReferenceAnalysis::hiOkA, &ReferenceAnalysis::hiOkB};
+  for (auto f : scalars) mix(f);
+  for (int k = 0; k < 5; ++k) {
+    float sw = 0.0f, sd = 0.0f, sc = 0.0f, ww = 0.0f;
+    for (size_t j = 0; j < idx.size(); ++j) {
+      const ReferenceAnalysis& r = refs[static_cast<size_t>(idx[j])];
+      const float m = w[j] * fmaxf(r.sectorWeight[k], 1e-4f);
+      sw += w[j] * r.sectorWeight[k];
+      sd += m * r.sectorHueDelta[k];
+      sc += m * r.sectorChroma[k];
+      ww += m;
+    }
+    out.sectorWeight[k] = sw;
+    out.sectorHueDelta[k] = sd / ww;
+    out.sectorChroma[k] = sc / ww;
+  }
+  float mono = 0.0f;
+  for (size_t j = 0; j < idx.size(); ++j) mono += w[j] * (refs[static_cast<size_t>(idx[j])].isMonochrome ? 1.0f : 0.0f);
+  out.isMonochrome = mono > 0.5f;
+  return out; // width/height stay those of the closest reference
+}
+
 #ifdef _WIN32
 // Load and downscale any Windows-supported reference image (.jpg, .png, .bmp, .tif, .webp) via native WIC.
 inline bool loadReferenceImageWIC(
@@ -1212,13 +1319,16 @@ inline bool openReferenceImageDialogWin32(
     const std::string& currentPathUtf8, std::string& outSelectedPathUtf8) {
   outSelectedPathUtf8.clear();
 
-  wchar_t fileBuf[4096] = {};
+  std::vector<wchar_t> fileBufV(32768, L'\0'); // room for a multi-selection of many files
+  wchar_t* fileBuf = fileBufV.data();
   std::wstring initialDir;
-  if (!currentPathUtf8.empty()) {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, currentPathUtf8.c_str(), -1, nullptr, 0);
+  const std::vector<std::string> curParts = splitReferencePaths(currentPathUtf8);
+  const std::string firstCurrent = curParts.empty() ? std::string() : curParts[0];
+  if (!firstCurrent.empty()) {
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, firstCurrent.c_str(), -1, nullptr, 0);
     if (wlen > 1 && wlen < 4096) {
       std::wstring curW(static_cast<size_t>(wlen), L'\0');
-      MultiByteToWideChar(CP_UTF8, 0, currentPathUtf8.c_str(), -1, &curW[0], wlen);
+      MultiByteToWideChar(CP_UTF8, 0, firstCurrent.c_str(), -1, &curW[0], wlen);
       if (!curW.empty() && curW.back() == L'\0') curW.pop_back();
       const size_t slash = curW.find_last_of(L"\\/");
       if (slash != std::wstring::npos && slash > 0) {
@@ -1236,20 +1346,37 @@ inline bool openReferenceImageDialogWin32(
       L"All Files (*.*)\0*.*\0\0";
   ofn.nFilterIndex = 1;
   ofn.lpstrFile = fileBuf;
-  ofn.nMaxFile = static_cast<DWORD>(sizeof(fileBuf) / sizeof(fileBuf[0]));
+  ofn.nMaxFile = static_cast<DWORD>(fileBufV.size());
   ofn.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
-  ofn.lpstrTitle = L"GradeSplitFilm - Seleccionar Imagen de Referencia";
-  ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+  ofn.lpstrTitle = L"GradeSplitFilm - Seleccionar Imagen(es) de Referencia (varias con Ctrl/Shift)";
+  ofn.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
 
   if (!GetOpenFileNameW(&ofn)) {
     return false;
   }
 
-  int utf8Len = WideCharToMultiByte(CP_UTF8, 0, fileBuf, -1, nullptr, 0, nullptr, nullptr);
-  if (utf8Len <= 1) return false;
-  outSelectedPathUtf8.resize(static_cast<size_t>(utf8Len - 1));
-  WideCharToMultiByte(CP_UTF8, 0, fileBuf, -1, &outSelectedPathUtf8[0], utf8Len, nullptr, nullptr);
-  return true;
+  // One file: "full\\path\0\0". Several: "dir\0name1\0name2\0\0" -> join as full paths separated by '|'.
+  auto toUtf8 = [](const std::wstring& w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 1 ? static_cast<size_t>(n - 1) : 0u, '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr, nullptr);
+    return s;
+  };
+  const std::wstring first(fileBuf);
+  if (first.empty()) return false;
+  const wchar_t* next = fileBuf + first.size() + 1;
+  if (*next == L'\0') {
+    outSelectedPathUtf8 = toUtf8(first);
+    return true;
+  }
+  const std::wstring dir = (first.back() == L'\\' || first.back() == L'/') ? first : first + L"\\";
+  while (*next != L'\0') {
+    const std::wstring name(next);
+    if (!outSelectedPathUtf8.empty()) outSelectedPathUtf8 += "|";
+    outSelectedPathUtf8 += toUtf8(dir + name);
+    next += name.size() + 1;
+  }
+  return !outSelectedPathUtf8.empty();
 }
 
 inline ReferenceMatchResult matchReferenceImageFile(
@@ -1272,6 +1399,67 @@ inline ReferenceMatchResult matchReferenceImageFile(
     return solveClosedLoopFilmRecipe(optionalClipThumbRgb3, thumbW, thumbH, refA, preserveInputSpaceIdx);
   }
   return solveFilmRecipeFromAnalysis(refA, preserveInputSpaceIdx);
+}
+
+// Multi-reference match. Paths are separated by '|'. One path behaves exactly like matchReferenceImageFile. With several
+// paths and a clip thumbnail, the clip is matched against its closest reference(s); without a thumbnail there is no clip
+// to compare, so all references are blended equally.
+inline ReferenceMatchResult matchReferenceImageFiles(
+    const std::string& utf8Paths,
+    int32_t preserveInputSpaceIdx = 0,
+    const float* optionalClipThumbRgb3 = nullptr,
+    int thumbW = 0,
+    int thumbH = 0) {
+  const std::vector<std::string> paths = splitReferencePaths(utf8Paths);
+  if (paths.size() <= 1) {
+    return matchReferenceImageFile(paths.empty() ? utf8Paths : paths[0], preserveInputSpaceIdx, optionalClipThumbRgb3, thumbW, thumbH);
+  }
+  ReferenceMatchResult res{};
+  std::vector<ReferenceAnalysis> refs;
+  std::vector<std::string> names;
+  std::string firstErr;
+  for (const std::string& path : paths) {
+    std::vector<uint8_t> rgb;
+    int w = 0, h = 0;
+    std::string err;
+    if (!loadReferenceImageWIC(path, rgb, w, h, err)) {
+      if (firstErr.empty()) firstErr = err;
+      continue;
+    }
+    refs.push_back(analyzeReferencePixelsRGB(rgb.data(), w, h));
+    const size_t slash = path.find_last_of("\\/");
+    names.push_back(slash == std::string::npos ? path : path.substr(slash + 1));
+  }
+  if (refs.empty()) {
+    res.summary = firstErr;
+    return res;
+  }
+  const bool haveClip = optionalClipThumbRgb3 && thumbW > 0 && thumbH > 0;
+  MultiRefPick pick;
+  if (haveClip && refs.size() > 1) {
+    std::vector<uint8_t> clipRgb8;
+    decodeRawFloatThumbToRgb8(optionalClipThumbRgb3, thumbW, thumbH, preserveInputSpaceIdx, clipRgb8);
+    pick = pickNearestReferences(analyzeReferencePixelsRGB(clipRgb8.data(), thumbW, thumbH), refs);
+  } else {
+    for (size_t i = 0; i < refs.size(); ++i) {
+      pick.idx.push_back(static_cast<int>(i));
+      pick.w.push_back(1.0f / static_cast<float>(refs.size()));
+    }
+  }
+  const ReferenceAnalysis refA = blendReferenceAnalyses(refs, pick.idx, pick.w);
+  res = haveClip ? solveClosedLoopFilmRecipe(optionalClipThumbRgb3, thumbW, thumbH, refA, preserveInputSpaceIdx)
+                 : solveFilmRecipeFromAnalysis(refA, preserveInputSpaceIdx);
+  if (res.ok) {
+    std::string used;
+    for (size_t j = 0; j < pick.idx.size() && j < 3; ++j) {
+      char b[48];
+      std::snprintf(b, sizeof(b), " %d%%", static_cast<int>(pick.w[j] * 100.0f + 0.5f));
+      used += (j ? " + " : "") + names[static_cast<size_t>(pick.idx[j])] + b;
+    }
+    if (pick.idx.size() > 3) used += " + ...";
+    res.summary = "Refs (" + std::to_string(refs.size()) + (refs.size() < paths.size() ? ", some unreadable" : "") + "): " + used + " | " + res.summary;
+  }
+  return res;
 }
 #endif
 
