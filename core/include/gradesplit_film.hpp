@@ -556,7 +556,11 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
     const float sepMul = 1.0f + p.colorSeparation * 0.4f;
     c = applySoftSatDisplay(c, fmaxf(0.0f, boostMul * sepMul));
     if (p.colorSeparation > 0.02f) {
-      const float fac = fmaxf(0.55f, 1.0f - sat * sat * p.colorSeparation * 0.28f * 0.42f);
+      // Saturation is re-measured AFTER the soft-sat stage (mirror of applySubtractiveDensity in photochemicalEngine.ts)
+      const float maxS = fmaxf(c.x, fmaxf(c.y, c.z));
+      const float minS = fminf(c.x, fminf(c.y, c.z));
+      const float satS = maxS > 1e-4f ? (maxS - minS) / maxS : 0.0f;
+      const float fac = fmaxf(0.55f, 1.0f - satS * satS * p.colorSeparation * 0.28f * 0.42f);
       c = {clamp01(c.x * fac), clamp01(c.y * fac), clamp01(c.z * fac)};
     }
   }

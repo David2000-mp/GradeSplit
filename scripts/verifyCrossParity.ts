@@ -14,6 +14,7 @@ import {
   PhotochemicalLabState,
 } from '../src/engine/photochemicalEngine';
 import { deltaE2000Rgb01 } from '../src/engine/oklabEngine';
+import { applyInputCstRgb, InputColorSpaceId } from '../src/engine/colorSpaceEngine';
 import { pcg32Float01, pcg32Seed4 } from '../src/engine/cpuOpticalReference';
 
 function main(): void {
@@ -91,6 +92,57 @@ function main(): void {
     if (!ok) throw new Error(`Cross-language ΔE2000 too high on ${patches[i].name}: ${de}`);
   }
   console.log(`\n3-WAY CROSS-LANGUAGE PARITY PASSED (Max ΔE2000 = ${maxDe.toFixed(5)} < 0.05)`);
+
+  // 3. Input CST of the 13 camera spaces (C++ hardcoded 5-digit matrices vs TS exact-primaries matrices)
+  const spaces: InputColorSpaceId[] = [
+    'rec709', 'slog3', 'bmdfilm5', 'logc3', 'logc4', 'clog3', 'vlog', 'dlog_m', 'dlog',
+    'redlog3g10', 'applelog', 'davinci_intermediate', 'generic_log',
+  ];
+  const inPatches: Array<[number, number, number]> = [
+    [0.10, 0.10, 0.10], [0.35, 0.35, 0.35], [0.55, 0.55, 0.55], [0.70, 0.70, 0.70],
+    [0.45, 0.38, 0.30], [0.30, 0.45, 0.35], [0.30, 0.35, 0.55],
+  ];
+  console.log('\nINPUT CST (13 spaces) | max ΔE2000 over 7 patches');
+  let maxIn = 0;
+  const inFails: string[] = [];
+  spaces.forEach((id, s) => {
+    let worst = 0;
+    inPatches.forEach((p, i) => {
+      const m = stdout.match(new RegExp(`GOLDEN_INPUT\\[${s}\\]\\[${i}\\]=([0-9.\\-]+),([0-9.\\-]+),([0-9.\\-]+)`));
+      if (!m) throw new Error(`Missing GOLDEN_INPUT[${s}][${i}]`);
+      const ts = applyInputCstRgb(p[0], p[1], p[2], id);
+      worst = Math.max(worst, deltaE2000Rgb01(ts[0], ts[1], ts[2], Number(m[1]), Number(m[2]), Number(m[3])));
+    });
+    maxIn = Math.max(maxIn, worst);
+    console.log(`  ${id.padEnd(22)} ${worst.toFixed(4)} ${worst < 0.05 ? 'PASS' : 'FAIL'}`);
+    if (worst >= 0.05) inFails.push(id);
+  });
+
+  // 4. Developer + Compression + Expand chain
+  const stageLab: PhotochemicalLabState = {
+    ...DEFAULT_PHOTOCHEMICAL_LAB,
+    developer: { enabled: true, contrast: 0.3, gamma: 0.1, colorSeparation: 0.4, colorBoost: 0.3 },
+    compression: { enabled: true, rollOff: 0.6, shoulder: 0.65, whitePoint: 0.95, shadowProtect: 0.6 },
+    expand: { enabled: true, blackPoint: 0.03, whitePoint: 0.97, shadowRecovery: 0.2, highlightRecovery: 0.15 },
+  };
+  const stPatches: Array<[number, number, number]> = [
+    [0.18, 0.18, 0.18], [0.5, 0.5, 0.5], [0.85, 0.85, 0.85], [0.76, 0.56, 0.44],
+    [0.24, 0.48, 0.22], [0.26, 0.48, 0.78], [0.8, 0.15, 0.12], [0.95, 0.9, 0.7],
+  ];
+  console.log('\nDEVELOPER+COMPRESSION+EXPAND | ΔE2000');
+  let maxSt = 0;
+  stPatches.forEach((p, i) => {
+    const m = stdout.match(new RegExp(`GOLDEN_STAGES\\[${i}\\]=([0-9.\\-]+),([0-9.\\-]+),([0-9.\\-]+)`));
+    if (!m) throw new Error(`Missing GOLDEN_STAGES[${i}]`);
+    const ts = applyPhotochemicalStagesRgb(p[0], p[1], p[2], stageLab);
+    const de = deltaE2000Rgb01(ts[0], ts[1], ts[2], Number(m[1]), Number(m[2]), Number(m[3]));
+    maxSt = Math.max(maxSt, de);
+    console.log(`  patch ${i} ${de.toFixed(4)} ${de < 0.05 ? 'PASS' : 'FAIL'}`);
+  });
+  console.log(`\nInput CST max ΔE2000 = ${maxIn.toFixed(4)} | Stages max ΔE2000 = ${maxSt.toFixed(4)}`);
+  if (inFails.length || maxSt >= 0.05) {
+    throw new Error(`Cross-language parity FAILED: input spaces [${inFails.join(', ')}], stages ΔE ${maxSt.toFixed(4)}`);
+  }
 }
 
 main();

@@ -88,10 +88,11 @@ GSF_HOST_DEVICE inline float decodeInputOetfToLinear(float x, int32_t spaceIdx) 
       }
       return ((x * 1023.0f - 95.0f) * 0.01125f) / (171.2102946929f - 95.0f);
     case 2: // bmdfilm5
-      if (x < 0.09246575342465753f) {
-        return (x - 0.09246575342465753f) / 5.301369863013699f;
+      // Official Blackmagic Film Gen 5 (mirror of colorSpaceEngine.ts); 18% gray at code 0.3836
+      if (x < 0.100686685370811f) {
+        return (x - 0.09246575342465753f) / 8.283605932402494f;
       }
-      return expf((x - 0.4065331838928496f) / 0.08692876065491224f) - 0.005494072432257808f;
+      return expf((x - 0.5300133392291939f) / 0.08692876065491224f) - 0.005494072432257808f;
     case 3: // logc3 (EI 800)
       if (x > 0.1496582f) {
         return (powf(10.0f, (x - 0.385537f) / 0.2471896f) - 0.052272f) / 5.555556f;
@@ -145,7 +146,8 @@ GSF_HOST_DEVICE inline float decodeInputOetfToLinear(float x, int32_t spaceIdx) 
   }
 }
 
-// Pre-computed exact CIE XYZ D65 primaries -> Rec.709 linear matrices for major log gamuts
+// Camera gamut -> Rec.709 linear matrices. GENERATED from INPUT_TO_REC709_MAT in src/engine/colorSpaceEngine.ts
+// (exact CIE XYZ D65 from published primaries); do not edit by hand — parity is enforced by `npm run test:ofx`.
 GSF_HOST_DEVICE inline Vec3 applyInputGamutToRec709(Vec3 c, int32_t spaceIdx) {
   auto mul = [&](float m0, float m1, float m2,
                  float m3, float m4, float m5,
@@ -157,50 +159,50 @@ GSF_HOST_DEVICE inline Vec3 applyInputGamutToRec709(Vec3 c, int32_t spaceIdx) {
     };
   };
   switch (spaceIdx) {
-    case 1: // Sony S-Gamut3.Cine -> Rec.709
-      return mul( 1.56372f, -0.44943f, -0.11429f,
-                 -0.08976f,  1.23676f, -0.14700f,
-                  0.00733f, -0.15897f,  1.15164f);
-    case 2: // BMD Wide Gamut Gen 5 -> Rec.709
-      return mul( 1.38041f, -0.29238f, -0.08803f,
-                 -0.05660f,  1.17954f, -0.12294f,
-                  0.00422f, -0.14364f,  1.13942f);
-    case 3: // ARRI Wide Gamut 3 -> Rec.709
-      return mul( 1.61752f, -0.53729f, -0.08024f,
-                 -0.07057f,  1.33461f, -0.26404f,
-                 -0.02110f, -0.22695f,  1.24805f);
-    case 4: // ARRI Wide Gamut 4 (LogC4) -> Rec.709
-      return mul( 1.89312f, -0.78088f, -0.11224f,
-                 -0.20570f,  1.34026f, -0.13456f,
-                 -0.01271f, -0.15218f,  1.16489f);
-    case 5: // Canon Cinema Gamut (C-Log3) -> Rec.709
-      return mul( 1.92386f, -0.79876f, -0.12510f,
-                 -0.20431f,  1.49590f, -0.29159f,
-                 -0.02369f, -0.42013f,  1.44381f);
-    case 6: // Panasonic V-Gamut -> Rec.709
-      return mul( 1.58901f, -0.31320f, -0.27581f,
-                 -0.11508f,  1.25120f, -0.13612f,
-                  0.00297f, -0.10599f,  1.10302f);
-    case 7: // DJI D-Log M (Display-P3-D65) -> Rec.709
-      return mul( 1.22494f, -0.22494f,  0.00000f,
-                 -0.04206f,  1.04206f,  0.00000f,
-                 -0.01964f, -0.07864f,  1.09827f);
-    case 8: // DJI D-Gamut (D-Log Cine) -> Rec.709
-      return mul( 1.67472f, -0.57979f, -0.09493f,
-                 -0.09809f,  1.33398f, -0.23590f,
-                 -0.04097f, -0.24298f,  1.28395f);
-    case 9: // REDWideGamutRGB (RED Log3G10) -> Rec.709
-      return mul( 1.98198f, -0.90043f, -0.08154f,
-                 -0.17814f,  1.50047f, -0.32233f,
-                 -0.10180f, -0.53526f,  1.63706f);
-    case 10: // Rec.2020 (Apple Log) -> Rec.709
-      return mul( 1.66049f, -0.58764f, -0.07285f,
-                 -0.12455f,  1.13290f, -0.00835f,
-                 -0.01815f, -0.10058f,  1.11873f);
-    case 11: // DaVinci Wide Gamut -> Rec.709
-      return mul( 1.62238f, -0.45331f, -0.16907f,
-                 -0.12113f,  1.25144f, -0.13031f,
-                  0.01389f, -0.18185f,  1.16796f);
+    case 1: // slog3
+      return mul( 1.62694741f, -0.54013854f, -0.08680887f,
+                 -0.17851553f,  1.41794093f, -0.23942540f,
+                 -0.04443612f, -0.19591997f,  1.24035608f);
+    case 2: // bmdfilm5
+      return mul( 1.56844516f, -0.52271646f, -0.04572870f,
+                 -0.08636089f,  1.34497613f, -0.25861523f,
+                 -0.05204255f, -0.24914678f,  1.30118933f);
+    case 3: // logc3
+      return mul( 1.61752344f, -0.53728662f, -0.08023681f,
+                 -0.07057274f,  1.33461306f, -0.26404032f,
+                 -0.02110173f, -0.22695388f,  1.24805560f);
+    case 4: // logc4
+      return mul( 1.89312344f, -0.78088150f, -0.11224194f,
+                 -0.20570036f,  1.34025749f, -0.13455713f,
+                 -0.01270574f, -0.15218488f,  1.16489062f);
+    case 5: // clog3
+      return mul( 1.92386130f, -0.79876066f, -0.12510063f,
+                 -0.20431085f,  1.49589851f, -0.29158766f,
+                 -0.02368502f, -0.42012701f,  1.44381203f);
+    case 6: // vlog
+      return mul( 1.80657588f, -0.69569727f, -0.11087861f,
+                 -0.17009034f,  1.30595522f, -0.13586487f,
+                 -0.02520578f, -0.15446833f,  1.17967411f);
+    case 7: // dlog_m
+      return mul( 1.22494018f, -0.22494018f, -0.00000000f,
+                 -0.04205695f,  1.04205695f,  0.00000000f,
+                 -0.01963755f, -0.07863605f,  1.09827360f);
+    case 8: // dlog
+      return mul( 1.67472308f, -0.57978896f, -0.09493412f,
+                 -0.09808773f,  1.33398371f, -0.23589597f,
+                 -0.04096714f, -0.24298376f,  1.28395091f);
+    case 9: // redlog3g10
+      return mul( 1.98197602f, -0.90043184f, -0.08154418f,
+                 -0.17814318f,  1.50046836f, -0.32232518f,
+                 -0.10179597f, -0.53526346f,  1.63705943f);
+    case 10: // applelog
+      return mul( 1.66049100f, -0.58764114f, -0.07284986f,
+                 -0.12455047f,  1.13289990f, -0.00834942f,
+                 -0.01815076f, -0.10057890f,  1.11872966f);
+    case 11: // davinci_intermediate
+      return mul( 1.89861490f, -0.79217618f, -0.10643872f,
+                 -0.16894879f,  1.48897575f, -0.32002697f,
+                 -0.12153916f, -0.31567585f,  1.43721501f);
     default: // Rec.709 / Generic Log
       return c;
   }
@@ -271,9 +273,14 @@ GSF_HOST_DEVICE inline Vec3 applyInputStageWithPeak(
   const float bBal = exp2f(-tempShift * 0.35f + tintShift * 0.14f);
   const float lumaNorm = 0.2126f * rBal + 0.7152f * gBal + 0.0722f * bBal;
 
-  lin.x = fmaxf(0.0f, sanitizeFinite(lin.x * expGain * (rBal / lumaNorm)));
-  lin.y = fmaxf(0.0f, sanitizeFinite(lin.y * expGain * (gBal / lumaNorm)));
-  lin.z = fmaxf(0.0f, sanitizeFinite(lin.z * expGain * (bBal / lumaNorm)));
+  lin.x = sanitizeFinite(lin.x * expGain * (rBal / lumaNorm));
+  lin.y = sanitizeFinite(lin.y * expGain * (gBal / lumaNorm));
+  lin.z = sanitizeFinite(lin.z * expGain * (bBal / lumaNorm));
+  if (spaceIdx == 0) {
+    lin.x = fmaxf(0.0f, lin.x); lin.y = fmaxf(0.0f, lin.y); lin.z = fmaxf(0.0f, lin.z);
+  }
+  // Wide-gamut spaces keep negative lobes: sceneLinearRec709ToDisplayRec709 compresses them toward neutral
+  // luminance (hue-preserving, same as colorSpaceEngine.ts) instead of hard-clipping each channel at 0.
 
   if (outScenePeakLin) {
     *outScenePeakLin = luma709(lin);

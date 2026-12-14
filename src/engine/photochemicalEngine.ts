@@ -201,10 +201,11 @@ function applySoftSatRgb(r: number, g: number, b: number, sat: number): [number,
   const db = (b - Y) * sat;
   let scale = 1.0;
   for (const d of [dr, dg, db]) {
-    if (Y + d < 0.006 && d < -1e-6) {
-      scale = Math.min(scale, Math.max(0, (Y - 0.006) / -d));
-    } else if (Y + d > 0.994 && d > 1e-6) {
-      scale = Math.min(scale, Math.max(0, (0.994 - Y) / d));
+    // 0.004 / 0.996 guard band: identical to applySoftSatDisplay in filmResponseEngine.ts and gradesplit_film.hpp
+    if (Y + d < 0.004 && d < -1e-6) {
+      scale = Math.min(scale, Math.max(0, (Y - 0.004) / -d));
+    } else if (Y + d > 0.996 && d > 1e-6) {
+      scale = Math.min(scale, Math.max(0, (0.996 - Y) / d));
     }
   }
   return [clamp01(Y + dr * scale), clamp01(Y + dg * scale), clamp01(Y + db * scale)];

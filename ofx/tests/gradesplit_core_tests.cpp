@@ -156,6 +156,39 @@ int main() {
     }
   }
 
+  // Cross-language goldens (consumed by scripts/verifyCrossParity.ts):
+  //  - GOLDEN_INPUT: Input CST of the 13 camera spaces (log code values -> Display Rec.709)
+  //  - GOLDEN_STAGES: Developer + Compression + Expand chain
+  {
+    const Vec3 inPatches[7] = {
+      {0.10f, 0.10f, 0.10f}, {0.35f, 0.35f, 0.35f}, {0.55f, 0.55f, 0.55f}, {0.70f, 0.70f, 0.70f},
+      {0.45f, 0.38f, 0.30f}, {0.30f, 0.45f, 0.35f}, {0.30f, 0.35f, 0.55f},
+    };
+    for (int s = 0; s < 13; ++s) {
+      for (int i = 0; i < 7; ++i) {
+        const Vec3 o = applyInputStage(inPatches[i], s, 0.0f, 0.0f, 0.0f);
+        std::printf("  GOLDEN_INPUT[%d][%d]=%.6f,%.6f,%.6f\n", s, i, o.x, o.y, o.z);
+      }
+    }
+
+    KernelParams sp{};
+    sp.developerEnabled = 1; sp.developerContrast = 0.30f; sp.developerGamma = 0.10f;
+    sp.colorSeparation = 0.40f; sp.colorBoost = 0.30f;
+    sp.compressionEnabled = 1; sp.compressionRollOff = 0.60f; sp.compressionShoulder = 0.65f;
+    sp.compressionWhitePoint = 0.95f; sp.compressionShadowProtect = 0.60f;
+    sp.expandEnabled = 1; sp.expandBlackPoint = 0.03f; sp.expandWhitePoint = 0.97f;
+    sp.expandShadowRecovery = 0.20f; sp.expandHighlightRecovery = 0.15f;
+    const Vec3 stPatches[8] = {
+      {0.18f, 0.18f, 0.18f}, {0.50f, 0.50f, 0.50f}, {0.85f, 0.85f, 0.85f}, {0.76f, 0.56f, 0.44f},
+      {0.24f, 0.48f, 0.22f}, {0.26f, 0.48f, 0.78f}, {0.80f, 0.15f, 0.12f}, {0.95f, 0.90f, 0.70f},
+    };
+    for (int i = 0; i < 8; ++i) {
+      const Vec3 lin = evaluateFilmColorStageToLinear(stPatches[i], sp);
+      std::printf("  GOLDEN_STAGES[%d]=%.6f,%.6f,%.6f\n", i,
+                  linearToDisplayRec709Ch(lin.x), linearToDisplayRec709Ch(lin.y), linearToDisplayRec709Ch(lin.z));
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 2. BIT-EXACT PCG32 DETERMINISM
   // -------------------------------------------------------------------------

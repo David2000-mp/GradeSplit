@@ -294,7 +294,9 @@ for (const key of Object.keys(PRIMARIES)) {
   TO_REC709_MAT[key] = mulMat3(XYZ_TO_RGB.rec709, RGB_TO_XYZ[key]);
   TO_DWG_MAT[key] = mulMat3(XYZ_TO_RGB.davinci_intermediate, RGB_TO_XYZ[key]);
 }
-const DWG_TO_REC709_MAT = mulMat3(XYZ_TO_RGB.rec709, RGB_TO_XYZ.davinci_intermediate);
+/** Exact camera-gamut -> Rec.709 matrices (SSOT: the C++ table in gradesplit_color.hpp is generated from these). */
+export const INPUT_TO_REC709_MAT: Readonly<Record<string, Mat3>> = TO_REC709_MAT;
+const DWG_TO_REC709_MAT =mulMat3(XYZ_TO_RGB.rec709, RGB_TO_XYZ.davinci_intermediate);
 const REC709_TO_DWG_MAT = mulMat3(XYZ_TO_RGB.davinci_intermediate, RGB_TO_XYZ.rec709);
 
 /**
@@ -474,14 +476,14 @@ function decodeInputToSceneLinear(v: number, space: InputColorSpaceId): number {
       return (x - 0.092809) / 5.367655;
     }
     case 'logc4': {
-      const b = 0.09286412512218964;
-      const a = (Math.pow(2, 18) - 16) / 117.45;
-      const c = (14 - Math.log2(a)) / 14;
-      const t = (x - b) / (1 - b);
-      if (x >= b) {
-        return (Math.pow(2, 14 * (t - c) + 6) - 64) / a;
+      // Official ARRI LogC4: A=(2^18-16)/117.45, B=(1023-95)/1023, C=95/1023 -> 18% gray at code 0.2784
+      const A = (Math.pow(2, 18) - 16) / 117.45;
+      const B = 0.9071358748778104;
+      const C = 0.09286412512218964;
+      if (x >= 0) {
+        return (Math.pow(2, (14 * (x - C)) / B + 6) - 64) / A;
       }
-      return (x - b) * 0.025;
+      return x * 0.1135972086105891 - 0.01805699611991131;
     }
     case 'bmdfilm5': {
       if (x >= 0.100686685370811) {
@@ -490,10 +492,14 @@ function decodeInputToSceneLinear(v: number, space: InputColorSpaceId): number {
       return (x - 0.09246575342465753) / 8.283605932402494;
     }
     case 'clog3': {
-      if (x >= 0.12512219) {
-        return (Math.pow(10, (x - 0.12783901) / 0.36726845) - 1) / 14.98325;
+      // Official Canon Log 3 (3 segments); 18% gray at code 0.3433
+      if (x < 0.097465473) {
+        return -(Math.pow(10, (0.12783901 - x) / 0.36726845) - 1) / 14.98325;
       }
-      return 0;
+      if (x <= 0.15277891) {
+        return (x - 0.12512219) / 1.9754798;
+      }
+      return (Math.pow(10, (x - 0.12240537) / 0.36726845) - 1) / 14.98325;
     }
     case 'vlog': {
       if (x >= 0.181) {
