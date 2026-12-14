@@ -1,6 +1,6 @@
 {
   "name": "gradesplit",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "GradeSplit & GradeSplitFilm — Estudio perceptual de color, motor fotoquímico/óptico GPU y plugin nativo OpenFX para DaVinci Resolve",
   "author": "GradeSplitFilm Contributors",
   "license": "Apache-2.0",
