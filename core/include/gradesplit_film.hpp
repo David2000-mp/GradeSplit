@@ -45,6 +45,19 @@ GSF_HOST_DEVICE inline float evalHurterDriffieldDensity(
   return dMid + lowerSpan * tanhf((effGamma / lowerSpan) * u);
 }
 
+// C² highlight soft-knee (mirror of compressionSoftKneeC2 in src/engine/photochemicalEngine.ts).
+// Maps Y in [sh, 1] -> [sh, wp] with slope 1 and zero curvature at the knee (no kink -> no banding) and
+// strictly monotonic: g(u) = u / (1 + (u/m)^p)^(1/p), m solved so that g(1 - sh) == wp - sh.
+GSF_HOST_DEVICE inline float compressionSoftKneeC2(float Y, float sh, float wp, float rollOff) {
+  const float L = fmaxf(1e-4f, 1.0f - sh);
+  const float W = fmaxf(1e-4f, wp - sh);
+  if (L - W < 1e-4f) return Y; // white point at 1.0: nothing to compress
+  const float u = Y - sh;
+  const float pw = 2.0f + 2.0f * clamp01(rollOff);
+  const float m = L / powf(powf(L / W, pw) - 1.0f, 1.0f / pw);
+  return sh + u / powf(1.0f + powf(u / m, pw), 1.0f / pw);
+}
+
 GSF_HOST_DEVICE inline Vec3 applyDirCouplerMatrix(Vec3 d, const float m[9], float strength) {
   const float alpha = clampf(strength, 0.0f, 2.0f);
   if (alpha <= 1e-5f) return d;
@@ -569,7 +582,6 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
   if (p.compressionEnabled) {
     const float sh = clampf(p.compressionShoulder, 0.45f, 0.92f);
     const float wp = clampf(p.compressionWhitePoint, sh + 0.05f, 1.0f);
-    const float k = 1.0f + p.compressionRollOff * 3.2f;
     const float Y = luma709(c);
     if (Y > 1e-5f) {
       float Yc = Y;
@@ -579,9 +591,7 @@ GSF_HOST_DEVICE inline Vec3 evaluateFilmColorStageToLinear(Vec3 inRgb, const Ker
           Yc = clamp01(Y + p.compressionShadowProtect * 0.025f * t * t);
         }
       } else {
-        const float t = (Y - sh) / fmaxf(1e-4f, 1.0f - sh);
-        const float rolled = (1.0f - expf(-t * k)) / (1.0f - expf(-k));
-        Yc = clamp01(sh + (wp - sh) * rolled);
+        Yc = clamp01(compressionSoftKneeC2(Y, sh, wp, p.compressionRollOff));
       }
       const float ratio = Yc / Y;
       c = {clamp01(c.x * ratio), clamp01(c.y * ratio), clamp01(c.z * ratio)};

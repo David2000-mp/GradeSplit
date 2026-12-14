@@ -227,6 +227,21 @@ function applySubtractiveDensity(
   return [clamp01(r * factor), clamp01(g * factor), clamp01(b * factor)];
 }
 
+/**
+ * C² highlight soft-knee (mirror of compressionSoftKneeC2 in gradesplit_film.hpp).
+ * Maps Y in [sh, 1] -> [sh, wp] with slope 1 and zero curvature at the knee (no kink -> no banding),
+ * strictly monotonic: g(u) = u / (1 + (u/m)^p)^(1/p), m solved so that g(1 - sh) == wp - sh.
+ */
+export function compressionSoftKneeC2(Y: number, sh: number, wp: number, rollOff: number): number {
+  const L = Math.max(1e-4, 1 - sh);
+  const W = Math.max(1e-4, wp - sh);
+  if (L - W < 1e-4) return Y; // white point at 1.0: nothing to compress
+  const u = Y - sh;
+  const pw = 2 + 2 * clamp01(rollOff);
+  const m = L / Math.pow(Math.pow(L / W, pw) - 1, 1 / pw);
+  return sh + u / Math.pow(1 + Math.pow(u / m, pw), 1 / pw);
+}
+
 /** Smooth S-curve with configurable toe, gamma slope, and shoulder */
 function evalSensitometricChannel(x: number, gamma: number, toe: number, shoulder: number): number {
   let v = clamp01(x);
@@ -362,8 +377,6 @@ export function applyPhotochemicalStagesRgb(
     const cmp = lab.compression;
     const sh = Math.max(0.45, Math.min(0.92, cmp.shoulder));
     const wp = Math.max(sh + 0.05, Math.min(1.0, cmp.whitePoint));
-    const k = 1 + cmp.rollOff * 3.2;
-
     const compressCh = (v: number) => {
       if (v <= sh) {
         // Gentle shadow protection lift if requested
@@ -372,10 +385,7 @@ export function applyPhotochemicalStagesRgb(
         }
         return v;
       }
-      const span = wp - sh;
-      const t = (v - sh) / Math.max(1e-4, 1 - sh);
-      const rolled = (1 - Math.exp(-t * k)) / (1 - Math.exp(-k));
-      return clamp01(sh + span * rolled);
+      return clamp01(compressionSoftKneeC2(v, sh, wp, cmp.rollOff));
     };
 
     // Preserve hue by compressing luminance ratio + subtle highlight desaturation

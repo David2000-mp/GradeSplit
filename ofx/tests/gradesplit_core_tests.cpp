@@ -156,6 +156,81 @@ int main() {
     }
   }
 
+  // Calibration audit: scene-linear 18% gray through every film stock (default density/DIR) and through
+  // every film x print pair. Reports exposure shift (EV vs 0.18) and neutral cast (R/G, B/G in stops).
+  {
+    const float inDisp = std::pow(0.18f, 1.0f / 2.4f);
+    const Vec3 gray = {inDisp, inDisp, inDisp};
+    auto probe = [&](int film, int print, float dirStrength, float& ev, float& rg, float& bg) {
+      KernelParams k{};
+      k.filmEnabled = 1; k.filmProfileIdx = film; k.dirCouplerStrength = dirStrength; k.filmDensity = 0.5f;
+      k.printEnabled = print >= 0 ? 1 : 0; k.printProfileIdx = print >= 0 ? print : 0; k.printDensity = 0.5f;
+      const Vec3 o = evaluateFilmColorStageToLinear(gray, k);
+      ev = std::log2(std::fmax(1e-6f, luma709(o)) / 0.18f);
+      rg = std::log2(std::fmax(1e-6f, o.x) / std::fmax(1e-6f, o.y));
+      bg = std::log2(std::fmax(1e-6f, o.z) / std::fmax(1e-6f, o.y));
+    };
+    float worstDirCast = 0.0f;
+    float worstAbsEv = 0.0f;
+    for (int f = 0; f < kFilmProfileCount; ++f) {
+      float ev, rg, bg;
+      probe(f, -1, 1.0f, ev, rg, bg);
+      worstAbsEv = std::fmax(worstAbsEv, std::fabs(ev));
+      std::printf("  AUDIT_FILM[%d] neg-only dEV=%+.3f castRG=%+.3f castBG=%+.3f", f, ev, rg, bg);
+      for (int pr = 0; pr < kPrintProfileCount; ++pr) {
+        probe(f, pr, 1.0f, ev, rg, bg);
+        worstAbsEv = std::fmax(worstAbsEv, std::fabs(ev));
+        std::printf(" | print%d dEV=%+.3f", pr, ev);
+      }
+      std::printf("\n");
+      // DIR strength must never change the neutral cast (rows are normalized)
+      float ev0, rg0, bg0;
+      probe(f, -1, 0.0f, ev0, rg0, bg0);
+      for (float ds : {0.5f, 1.0f, 2.0f}) {
+        probe(f, -1, ds, ev, rg, bg);
+        worstDirCast = std::fmax(worstDirCast, std::fmax(std::fabs(rg - rg0), std::fabs(bg - bg0)));
+      }
+    }
+    std::printf("  AUDIT worst neutral-cast change from DIR strength 0->2: %.5f stops | worst |dEV| film x print: %.3f\n", worstDirCast, worstAbsEv);
+    check(worstDirCast < 1e-4f, "DIR strength (0..2) never changes the neutral cast of any stock");
+    check(worstAbsEv < 0.15f, "Scene 18% gray stays within +/-0.15 EV across all film stocks and film x print pairs");
+  }
+
+  // Highlight compression soft-knee must be C2 at the knee, monotonic, compressive and land exactly on the white point
+  {
+    int monoBad = 0, overBad = 0;
+    float worstEnd = 0.0f, worstKneeSlope = 0.0f, worstKneeCurv = 0.0f;
+    for (float sh : {0.55f, 0.65f, 0.72f, 0.85f}) {
+      for (float wpOff : {0.05f, 0.15f, 0.27f, 1.0f}) {
+        const float wp = std::fmin(1.0f, sh + wpOff);
+        if (wp < sh + 0.05f) continue;
+        for (float roll : {0.0f, 0.3f, 0.6f, 1.0f}) {
+          float prev = sh;
+          for (int s = 1; s <= 2000; ++s) {
+            const float Y = sh + (1.0f - sh) * (s / 2000.0f);
+            const float g = compressionSoftKneeC2(Y, sh, wp, roll);
+            if (!(g >= prev - 1e-7f)) ++monoBad;
+            if (g > Y + 1e-5f) ++overBad;
+            prev = g;
+          }
+          if (wp < 0.9999f) worstEnd = std::fmax(worstEnd, std::fabs(compressionSoftKneeC2(1.0f, sh, wp, roll) - wp));
+          const float h = 2e-3f;
+          const float g0 = compressionSoftKneeC2(sh, sh, wp, roll);
+          const float g1 = compressionSoftKneeC2(sh + h, sh, wp, roll);
+          const float g2 = compressionSoftKneeC2(sh + 2 * h, sh, wp, roll);
+          worstKneeSlope = std::fmax(worstKneeSlope, std::fabs((g1 - g0) / h - 1.0f));
+          worstKneeCurv = std::fmax(worstKneeCurv, std::fabs((g2 - 2 * g1 + g0) / (h * h)));
+        }
+      }
+    }
+    std::printf("  SOFTKNEE monoBad=%d overBad=%d endErr=%.2e kneeSlopeErr=%.2e kneeCurvature=%.3f\n",
+                monoBad, overBad, worstEnd, worstKneeSlope, worstKneeCurv);
+    check(monoBad == 0 && overBad == 0, "Compression soft-knee is monotonic and never expands highlights");
+    check(worstEnd < 1e-4f, "Compression soft-knee lands exactly on the white point at Y=1");
+    // g''(0+) = 0 analytically (g = u - u^(p+1)/(p m^p), p >= 2); finite differences at h=2e-3 only prove it is bounded (no kink impulse)
+    check(worstKneeSlope < 5e-3f && worstKneeCurv < 10.0f, "Compression soft-knee: slope 1 at the knee (no kink) with bounded curvature");
+  }
+
   // Cross-language goldens (consumed by scripts/verifyCrossParity.ts):
   //  - GOLDEN_INPUT: Input CST of the 13 camera spaces (log code values -> Display Rec.709)
   //  - GOLDEN_STAGES: Developer + Compression + Expand chain
