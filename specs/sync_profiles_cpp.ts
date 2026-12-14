@@ -7,6 +7,7 @@
  */
 
 import * as fs from 'fs';
+import { emitGenerated, finishCheck } from './ssotEmit';
 import * as path from 'path';
 import {
   BUILTIN_GSFILM_PROFILES,
@@ -167,8 +168,8 @@ function main(): void {
   lines.push('} // namespace gsfilm');
   lines.push('');
 
-  fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
-  fs.writeFileSync(OUT_PATH, lines.join('\n'), 'utf8');
+  emitGenerated(OUT_PATH, lines.join('\n'));
+  if (finishCheck('npm run sync:profiles')) return;
   console.log(
     `[sync_profiles_cpp] OK — ${BUILTIN_GSFILM_PROFILES.length} film + ${BUILTIN_GSPRINT_PROFILES.length} print stocks synced to ${path.relative(ROOT, OUT_PATH)}`
   );

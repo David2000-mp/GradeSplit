@@ -16,6 +16,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run sync:check
       - run: npx tsc --noEmit
       - run: npm run test:film
       - run: npm run test:optics

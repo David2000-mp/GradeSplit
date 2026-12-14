@@ -25,6 +25,7 @@
 #include "gradesplit_params.h"
 #include "gradesplit_profiles.h"
 #include "gradesplit_cpu_pipeline.hpp"
+#include "gradesplit_window.hpp"
 #include "gradesplit_refmatch.hpp"
 
 using namespace OFX;
@@ -133,16 +134,30 @@ public:
   }
   bool wasThumbCaptured() const { return _thumbCaptured; }
 
+  // Both buffers aligned to the common frame window (their bounds origins can differ), see gsfilm::commonWindow.
+  void alignedWindow(const float*& input, float*& output, int& width, int& height,
+                     ptrdiff_t& srcRowBytes, ptrdiff_t& dstRowBytes) const {
+    const OfxRectI& s = _srcImg->getBounds();
+    const OfxRectI& d = _dstImg->getBounds();
+    srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
+    dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
+    const gsfilm::CommonWindow cw = gsfilm::commonWindow(
+        s.x1, s.y1, s.x2, s.y2, d.x1, d.y1, d.x2, d.y2, srcRowBytes, dstRowBytes);
+    width = cw.width;
+    height = cw.height;
+    const uint8_t* sp = static_cast<const uint8_t*>(_srcImg->getPixelData());
+    uint8_t* dp = static_cast<uint8_t*>(_dstImg->getPixelData());
+    input = sp ? reinterpret_cast<const float*>(sp + cw.srcOffsetBytes) : nullptr;
+    output = dp ? reinterpret_cast<float*>(dp + cw.dstOffsetBytes) : nullptr;
+  }
+
 #ifdef GSF_ENABLE_CUDA
   virtual void processImagesCUDA() override {
-    const OfxRectI& sBounds = _srcImg->getBounds();
-    const OfxRectI& dBounds = _dstImg->getBounds();
-    const int width = std::min(sBounds.x2 - sBounds.x1, dBounds.x2 - dBounds.x1);
-    const int height = std::min(sBounds.y2 - sBounds.y1, dBounds.y2 - dBounds.y1);
-    const float* input = static_cast<const float*>(_srcImg->getPixelData());
-    float* output = static_cast<float*>(_dstImg->getPixelData());
-    const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
-    const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
+    const float* input = nullptr;
+    float* output = nullptr;
+    int width = 0, height = 0;
+    ptrdiff_t srcRowBytes = 0, dstRowBytes = 0;
+    alignedWindow(input, output, width, height, srcRowBytes, dstRowBytes);
     if (input && output && width > 0 && height > 0) {
       if (_captureThumb && _thumbOut) {
         _thumbCaptured = CaptureGradeSplitCudaThumb80x45(
@@ -164,14 +179,11 @@ public:
   virtual void multiThreadProcessImages(OfxRectI /*procWindow*/) override {
     // Spatial multi-pass effects (Halation/Bloom/CA/Diffusion) require full-frame processing on CPU
     if (!_srcImg || !_dstImg) return;
-    const OfxRectI& sBounds = _srcImg->getBounds();
-    const OfxRectI& dBounds = _dstImg->getBounds();
-    const int width = std::min(sBounds.x2 - sBounds.x1, dBounds.x2 - dBounds.x1);
-    const int height = std::min(sBounds.y2 - sBounds.y1, dBounds.y2 - dBounds.y1);
-    const float* input = static_cast<const float*>(_srcImg->getPixelData());
-    float* output = static_cast<float*>(_dstImg->getPixelData());
-    const ptrdiff_t srcRowBytes = static_cast<ptrdiff_t>(_srcImg->getRowBytes());
-    const ptrdiff_t dstRowBytes = static_cast<ptrdiff_t>(_dstImg->getRowBytes());
+    const float* input = nullptr;
+    float* output = nullptr;
+    int width = 0, height = 0;
+    ptrdiff_t srcRowBytes = 0, dstRowBytes = 0;
+    alignedWindow(input, output, width, height, srcRowBytes, dstRowBytes);
     if (input && output && width > 0 && height > 0) {
       if (_captureThumb && _thumbOut) {
         const ptrdiff_t sRowB = srcRowBytes != 0 ? srcRowBytes : static_cast<ptrdiff_t>(width) * 4 * sizeof(float);

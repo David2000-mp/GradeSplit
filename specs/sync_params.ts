@@ -11,6 +11,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { emitGenerated, finishCheck } from './ssotEmit';
 
 interface SectionDef {
   id: string;
@@ -421,13 +422,10 @@ function main(): void {
   const schema = JSON.parse(raw) as SchemaFile;
   assertValidSchema(schema);
 
-  for (const outPath of [TS_OUT, CPP_OUT, DOC_OUT]) {
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  }
-
-  fs.writeFileSync(TS_OUT, generateTypeScript(schema), 'utf8');
-  fs.writeFileSync(CPP_OUT, generateCppHeader(schema), 'utf8');
-  fs.writeFileSync(DOC_OUT, generateDocs(schema), 'utf8');
+  emitGenerated(TS_OUT, generateTypeScript(schema));
+  emitGenerated(CPP_OUT, generateCppHeader(schema));
+  emitGenerated(DOC_OUT, generateDocs(schema));
+  if (finishCheck('npm run sync:params')) return;
 
   console.log(
     `[sync_params] OK — ${schema.sections.length} sections, ${schema.parameters.length} params synced:`

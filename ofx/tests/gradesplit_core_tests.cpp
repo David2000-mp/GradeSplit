@@ -26,6 +26,7 @@
 #include "gradesplit_params.h"
 #include "gradesplit_profiles.h"
 #include "gradesplit_cpu_pipeline.hpp"
+#include "gradesplit_window.hpp"
 #include "gradesplit_refmatch.hpp"
 
 #ifdef GSF_ENABLE_CUDA
@@ -946,6 +947,261 @@ int main() {
     check(std::fabs(neuLin.x - neuLin.y) < 1e-4f && std::fabs(neuLin.y - neuLin.z) < 1e-4f &&
           bluLin.y > bluRef.y + 0.03f,
           "6-Hue Subtractive Dye shifts Blue->Turquoise cleanly while keeping Neutral Gray invariant");
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. RELEASE HARDENING: ROI offset, odd sizes, NaN/Inf in every camera space, temporal stability
+  // -------------------------------------------------------------------------
+  std::printf("\n=== 7. Release Hardening (ROI offset, odd sizes, NaN/Inf x 13 spaces, temporal) ===\n");
+  {
+    auto richParams = []() {
+      KernelParams q = makeQuickLookPreset(1, 0);
+      q.halationEnabled = 1; q.halationAmount = 0.5f; q.halationThreshold = 0.6f; q.halationRadius = 1.0f;
+      q.bloomEnabled = 1; q.bloomAmount = 0.35f; q.bloomThreshold = 0.6f; q.bloomRadius = 1.0f;
+      q.grainEnabled = 1; q.grainFormatIdx = 2; q.grainIso = 400; q.grainAmount = 0.35f; q.grainChroma = 0.25f;
+      q.vignetteEnabled = 1; q.vignetteExposure = -0.6f; q.chromaticAberration = 0.3f; q.softFocus = 0.3f;
+      q.frameIndex = 3u;
+      return q;
+    };
+    // Smooth gradient with a bright HDR disc (feeds halation/bloom), written into a padded buffer.
+    auto fillImage = [](std::vector<float>& v, int w, int h, int stridePx) {
+      const float rad = static_cast<float>(std::min(w, h)) / 6.0f;
+      for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+          const float dx = static_cast<float>(x - w / 2), dy = static_cast<float>(y - h / 2);
+          const float hot = (dx * dx + dy * dy < rad * rad) ? 2.5f : 1.0f;
+          const int o = (y * stridePx + x) * 4;
+          v[o + 0] = (0.10f + 0.80f * static_cast<float>(x) / static_cast<float>(w)) * hot;
+          v[o + 1] = (0.10f + 0.80f * static_cast<float>(y) / static_cast<float>(h)) * hot;
+          v[o + 2] = 0.45f * hot;
+          v[o + 3] = 1.0f;
+        }
+      }
+    };
+    auto rowPtr = [](const float* base, ptrdiff_t rowBytes, int y) {
+      return reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(base) + static_cast<ptrdiff_t>(y) * rowBytes);
+    };
+    auto regionDiff = [&](const float* a, ptrdiff_t aRB, const float* b, ptrdiff_t bRB, int w, int h, double& mae) {
+      float maxd = 0.0f;
+      double sum = 0.0;
+      for (int y = 0; y < h; ++y) {
+        const float* ra = rowPtr(a, aRB, y);
+        const float* rb = rowPtr(b, bRB, y);
+        for (int i = 0; i < w * 4; ++i) {
+          const float d = std::fabs(ra[i] - rb[i]);
+          maxd = std::fmax(maxd, d);
+          sum += d;
+        }
+      }
+      mae = sum / static_cast<double>(w * h * 4);
+      return maxd;
+    };
+
+    // 7a. commonWindow arithmetic
+    {
+      const CommonWindow a = commonWindow(-8, -4, 64, 52, 0, 0, 48, 36, 1600, 800);
+      check(a.width == 48 && a.height == 36 && a.srcOffsetBytes == 4 * 1600 + 8 * 16 && a.dstOffsetBytes == 0,
+            "commonWindow: larger/offset source RoD -> source pointer advances to the output origin");
+      const CommonWindow b = commonWindow(0, 0, 40, 30, -5, -5, 45, 35, 1600, 800);
+      check(b.width == 40 && b.height == 30 && b.srcOffsetBytes == 0 && b.dstOffsetBytes == 5 * 800 + 5 * 16,
+            "commonWindow: larger/offset destination RoD -> destination pointer advances to the source origin");
+      const CommonWindow c = commonWindow(0, 0, 10, 10, 20, 20, 30, 30, 160, 160);
+      check(c.width == 0 && c.height == 0, "commonWindow: disjoint bounds -> empty window");
+    }
+
+    // 7b. Partial ROI with offset origins must equal processing the tight crop (CPU), and CUDA must agree
+    {
+      const int sw = 72, sh = 56, dw = 48, dh = 36;
+      const int sStride = sw + 5, dStride = dw + 3;
+      const ptrdiff_t sRB = static_cast<ptrdiff_t>(sStride) * 4 * sizeof(float);
+      const ptrdiff_t dRB = static_cast<ptrdiff_t>(dStride) * 4 * sizeof(float);
+      std::vector<float> src(static_cast<size_t>(sStride) * sh * 4, -99.0f);
+      fillImage(src, sw, sh, sStride);
+      const CommonWindow cw = commonWindow(-8, -4, 64, 52, 0, 0, dw, dh, sRB, dRB);
+
+      std::vector<float> tight(static_cast<size_t>(dw) * dh * 4), expect(static_cast<size_t>(dw) * dh * 4);
+      for (int y = 0; y < dh; ++y)
+        for (int x = 0; x < dw; ++x)
+          for (int c = 0; c < 4; ++c) tight[(y * dw + x) * 4 + c] = src[((y + 4) * sStride + (x + 8)) * 4 + c];
+      const KernelParams q = richParams();
+      runCpuFullPipelineRGBA(tight.data(), expect.data(), dw, dh, q);
+
+      std::vector<float> got(static_cast<size_t>(dStride) * dh * 4, 77.0f);
+      const float* in = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(src.data()) + cw.srcOffsetBytes);
+      float* out = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(got.data()) + cw.dstOffsetBytes);
+      runCpuFullPipelineRGBA(in, out, cw.width, cw.height, q, sRB, dRB);
+      double mae = 0.0;
+      const float maxd = regionDiff(expect.data(), dw * 16, got.data(), dRB, dw, dh, mae);
+      bool pad = true;
+      for (int y = 0; y < dh; ++y)
+        for (int x = dw * 4; x < dStride * 4; ++x) pad = pad && got[y * dStride * 4 + x] == 77.0f;
+
+      // What the plugin did before this fix: both pointers at their own bounds origin (misaligned by (8,4) px)
+      std::vector<float> legacy(static_cast<size_t>(dStride) * dh * 4, 77.0f);
+      runCpuFullPipelineRGBA(src.data(), legacy.data(), dw, dh, q, sRB, dRB);
+      double legacyMae = 0.0;
+      const float legacyMax = regionDiff(expect.data(), dw * 16, legacy.data(), dRB, dw, dh, legacyMae);
+      std::printf("  ROI offset (src RoD -8,-4..64,52 -> dst 0,0..48,36): aligned maxDiff=%.2e | old misaligned maxDiff=%.4f MAE=%.4f\n",
+                  maxd, legacyMax, legacyMae);
+      check(maxd < 1e-6f, "Partial ROI with offset origins equals processing the tight crop (CPU, bit-exact)");
+      check(pad, "ROI processing leaves row padding untouched");
+      check(legacyMax > 0.01f, "Control: the old unaligned pointers really did produce a different image");
+
+      // Destination RoD larger than source: output lands at the right offset, outside stays untouched
+      {
+        const int ow = 50, oh = 40, ow2 = 40, oh2 = 30;
+        const ptrdiff_t oRB = static_cast<ptrdiff_t>(ow) * 16;
+        const CommonWindow cd = commonWindow(0, 0, ow2, oh2, -5, -5, 45, 35, sRB, oRB);
+        std::vector<float> outBig(static_cast<size_t>(ow) * oh * 4, 77.0f);
+        const float* in2 = src.data();
+        float* out2 = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(outBig.data()) + cd.dstOffsetBytes);
+        runCpuFullPipelineRGBA(in2, out2, cd.width, cd.height, q, sRB, oRB);
+        bool outside = true;
+        for (int y = 0; y < oh; ++y)
+          for (int x = 0; x < ow; ++x) {
+            const bool inside = x >= 5 && y >= 5 && x < 45 && y < 35;
+            if (!inside) outside = outside && outBig[(y * ow + x) * 4] == 77.0f;
+          }
+        check(outside && cd.width == ow2 && cd.height == oh2 && outBig[((5) * ow + 5) * 4] != 77.0f,
+              "Destination RoD larger than source: result lands at the offset and nothing outside is written");
+      }
+
+#ifdef GSF_ENABLE_CUDA
+      int devCount = 0;
+      if (cudaGetDeviceCount(&devCount) == cudaSuccess && devCount > 0) {
+        cudaStream_t st = nullptr;
+        cudaStreamCreate(&st);
+        float *dS = nullptr, *dD = nullptr;
+        cudaMalloc(&dS, src.size() * sizeof(float));
+        cudaMalloc(&dD, got.size() * sizeof(float));
+        cudaMemcpy(dS, src.data(), src.size() * sizeof(float), cudaMemcpyHostToDevice);
+        std::vector<float> gpuGot(got.size(), 77.0f);
+        cudaMemcpy(dD, gpuGot.data(), gpuGot.size() * sizeof(float), cudaMemcpyHostToDevice);
+        const float* dIn = reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(dS) + cw.srcOffsetBytes);
+        float* dOut = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(dD) + cw.dstOffsetBytes);
+        const bool ok = RunGradeSplitCudaPipelineStrided(st, cw.width, cw.height, sRB, dRB, &q, dIn, dOut);
+        cudaStreamSynchronize(st);
+        cudaMemcpy(gpuGot.data(), dD, gpuGot.size() * sizeof(float), cudaMemcpyDeviceToHost);
+        double gmae = 0.0;
+        regionDiff(expect.data(), dw * 16, gpuGot.data(), dRB, dw, dh, gmae);
+        bool gpad = true;
+        for (int y = 0; y < dh; ++y)
+          for (int x = dw * 4; x < dStride * 4; ++x) gpad = gpad && gpuGot[y * dStride * 4 + x] == 77.0f;
+        std::printf("  ROI offset CUDA vs CPU crop: MAE=%.6f\n", gmae);
+        check(ok && gmae < 0.002 && gpad, "Partial ROI with offset origins: CUDA matches the CPU crop (MAE < 0.002, padding intact)");
+        cudaFree(dS);
+        cudaFree(dD);
+        cudaStreamDestroy(st);
+      }
+#endif
+    }
+
+    // 7c. Odd and degenerate resolutions: finite output, CPU vs CUDA parity
+    {
+      struct Sz { int w, h; };
+      const Sz sizes[] = {{1919, 1079}, {7, 5}, {1, 1}};
+      const KernelParams q = richParams();
+#ifdef GSF_ENABLE_CUDA
+      int devCount = 0;
+      const bool haveGpu = cudaGetDeviceCount(&devCount) == cudaSuccess && devCount > 0;
+      cudaStream_t st = nullptr;
+      if (haveGpu) cudaStreamCreate(&st);
+#endif
+      for (const Sz& s : sizes) {
+        std::vector<float> in(static_cast<size_t>(s.w) * s.h * 4), cpu(in.size());
+        fillImage(in, s.w, s.h, s.w);
+        runCpuFullPipelineRGBA(in.data(), cpu.data(), s.w, s.h, q);
+        int bad = 0;
+        for (float v : cpu) if (!std::isfinite(v)) ++bad;
+        char msg[160];
+        std::snprintf(msg, sizeof(msg), "Odd size %dx%d: CPU output is finite", s.w, s.h);
+        check(bad == 0, msg);
+#ifdef GSF_ENABLE_CUDA
+        if (haveGpu && s.w > 1) {
+          float *dI = nullptr, *dO = nullptr;
+          cudaMalloc(&dI, in.size() * sizeof(float));
+          cudaMalloc(&dO, in.size() * sizeof(float));
+          cudaMemcpy(dI, in.data(), in.size() * sizeof(float), cudaMemcpyHostToDevice);
+          const bool ok = RunGradeSplitCudaPipeline(st, s.w, s.h, &q, dI, dO);
+          cudaStreamSynchronize(st);
+          std::vector<float> gpu(in.size());
+          cudaMemcpy(gpu.data(), dO, gpu.size() * sizeof(float), cudaMemcpyDeviceToHost);
+          double sum = 0.0;
+          int gBad = 0;
+          for (size_t i = 0; i < gpu.size(); ++i) {
+            if (!std::isfinite(gpu[i])) ++gBad;
+            sum += std::fabs(gpu[i] - cpu[i]);
+          }
+          const double gmae = sum / static_cast<double>(gpu.size());
+          std::printf("  Odd size %4dx%-4d CPU vs CUDA MAE=%.6f NaN=%d\n", s.w, s.h, gmae, gBad);
+          std::snprintf(msg, sizeof(msg), "Odd size %dx%d: CUDA finite and within MAE 0.002 of CPU", s.w, s.h);
+          check(ok && gBad == 0 && gmae < 0.002, msg);
+          cudaFree(dI);
+          cudaFree(dO);
+        }
+#endif
+      }
+#ifdef GSF_ENABLE_CUDA
+      if (haveGpu) {
+        cudaStreamDestroy(st);
+        ReleaseGradeSplitCudaPool();
+      }
+#endif
+    }
+
+    // 7d. NaN / +-Inf / huge values never leak into the output, in any of the 13 camera spaces
+    {
+      const float bad[] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity(), 1e30f, -1e30f, 0.0f, 0.5f};
+      const int w = 14, h = 8;
+      int leaks = 0, worstSpace = -1;
+      for (int space = 0; space < 13; ++space) {
+        std::vector<float> in(static_cast<size_t>(w) * h * 4), out(in.size());
+        for (int i = 0; i < w * h; ++i) {
+          in[i * 4 + 0] = bad[i % 7];
+          in[i * 4 + 1] = bad[(i / 2 + 3) % 7];
+          in[i * 4 + 2] = bad[(i + 5) % 7];
+          in[i * 4 + 3] = (i % 5 == 0) ? std::numeric_limits<float>::quiet_NaN() : 1.0f;
+        }
+        KernelParams q = richParams();
+        q.inputSpaceIdx = space;
+        runCpuFullPipelineRGBA(in.data(), out.data(), w, h, q);
+        int n = 0;
+        for (size_t i = 0; i < out.size(); ++i) if (!std::isfinite(out[i])) ++n;
+        if (n > 0) { leaks += n; worstSpace = space; }
+      }
+      std::printf("  NaN/Inf stress over 13 camera spaces: non-finite outputs = %d%s\n", leaks,
+                  leaks ? (std::string(" (first bad space idx ") + std::to_string(worstSpace) + ")").c_str() : "");
+      check(leaks == 0, "NaN/Inf/1e30 input yields finite output in all 13 camera spaces (CPU full pipeline)");
+    }
+
+    // 7e. Temporal behaviour: deterministic per frameIndex, grain animates but does not flicker the exposure
+    {
+      const int w = 96, h = 54;
+      std::vector<float> in(static_cast<size_t>(w) * h * 4);
+      fillImage(in, w, h, w);
+      auto run = [&](const KernelParams& q) { std::vector<float> o(in.size()); runCpuFullPipelineRGBA(in.data(), o.data(), w, h, q); return o; };
+      auto mean = [](const std::vector<float>& v) { double s = 0; for (size_t i = 0; i < v.size(); i += 4) s += v[i] + v[i + 1] + v[i + 2]; return s / (v.size() / 4 * 3); };
+      KernelParams g = richParams();
+      g.damageEnabled = 0;
+      g.frameIndex = 1u;
+      const auto f1a = run(g), f1b = run(g);
+      g.frameIndex = 2u;
+      const auto f2 = run(g);
+      check(f1a == f1b, "Same frameIndex renders bit-identical frames (deterministic grain)");
+      double diffSum = 0.0;
+      for (size_t i = 0; i < f1a.size(); ++i) diffSum += std::fabs(f1a[i] - f2[i]);
+      const double meanShift = std::fabs(mean(f1a) - mean(f2));
+      std::printf("  Temporal: mean|f1-f2|=%.5f | frame mean shift=%.5f\n", diffSum / static_cast<double>(f1a.size()), meanShift);
+      check(diffSum > 0.0 && meanShift < 0.003, "Grain animates between frames without flickering the frame mean (< 0.003)");
+      KernelParams still = richParams();
+      still.grainEnabled = 0; still.damageEnabled = 0;
+      still.frameIndex = 1u;
+      const auto s1 = run(still);
+      still.frameIndex = 9u;
+      const auto s9 = run(still);
+      check(s1 == s9, "With grain and damage off the output does not depend on frameIndex (no hidden temporal state)");
+    }
   }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);

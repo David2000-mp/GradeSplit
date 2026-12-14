@@ -1,0 +1,26 @@
+# One line-ending policy for everyone: LF in the repo and on checkout (removes the LF/CRLF warnings on Windows).
+* text=auto eol=lf
+
+# Windows launchers must stay CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets: never touch
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.tif binary
+*.tiff binary
+*.exe binary
+*.dll binary
+*.ofx binary
+*.node binary
+*.mp4 binary
+*.mov binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
