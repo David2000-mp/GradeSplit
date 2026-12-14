@@ -169,16 +169,30 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
 
   switch (presetIdx) {
     case 1: // Prime 35mm Cinema (Daylight 250D + D65 Print)
+      // Calibrated on 121 real S-Log3 clips (1080p H.264): 0 clips with >2% clipped pixels (was 4), p99 0.91 -> 0.80,
+      // black floor p1 0.17 -> 0.14. Earlier knee + deeper white point instead of a hard clip, light black-point expand.
+      p.exposureEv = -0.40f;
+      p.developerContrast = 0.0f;
+      p.compressionShoulder = 0.55f;
+      p.compressionWhitePoint = 0.92f;
+      p.expandEnabled = 1;
+      p.expandBlackPoint = 0.04f;
+      p.expandHighlightRecovery = 0.3f;
       break;
 
     case 2: // Golden Foliage 200 (Aurelia + Warm Enlarger)
-      p.exposureEv = -0.05f;
+      p.exposureEv = -0.40f; // same S-Log3 calibration as preset 1 (clips >2%: 4 -> 0, p99 0.90 -> 0.80)
+      p.compressionShoulder = 0.55f;
+      p.compressionWhitePoint = 0.92f;
+      p.expandEnabled = 1;
+      p.expandBlackPoint = 0.04f;
+      p.expandHighlightRecovery = 0.3f;
       p.tempShift = 0.12f;
       p.tintShift = 0.01f;
       p.filmProfileIdx = 3; // Aurelia 200
       p.filmDensity = 0.64f;
       p.dirCouplerStrength = 1.22f;
-      p.developerContrast = 0.06f;
+      p.developerContrast = 0.02f;
       p.colorSeparation = 0.18f;
       p.colorBoost = 0.06f;
       p.cmyCyan = 0.08f;
