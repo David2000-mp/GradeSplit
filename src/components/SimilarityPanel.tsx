@@ -189,13 +189,13 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
         {previewLutActive && (
           <div className="field-grid-2">
             <button
-              className={`btn btn-sm ${lutCompareMode === 'ref-vs-lut' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${lutCompareMode === 'ref-vs-lut' ? 'btn-active' : ''}`}
               onClick={() => onLutCompareModeChange('ref-vs-lut')}
             >
               Ref | +LUT
             </button>
             <button
-              className={`btn btn-sm ${lutCompareMode === 'orig-vs-lut' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${lutCompareMode === 'orig-vs-lut' ? 'btn-active' : ''}`}
               onClick={() => onLutCompareModeChange('orig-vs-lut')}
             >
               Clip | +LUT
@@ -305,13 +305,13 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
                 {galleryRefCount > 1 && (
                   <div className="field-grid-2">
                     <button
-                      className={`btn btn-sm ${!lutSettings.useAllGalleryRefs ? 'btn-primary' : ''}`}
+                      className={`btn btn-sm ${!lutSettings.useAllGalleryRefs ? 'btn-active' : ''}`}
                       onClick={() => onLutSettingsChange({ useAllGalleryRefs: false })}
                     >
                       Ref activa
                     </button>
                     <button
-                      className={`btn btn-sm ${lutSettings.useAllGalleryRefs ? 'btn-primary' : ''}`}
+                      className={`btn btn-sm ${lutSettings.useAllGalleryRefs ? 'btn-active' : ''}`}
                       onClick={() => onLutSettingsChange({ useAllGalleryRefs: true })}
                     >
                       <Sparkles size={11} /> Maestro ({galleryRefCount})

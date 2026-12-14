@@ -1825,9 +1825,9 @@ export default function App() {
               style={{
                 borderRadius: 99,
                 padding: '3px 10px',
-                background: 'rgba(245, 158, 11, 0.16)',
-                border: '1px solid rgba(245, 158, 11, 0.45)',
-                color: '#fbbf24',
+                background: 'rgba(255, 196, 0, 0.16)',
+                border: '1px solid rgba(255, 196, 0, 0.45)',
+                color: '#FFC400',
                 fontSize: 11,
               }}
               title="Instalar o actualizar el plugin nativo GradeSplitFilm.ofx en DaVinci Resolve"

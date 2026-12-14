@@ -638,7 +638,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 {QC_MODES.map((m) => (
                   <button
                     key={m.mode}
-                    className={`btn btn-sm ${qcViewMode === m.mode ? 'btn-primary' : ''}`}
+                    className={`btn btn-sm ${qcViewMode === m.mode ? 'btn-active' : ''}`}
                     onClick={() => onQcViewModeChange(m.mode)}
                   >
                     {m.label}
@@ -673,7 +673,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <div className="qc-popover-row">
               <span>Zona de enfoque (ROI)</span>
               <button
-                className={`btn btn-sm ${roi ? 'btn-primary' : ''}`}
+                className={`btn btn-sm ${roi ? 'btn-active' : ''}`}
                 onClick={() => {
                   setShowQcMenu(false);
                   if (roi) onRoiChange(null);

@@ -52,7 +52,7 @@ type SortMode = 'worst-first' | 'best-first' | 'original';
 
 function scoreColor(score: number): string {
   if (score >= 80) return '#5cb874';
-  if (score >= 65) return '#e0a458';
+  if (score >= 65) return '#FF6A00';
   return '#d9534f';
 }
 
@@ -316,7 +316,7 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
               </div>
               <div className="batch-kpi">
                 <span className="batch-kpi-label">Por afinar (65–79%)</span>
-                <strong className="batch-kpi-val" style={{ color: '#e0a458' }}>
+                <strong className="batch-kpi-val" style={{ color: '#FF6A00' }}>
                   {summary.refineCount}
                 </strong>
               </div>

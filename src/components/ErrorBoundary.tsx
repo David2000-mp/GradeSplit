@@ -69,7 +69,7 @@ export class ErrorBoundary extends React.Component<
               alignItems: 'center',
             }}
           >
-            <AlertTriangle size={32} color="#e0a458" />
+            <AlertTriangle size={32} color="#FF6A00" />
             <h2 style={{ fontSize: 17, fontWeight: 600 }}>
               INTENZA Color detectó un error inesperado
             </h2>

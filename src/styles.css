@@ -22,6 +22,7 @@
   --accent-hover: #FFD23F;
   --accent-text: var(--intenza-graphite);
   --danger: #F04424;
+  --warning: #FF6A00;
   --success: #5fb878;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -2368,7 +2369,7 @@ input[type='range']::-webkit-slider-thumb:hover {
     conic-gradient(
       from 240deg,
       rgba(220, 72, 72, 0.55),
-      rgba(224, 185, 68, 0.55),
+      rgba(255, 196, 0, 0.55),
       rgba(76, 194, 108, 0.55),
       rgba(68, 186, 214, 0.55),
       rgba(86, 114, 224, 0.55),
@@ -3558,7 +3559,7 @@ input[type='range']::-webkit-slider-thumb:hover {
 }
 
 .dvr-feedback.err {
-  color: #e6a87c;
+  color: #FF6A00;
   background: rgba(255, 196, 0, 0.06);
 }
 

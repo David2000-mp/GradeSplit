@@ -3654,7 +3654,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             padding: '10px 14px',
             borderRadius: 8,
             background: lutCompatNotice.kind === 'error' ? '#361618' : '#312612',
-            border: `1px solid ${lutCompatNotice.kind === 'error' ? '#e05a63' : '#e0a458'}`,
+            border: `1px solid ${lutCompatNotice.kind === 'error' ? '#e05a63' : '#FF6A00'}`,
             color: '#f2f2f2',
             fontSize: 12,
             display: 'flex',
@@ -3804,7 +3804,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                       </div>
 
                       <div className="pg-forensic-card" style={{ gap: 3, borderColor: '#3a3a3a' }}>
-                        <strong style={{ fontSize: 11, color: '#e0a458' }}>Limitaciones transparentes de la API de Resolve (no se asumen valores)</strong>
+                        <strong style={{ fontSize: 11, color: '#FF6A00' }}>Limitaciones transparentes de la API de Resolve (no se asumen valores)</strong>
                         {(bridgeStatus.apiLimitations ?? []).map((lim, i) => (
                           <span key={i} style={{ fontSize: 10.5, color: '#b5b5b5' }}>• {lim}</span>
                         ))}
@@ -3834,7 +3834,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                             resolveParityResult.report.verdict === 'MATCH_EXACT'
                               ? '#4caf7d'
                               : resolveParityResult.report.verdict === 'MATCH_CLOSE'
-                                ? '#e0a458'
+                                ? '#FF6A00'
                                 : '#e05a63',
                         }}
                       >
@@ -3868,7 +3868,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                             <span>GS: {p.gsRgb.join('/')}</span>
                             <span>Resolve: {p.resolveRgb.join('/')}</span>
                             <span>ΔL: {p.deltaL}</span>
-                            <span style={{ color: p.meanDeltaE2000 < 2.5 ? '#7ef2a6' : '#e0a458' }}>ΔE: {p.meanDeltaE2000}</span>
+                            <span style={{ color: p.meanDeltaE2000 < 2.5 ? '#7ef2a6' : '#FF6A00' }}>ΔE: {p.meanDeltaE2000}</span>
                           </div>
                         ))}
                       </div>
