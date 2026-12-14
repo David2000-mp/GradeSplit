@@ -119,7 +119,7 @@ export const ToneCurveEditor: React.FC<{
         {/* Smooth spline curve */}
         <polyline
           fill="none"
-          stroke="#d8a35d"
+          stroke="#FFC400"
           strokeWidth={1.8}
           points={pathPoints.join(' ')}
         />
@@ -133,7 +133,7 @@ export const ToneCurveEditor: React.FC<{
               cx={cx}
               cy={cy}
               r={activeIdx === idx ? 4.4 : 3.2}
-              fill={activeIdx === idx ? '#ffffff' : '#d8a35d'}
+              fill={activeIdx === idx ? '#ffffff' : '#FFC400'}
               stroke="#111111"
               strokeWidth={1}
               style={{ cursor: 'ns-resize' }}

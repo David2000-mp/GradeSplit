@@ -78,7 +78,7 @@ const ASPECT_OPTIONS: Array<{ value: AspectPreset; label: string }> = [
   { value: '2.39:1', label: '2.39:1' },
 ];
 
-const DIVIDER_SWATCHES = ['#ffffff', '#d8a35d', '#141414', '#777777'];
+const DIVIDER_SWATCHES = ['#ffffff', '#FFC400', '#141414', '#777777'];
 const BG_SWATCHES = ['#000000', '#0e0e0e', '#1e1e1e', '#f2f2f2'];
 const SURROUND_SWATCHES = [
   { color: '#0c0c0c', label: 'Negro' },
@@ -271,7 +271,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 {ASPECT_OPTIONS.map((opt) => (
                   <button
                     key={opt.value}
-                    className={`btn btn-sm ${config.aspectPreset === opt.value ? 'btn-primary' : ''}`}
+                    className={`btn btn-sm ${config.aspectPreset === opt.value ? 'btn-active' : ''}`}
                     onClick={() => onChange({ aspectPreset: opt.value })}
                   >
                     {opt.label}
@@ -281,13 +281,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <div className="field-grid-2">
                 <button
-                  className={`btn btn-sm ${config.fitMode === 'cover' ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm ${config.fitMode === 'cover' ? 'btn-active' : ''}`}
                   onClick={() => onChange({ fitMode: 'cover' })}
                 >
                   Cubrir
                 </button>
                 <button
-                  className={`btn btn-sm ${config.fitMode === 'contain' ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm ${config.fitMode === 'contain' ? 'btn-active' : ''}`}
                   onClick={() => onChange({ fitMode: 'contain' })}
                 >
                   Ajustar
@@ -327,7 +327,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   <div className="color-row">
                     {config.fitMode === 'contain' && (
                       <button
-                        className={`btn btn-sm ${config.bgMode === 'blur' ? 'btn-primary' : ''}`}
+                        className={`btn btn-sm ${config.bgMode === 'blur' ? 'btn-active' : ''}`}
                         style={{ padding: '2px 7px', fontSize: 10 }}
                         onClick={() =>
                           onChange({ bgMode: config.bgMode === 'blur' ? 'solid' : 'blur' })
@@ -651,13 +651,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <div className="field-grid-2">
                 <button
-                  className={`btn btn-sm ${config.exportFormat === 'png' ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm ${config.exportFormat === 'png' ? 'btn-active' : ''}`}
                   onClick={() => onChange({ exportFormat: 'png' })}
                 >
                   PNG
                 </button>
                 <button
-                  className={`btn btn-sm ${config.exportFormat === 'jpeg' ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm ${config.exportFormat === 'jpeg' ? 'btn-active' : ''}`}
                   onClick={() => onChange({ exportFormat: 'jpeg' })}
                 >
                   JPG

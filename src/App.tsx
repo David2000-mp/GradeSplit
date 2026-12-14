@@ -4,6 +4,7 @@ import { useSceneProfilesReady } from './components/useSceneProfilesReady';
 import { usePrintFilmLut } from './components/usePrintFilmLut';
 import { VisorLightMatchBox } from './components/VisorLightMatchBox';
 import { ResolveIndicator } from './components/ResolveIndicator';
+import { IntenzaMark } from './components/IntenzaMark';
 import {
   Copy,
   Download,
@@ -1737,7 +1738,11 @@ export default function App() {
             <PanelLeft size={15} />
           </button>
 
-          <span className="brand-title">GradeSplit</span>
+          <span className="brand-title">
+            <IntenzaMark size={14} />
+            <b>INTENZA</b>
+            <span>Color</span>
+          </span>
 
           <nav className="nav-links" aria-label="Navegación principal">
             <button
@@ -1780,9 +1785,9 @@ export default function App() {
               disabled={updateInfo.status === 'downloading'}
               title={
                 updateInfo.status === 'downloaded'
-                  ? `Reiniciar para instalar GradeSplit v${updateInfo.latestVersion}`
+                  ? `Reiniciar para instalar INTENZA Color v${updateInfo.latestVersion}`
                   : updateInfo.status === 'downloading'
-                    ? `Descargando GradeSplit v${updateInfo.latestVersion} desde GitHub Releases`
+                    ? `Descargando INTENZA Color v${updateInfo.latestVersion} desde GitHub Releases`
                     : `Descargar actualización v${updateInfo.latestVersion}`
               }
               onClick={() => window.electronAPI?.applyUpdate()}
@@ -1806,7 +1811,7 @@ export default function App() {
                 } else if (res.status === 'error') {
                   showToast({ message: `No se pudo comprobar GitHub: ${res.error || 'sin conexión'}`, type: 'error' });
                 } else {
-                  showToast({ message: `GradeSplit v${res.currentVersion} está actualizado.`, type: 'success' });
+                  showToast({ message: `INTENZA Color v${res.currentVersion} está actualizado.`, type: 'success' });
                 }
               }}
             >
@@ -1820,9 +1825,9 @@ export default function App() {
               style={{
                 borderRadius: 99,
                 padding: '3px 10px',
-                background: 'rgba(245, 158, 11, 0.16)',
-                border: '1px solid rgba(245, 158, 11, 0.45)',
-                color: '#fbbf24',
+                background: 'rgba(255, 196, 0, 0.16)',
+                border: '1px solid rgba(255, 196, 0, 0.45)',
+                color: '#FFC400',
                 fontSize: 11,
               }}
               title="Instalar o actualizar el plugin nativo GradeSplitFilm.ofx en DaVinci Resolve"
@@ -1878,7 +1883,7 @@ export default function App() {
                     (postLutScore ?? similarityReport.overall) >= 82
                       ? '#5fb878'
                       : (postLutScore ?? similarityReport.overall) >= 66
-                        ? '#d8a35d'
+                        ? '#FFC400'
                         : '#d65a56',
                 }}
               />

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { IntenzaMark } from './IntenzaMark';
 import {
   Activity,
   Crop,
@@ -437,7 +438,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       >
         {!hasAnyStill ? (
           <div className="empty-stage">
-            <h2>GradeSplit</h2>
+            <IntenzaMark size={26} mono />
+            <h2>INTENZA Color</h2>
             <p>
               Arrastra tus stills de <strong>Referencia</strong> y <strong>Final</strong> aquí
               (PNG, JPG, WebP o TIFF).
@@ -636,7 +638,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
                 {QC_MODES.map((m) => (
                   <button
                     key={m.mode}
-                    className={`btn btn-sm ${qcViewMode === m.mode ? 'btn-primary' : ''}`}
+                    className={`btn btn-sm ${qcViewMode === m.mode ? 'btn-active' : ''}`}
                     onClick={() => onQcViewModeChange(m.mode)}
                   >
                     {m.label}
@@ -671,7 +673,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <div className="qc-popover-row">
               <span>Zona de enfoque (ROI)</span>
               <button
-                className={`btn btn-sm ${roi ? 'btn-primary' : ''}`}
+                className={`btn btn-sm ${roi ? 'btn-active' : ''}`}
                 onClick={() => {
                   setShowQcMenu(false);
                   if (roi) onRoiChange(null);

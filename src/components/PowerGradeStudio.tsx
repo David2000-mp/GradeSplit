@@ -2660,7 +2660,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               <ImagePlus size={12} />
             </button>
             <button
-              className={`btn btn-sm ${videoState ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${videoState ? 'btn-active' : ''}`}
               onClick={handleOpenVideoDialog}
               title="Cargar video (MP4, MOV, ProRes, MXF, 10-bit)"
             >
@@ -2722,7 +2722,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             )}
 
             <button
-              className={`btn btn-sm ${showTools ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${showTools ? 'btn-active' : ''}`}
               onClick={() => setShowTools((v) => !v)}
               title="Herramientas de diagnóstico (validar Resolve, etapas A–J, validación científica)"
               aria-pressed={showTools}
@@ -2774,7 +2774,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             )}
 
             <button
-              className={`btn btn-sm ${maskOverlay !== 'off' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${maskOverlay !== 'off' ? 'btn-active' : ''}`}
               onClick={() => setMaskOverlay((m) => (m === 'off' ? 'all' : 'off'))}
               title="Vista de máscaras semánticas OKLCh (Piel, Vegetación, Tierra, Sombras)"
             >
@@ -2782,7 +2782,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </button>
 
             <button
-              className={`btn btn-sm ${showScopes ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${showScopes ? 'btn-active' : ''}`}
               onClick={() => setShowScopes((v) => !v)}
               title="Scopes en vivo"
             >
@@ -2798,7 +2798,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </button>
 
             <button
-              className={`btn btn-sm ${isBypassHeld ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${isBypassHeld ? 'btn-active' : ''}`}
               onMouseDown={() => setIsBypassHeld(true)}
               onMouseUp={() => setIsBypassHeld(false)}
               onMouseLeave={() => setIsBypassHeld(false)}
@@ -2897,7 +2897,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               ).map(([id, lbl, dotCol]) => (
                 <button
                   key={id}
-                  className={`btn btn-sm ${maskOverlay === id ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm ${maskOverlay === id ? 'btn-active' : ''}`}
                   style={{ padding: '2px 7px', fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   onClick={() => setMaskOverlay(id)}
                 >
@@ -3654,7 +3654,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             padding: '10px 14px',
             borderRadius: 8,
             background: lutCompatNotice.kind === 'error' ? '#361618' : '#312612',
-            border: `1px solid ${lutCompatNotice.kind === 'error' ? '#e05a63' : '#e0a458'}`,
+            border: `1px solid ${lutCompatNotice.kind === 'error' ? '#e05a63' : '#FF6A00'}`,
             color: '#f2f2f2',
             fontSize: 12,
             display: 'flex',
@@ -3804,7 +3804,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                       </div>
 
                       <div className="pg-forensic-card" style={{ gap: 3, borderColor: '#3a3a3a' }}>
-                        <strong style={{ fontSize: 11, color: '#e0a458' }}>Limitaciones transparentes de la API de Resolve (no se asumen valores)</strong>
+                        <strong style={{ fontSize: 11, color: '#FF6A00' }}>Limitaciones transparentes de la API de Resolve (no se asumen valores)</strong>
                         {(bridgeStatus.apiLimitations ?? []).map((lim, i) => (
                           <span key={i} style={{ fontSize: 10.5, color: '#b5b5b5' }}>• {lim}</span>
                         ))}
@@ -3834,7 +3834,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                             resolveParityResult.report.verdict === 'MATCH_EXACT'
                               ? '#4caf7d'
                               : resolveParityResult.report.verdict === 'MATCH_CLOSE'
-                                ? '#e0a458'
+                                ? '#FF6A00'
                                 : '#e05a63',
                         }}
                       >
@@ -3868,7 +3868,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                             <span>GS: {p.gsRgb.join('/')}</span>
                             <span>Resolve: {p.resolveRgb.join('/')}</span>
                             <span>ΔL: {p.deltaL}</span>
-                            <span style={{ color: p.meanDeltaE2000 < 2.5 ? '#7ef2a6' : '#e0a458' }}>ΔE: {p.meanDeltaE2000}</span>
+                            <span style={{ color: p.meanDeltaE2000 < 2.5 ? '#7ef2a6' : '#FF6A00' }}>ΔE: {p.meanDeltaE2000}</span>
                           </div>
                         ))}
                       </div>

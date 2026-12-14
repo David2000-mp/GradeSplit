@@ -23,7 +23,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[GradeSplit ErrorBoundary]', error, info.componentStack);
+    console.error('[INTENZA Color ErrorBoundary]', error, info.componentStack);
   }
 
   handleReload = () => {
@@ -69,9 +69,9 @@ export class ErrorBoundary extends React.Component<
               alignItems: 'center',
             }}
           >
-            <AlertTriangle size={32} color="#e0a458" />
+            <AlertTriangle size={32} color="#FF6A00" />
             <h2 style={{ fontSize: 17, fontWeight: 600 }}>
-              GradeSplit detectó un error inesperado
+              INTENZA Color detectó un error inesperado
             </h2>
             <p style={{ fontSize: 12.5, color: '#9c9c9c', lineHeight: 1.5 }}>
               La aplicación capturó el fallo para evitar cerrarse. Puedes recuperar la

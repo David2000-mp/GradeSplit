@@ -42,7 +42,7 @@ interface SimilarityPanelProps {
 
 function scoreColor(score: number): string {
   if (score >= 82) return '#5fb878';
-  if (score >= 66) return '#d8a35d';
+  if (score >= 66) return '#FFC400';
   return '#d65a56';
 }
 
@@ -93,9 +93,11 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
 
   if (!report) {
     return (
-      <div className="similarity-empty">
-        Carga Referencia y Final para analizar el parecido de color y generar LUTs o PowerGrades.
-      </div>
+      <ol className="similarity-empty-steps">
+        <li data-n="01"><span><strong>Referencia</strong> — el look que quieres alcanzar.</span></li>
+        <li data-n="02"><span><strong>Final</strong> — tu imagen a corregir.</span></li>
+        <li data-n="03"><span>Analiza el parecido y exporta un <strong>LUT</strong> o <strong>PowerGrade</strong>.</span></li>
+      </ol>
     );
   }
 
@@ -140,6 +142,19 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
           </div>
         </div>
 
+        <div className="match-meter" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <span key={i}>
+              <i
+                style={{
+                  width: `${Math.max(0, Math.min(1, (report.overall - i * 33.34) / 33.34)) * 100}%`,
+                  background: scoreColor(report.overall),
+                }}
+              />
+            </span>
+          ))}
+        </div>
+
         {report.suggestions[0] && (
           <div className="match-tip-quiet">{report.suggestions[0]}</div>
         )}
@@ -174,13 +189,13 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
         {previewLutActive && (
           <div className="field-grid-2">
             <button
-              className={`btn btn-sm ${lutCompareMode === 'ref-vs-lut' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${lutCompareMode === 'ref-vs-lut' ? 'btn-active' : ''}`}
               onClick={() => onLutCompareModeChange('ref-vs-lut')}
             >
               Ref | +LUT
             </button>
             <button
-              className={`btn btn-sm ${lutCompareMode === 'orig-vs-lut' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${lutCompareMode === 'orig-vs-lut' ? 'btn-active' : ''}`}
               onClick={() => onLutCompareModeChange('orig-vs-lut')}
             >
               Clip | +LUT
@@ -290,13 +305,13 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
                 {galleryRefCount > 1 && (
                   <div className="field-grid-2">
                     <button
-                      className={`btn btn-sm ${!lutSettings.useAllGalleryRefs ? 'btn-primary' : ''}`}
+                      className={`btn btn-sm ${!lutSettings.useAllGalleryRefs ? 'btn-active' : ''}`}
                       onClick={() => onLutSettingsChange({ useAllGalleryRefs: false })}
                     >
                       Ref activa
                     </button>
                     <button
-                      className={`btn btn-sm ${lutSettings.useAllGalleryRefs ? 'btn-primary' : ''}`}
+                      className={`btn btn-sm ${lutSettings.useAllGalleryRefs ? 'btn-active' : ''}`}
                       onClick={() => onLutSettingsChange({ useAllGalleryRefs: true })}
                     >
                       <Sparkles size={11} /> Maestro ({galleryRefCount})
@@ -524,8 +539,8 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
 
             <div className="hist-box">
               <svg width="100%" viewBox={`0 0 ${histW} ${histH}`} preserveAspectRatio="none">
-                <path d={buildAreaPath(report.finalLumaHist, histW, histH, maxHist)} fill="rgba(216, 163, 93, 0.2)" />
-                <path d={buildLinePath(report.finalLumaHist, histW, histH, maxHist)} fill="none" stroke="#d8a35d" strokeWidth="1.4" />
+                <path d={buildAreaPath(report.finalLumaHist, histW, histH, maxHist)} fill="rgba(255, 196, 0, 0.2)" />
+                <path d={buildLinePath(report.finalLumaHist, histW, histH, maxHist)} fill="none" stroke="#FFC400" strokeWidth="1.4" />
                 <path d={buildLinePath(report.refLumaHist, histW, histH, maxHist)} fill="none" stroke="#888" strokeWidth="1.3" strokeDasharray="3 2" />
               </svg>
             </div>
