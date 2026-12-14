@@ -42,7 +42,7 @@ interface SimilarityPanelProps {
 
 function scoreColor(score: number): string {
   if (score >= 82) return '#5fb878';
-  if (score >= 66) return '#d8a35d';
+  if (score >= 66) return '#FFC400';
   return '#d65a56';
 }
 
@@ -524,8 +524,8 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
 
             <div className="hist-box">
               <svg width="100%" viewBox={`0 0 ${histW} ${histH}`} preserveAspectRatio="none">
-                <path d={buildAreaPath(report.finalLumaHist, histW, histH, maxHist)} fill="rgba(216, 163, 93, 0.2)" />
-                <path d={buildLinePath(report.finalLumaHist, histW, histH, maxHist)} fill="none" stroke="#d8a35d" strokeWidth="1.4" />
+                <path d={buildAreaPath(report.finalLumaHist, histW, histH, maxHist)} fill="rgba(255, 196, 0, 0.2)" />
+                <path d={buildLinePath(report.finalLumaHist, histW, histH, maxHist)} fill="none" stroke="#FFC400" strokeWidth="1.4" />
                 <path d={buildLinePath(report.refLumaHist, histW, histH, maxHist)} fill="none" stroke="#888" strokeWidth="1.3" strokeDasharray="3 2" />
               </svg>
             </div>

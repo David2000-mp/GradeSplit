@@ -36,7 +36,7 @@ export const ResolveIndicator: React.FC<{
         aria-pressed={follow}
         title={
           follow
-            ? 'Siguiendo Resolve: GradeSplit carga el clip y el cuadro que estás viendo. Clic para dejar de seguir.'
+            ? 'Siguiendo Resolve: INTENZA Color carga el clip y el cuadro que estás viendo. Clic para dejar de seguir.'
             : 'Seguir Resolve: carga automáticamente el clip y el cuadro que estás viendo en Resolve.'
         }
       >

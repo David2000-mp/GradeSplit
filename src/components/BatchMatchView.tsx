@@ -519,7 +519,7 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
           <h3>Auto-Emparejamiento Inteligente por Lote</h3>
           <p>
             Carga tus <strong>Referencias del Cliente</strong> arriba a la izquierda y tus{' '}
-            <strong>Stills / Versiones de Clips</strong> a la derecha. GradeSplit analizará cada
+            <strong>Stills / Versiones de Clips</strong> a la derecha. INTENZA Color analizará cada
             clip automáticamente contra todas las referencias, encontrará el par más parecido,
             ordenará qué tomas necesitan más ajuste en DaVinci y dejará lista la LUT 3D para cada una.
           </p>

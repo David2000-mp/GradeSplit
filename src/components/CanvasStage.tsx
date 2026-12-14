@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { IntenzaMark } from './IntenzaMark';
 import {
   Activity,
   Crop,
@@ -437,7 +438,8 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
       >
         {!hasAnyStill ? (
           <div className="empty-stage">
-            <h2>GradeSplit</h2>
+            <IntenzaMark size={44} />
+            <h2>INTENZA Color</h2>
             <p>
               Arrastra tus stills de <strong>Referencia</strong> y <strong>Final</strong> aquí
               (PNG, JPG, WebP o TIFF).

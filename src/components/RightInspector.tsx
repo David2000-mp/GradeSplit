@@ -78,7 +78,7 @@ const ASPECT_OPTIONS: Array<{ value: AspectPreset; label: string }> = [
   { value: '2.39:1', label: '2.39:1' },
 ];
 
-const DIVIDER_SWATCHES = ['#ffffff', '#d8a35d', '#141414', '#777777'];
+const DIVIDER_SWATCHES = ['#ffffff', '#FFC400', '#141414', '#777777'];
 const BG_SWATCHES = ['#000000', '#0e0e0e', '#1e1e1e', '#f2f2f2'];
 const SURROUND_SWATCHES = [
   { color: '#0c0c0c', label: 'Negro' },
