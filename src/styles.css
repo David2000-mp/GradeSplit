@@ -3945,3 +3945,13 @@ input[type='range']::-webkit-slider-thumb:hover {
 }
 
 .pg-top5-sub svg { color: var(--intenza-orange); flex: none; }
+
+/* Toggle "on" state: distinct from primary actions (solid yellow is reserved for actions) */
+.btn-active {
+  background: var(--bg-active);
+  color: var(--intenza-yellow);
+  border-color: rgba(255, 196, 0, 0.45);
+}
+.btn-active:hover:not(:disabled) {
+  background: var(--bg-hover);
+}

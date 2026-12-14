@@ -2660,7 +2660,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               <ImagePlus size={12} />
             </button>
             <button
-              className={`btn btn-sm ${videoState ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${videoState ? 'btn-active' : ''}`}
               onClick={handleOpenVideoDialog}
               title="Cargar video (MP4, MOV, ProRes, MXF, 10-bit)"
             >
@@ -2722,7 +2722,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             )}
 
             <button
-              className={`btn btn-sm ${showTools ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${showTools ? 'btn-active' : ''}`}
               onClick={() => setShowTools((v) => !v)}
               title="Herramientas de diagnóstico (validar Resolve, etapas A–J, validación científica)"
               aria-pressed={showTools}
@@ -2774,7 +2774,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             )}
 
             <button
-              className={`btn btn-sm ${maskOverlay !== 'off' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${maskOverlay !== 'off' ? 'btn-active' : ''}`}
               onClick={() => setMaskOverlay((m) => (m === 'off' ? 'all' : 'off'))}
               title="Vista de máscaras semánticas OKLCh (Piel, Vegetación, Tierra, Sombras)"
             >
@@ -2782,7 +2782,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </button>
 
             <button
-              className={`btn btn-sm ${showScopes ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${showScopes ? 'btn-active' : ''}`}
               onClick={() => setShowScopes((v) => !v)}
               title="Scopes en vivo"
             >
@@ -2798,7 +2798,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </button>
 
             <button
-              className={`btn btn-sm ${isBypassHeld ? 'btn-primary' : ''}`}
+              className={`btn btn-sm ${isBypassHeld ? 'btn-active' : ''}`}
               onMouseDown={() => setIsBypassHeld(true)}
               onMouseUp={() => setIsBypassHeld(false)}
               onMouseLeave={() => setIsBypassHeld(false)}
@@ -2897,7 +2897,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               ).map(([id, lbl, dotCol]) => (
                 <button
                   key={id}
-                  className={`btn btn-sm ${maskOverlay === id ? 'btn-primary' : ''}`}
+                  className={`btn btn-sm ${maskOverlay === id ? 'btn-active' : ''}`}
                   style={{ padding: '2px 7px', fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   onClick={() => setMaskOverlay(id)}
                 >
