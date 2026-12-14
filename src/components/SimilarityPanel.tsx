@@ -93,9 +93,11 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
 
   if (!report) {
     return (
-      <div className="similarity-empty">
-        Carga Referencia y Final para analizar el parecido de color y generar LUTs o PowerGrades.
-      </div>
+      <ol className="similarity-empty-steps">
+        <li data-n="01"><span><strong>Referencia</strong> — el look que quieres alcanzar.</span></li>
+        <li data-n="02"><span><strong>Final</strong> — tu imagen a corregir.</span></li>
+        <li data-n="03"><span>Analiza el parecido y exporta un <strong>LUT</strong> o <strong>PowerGrade</strong>.</span></li>
+      </ol>
     );
   }
 
