@@ -142,6 +142,19 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
           </div>
         </div>
 
+        <div className="match-meter" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <span key={i}>
+              <i
+                style={{
+                  width: `${Math.max(0, Math.min(1, (report.overall - i * 33.34) / 33.34)) * 100}%`,
+                  background: scoreColor(report.overall),
+                }}
+              />
+            </span>
+          ))}
+        </div>
+
         {report.suggestions[0] && (
           <div className="match-tip-quiet">{report.suggestions[0]}</div>
         )}

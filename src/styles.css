@@ -3925,3 +3925,23 @@ input[type='range']::-webkit-slider-thumb:hover {
   color: var(--text-primary);
   font-weight: 600;
 }
+
+/* Match score meter: three bars, echoing the INTENZA symbol */
+.match-meter {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 10px 0 12px;
+}
+.match-meter span {
+  height: 4px;
+  background: rgba(240, 238, 232, 0.1);
+  border-radius: 1px;
+  overflow: hidden;
+}
+.match-meter i {
+  display: block;
+  height: 100%;
+}
+
+.pg-top5-sub svg { color: var(--intenza-orange); flex: none; }
