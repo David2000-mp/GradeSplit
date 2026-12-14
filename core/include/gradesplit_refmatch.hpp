@@ -213,7 +213,9 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
       break;
 
     case 3: // Midnight Neon 500T (Tungsten + Halation & Bloom)
-      p.exposureEv = 0.0f;
+      p.exposureEv = -0.35f; // S-Log3 calibration (121 clips): clips with >2% clipped pixels -> 0
+      p.compressionShoulder = 0.55f;
+      p.compressionWhitePoint = 0.92f;
       p.tempShift = -0.14f;
       p.tintShift = 0.04f;
       p.filmProfileIdx = 2; // Tungsten 500T
@@ -283,7 +285,9 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
       break;
 
     case 5: // Vivid Landscape Slide (ChromaSlide 100 + Print)
-      p.exposureEv = -0.08f;
+      p.exposureEv = -0.40f; // S-Log3 calibration (121 clips): clips with >2% clipped pixels -> 0
+      p.compressionShoulder = 0.55f;
+      p.compressionWhitePoint = 0.92f;
       p.tempShift = 0.04f;
       p.tintShift = 0.01f;
       p.filmProfileIdx = 6; // ChromaSlide 100
@@ -293,7 +297,6 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
       p.colorSeparation = 0.20f;
       p.colorBoost = 0.08f;
       p.compressionRollOff = 0.58f;
-      p.compressionWhitePoint = 0.98f;
       p.cmyCyan = 0.04f;
       p.cmyMagenta = 0.03f;
       p.cmyYellow = 0.06f;
@@ -312,7 +315,9 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
       break;
 
     case 6: // Classic Noir B&W (Argentum 400 + 35mm Grain)
-      p.exposureEv = 0.0f;
+      p.exposureEv = -0.35f; // S-Log3 calibration (121 clips): clips with >2% clipped pixels -> 0
+      p.compressionShoulder = 0.55f;
+      p.compressionWhitePoint = 0.92f;
       p.tempShift = 0.0f;
       p.tintShift = 0.0f;
       p.filmProfileIdx = 8; // Argentum 400
@@ -354,7 +359,9 @@ inline KernelParams makeQuickLookPreset(int32_t presetIdx, int32_t preserveInput
       break;
 
     case 7: // High-Speed Grit 16mm (Nocturne 800T + Heavy Grain)
-      p.exposureEv = -0.04f;
+      p.exposureEv = -0.50f; // S-Log3 calibration (121 clips): clips with >2% clipped pixels -> 0
+      p.compressionShoulder = 0.55f;
+      p.compressionWhitePoint = 0.92f;
       p.tempShift = -0.06f;
       p.tintShift = 0.03f;
       p.filmProfileIdx = 5; // Nocturne 800T
