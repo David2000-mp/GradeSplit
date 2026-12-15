@@ -116,11 +116,53 @@ select {
   font-weight: 700;
   letter-spacing: 0.1em;
 }
-.brand-title span:last-child {
+.brand-title > span {
   font-weight: 400;
   color: var(--text-secondary);
 }
 .brand-title .intenza-mark { color: var(--text-primary); }
+
+.brand-version {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease);
+}
+.brand-version:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.btn-ofx-pill {
+  border-radius: 99px;
+  padding: 3px 10px;
+  background: rgba(255, 196, 0, 0.12);
+  border: 1px solid rgba(255, 196, 0, 0.42);
+  color: var(--intenza-yellow);
+  font-size: 11px;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+}
+.btn-ofx-pill:hover {
+  background: rgba(255, 196, 0, 0.22);
+  border-color: var(--intenza-yellow);
+}
+
+.workspace-lazy-fallback {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0.03em;
+}
 
 .nav-links {
   display: inline-flex;

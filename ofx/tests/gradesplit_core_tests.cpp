@@ -1326,6 +1326,60 @@ int main() {
       }
       std::remove(pDark.c_str()); std::remove(pBright.c_str());
     }
+
+    // 9. Hue-Preserving HDR Roll-Off + Zero-VRAM CUDA Fast Path (v1.1.0)
+    {
+      const gsfilm::Vec3 diffuseIn = {0.42f, 0.71f, 0.18f};
+      const gsfilm::Vec3 diffuseOut = gsfilm::softRollHdrRgbHuePreserving(diffuseIn);
+      check(diffuseOut.x == diffuseIn.x && diffuseOut.y == diffuseIn.y && diffuseOut.z == diffuseIn.z,
+            "Hue-preserving HDR roll-off leaves diffuse pixels (<= 0.96 linear) bit-identical");
+
+      const gsfilm::Vec3 neonRed = {2.80f, 0.35f, 0.08f};
+      const gsfilm::Vec3 rolledRed = gsfilm::softRollHdrRgbHuePreserving(neonRed);
+      // Verify bounded <= 1.0, monotonic R > G > B, and pure red hue preserved (not skewed toward yellow!)
+      const float origRatio = (neonRed.y - neonRed.z) / (neonRed.x - neonRed.z);
+      const float rolledRatio = (rolledRed.y - rolledRed.z) / fmaxf(1e-5f, rolledRed.x - rolledRed.z);
+      check(rolledRed.x <= 1.0f && rolledRed.x > rolledRed.y && rolledRed.y > rolledRed.z &&
+            std::fabs(rolledRatio - origRatio) < 0.01f,
+            "Hue-preserving HDR roll-off compresses super-bright neon without red->yellow hue skew");
+
+#ifdef GSF_ENABLE_CUDA
+      int devCount = 0;
+      if (cudaGetDeviceCount(&devCount) == cudaSuccess && devCount > 0) {
+        ReleaseGradeSplitCudaPool();
+        const int fw = 128, fh = 72;
+        std::vector<float> fIn(fw * fh * 4, 0.45f), fCpu(fw * fh * 4, 0.0f), fGpu(fw * fh * 4, 0.0f);
+        for (int i = 0; i < fw * fh; ++i) {
+          fIn[i * 4 + 0] = 0.25f + 0.55f * (float(i % fw) / float(fw));
+          fIn[i * 4 + 1] = 0.20f + 0.40f * (float(i / fw) / float(fh));
+          fIn[i * 4 + 2] = 0.30f;
+          fIn[i * 4 + 3] = 1.0f;
+        }
+        gsfilm::KernelParams pFast{};
+        pFast.filmEnabled = 1; pFast.printEnabled = 1; pFast.grainEnabled = 1; pFast.grainAmount = 0.22f;
+        pFast.halationEnabled = 0; pFast.bloomEnabled = 0; pFast.vignetteEnabled = 0; pFast.softFocus = 0.0f;
+        pFast.chromaticAberration = 0.0f; pFast.damageEnabled = 0;
+        gsfilm::runCpuFullPipelineRGBA(fIn.data(), fCpu.data(), fw, fh, pFast);
+
+        float *dIn = nullptr, *dOut = nullptr;
+        const size_t nBytes = fIn.size() * sizeof(float);
+        cudaMalloc(&dIn, nBytes); cudaMalloc(&dOut, nBytes);
+        cudaMemcpy(dIn, fIn.data(), nBytes, cudaMemcpyHostToDevice);
+        cudaStream_t stFast = nullptr; cudaStreamCreate(&stFast);
+        const bool okFast = RunGradeSplitCudaPipeline(stFast, fw, fh, &pFast, dIn, dOut);
+        cudaStreamSynchronize(stFast);
+        const size_t fastPoolBytes = GetGradeSplitCudaPoolBytes();
+        cudaMemcpy(fGpu.data(), dOut, nBytes, cudaMemcpyDeviceToHost);
+        double fastMae = 0.0;
+        for (size_t i = 0; i < fCpu.size(); ++i) fastMae += std::fabs(fCpu[i] - fGpu[i]);
+        fastMae /= static_cast<double>(fCpu.size());
+        std::printf("  Zero-VRAM Fused CUDA Fast Path: poolBytes=%zu | CPU/GPU MAE=%.6f\n", fastPoolBytes, fastMae);
+        check(okFast && fastPoolBytes == 0u && fastMae < 0.0005,
+              "Zero-VRAM fused CUDA fast path allocates 0 pool bytes and matches CPU reference");
+        cudaStreamDestroy(stFast); cudaFree(dIn); cudaFree(dOut);
+      }
+#endif
+    }
   }
 
   std::printf("\nSUMMARY: %d passed, %d failed.\n", g_passed, g_failed);

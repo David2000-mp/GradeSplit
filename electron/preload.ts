@@ -37,6 +37,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reloadLiveUpdate: () => ipcRenderer.invoke('app:reloadLiveUpdate'),
   applyUpdate: () => ipcRenderer.invoke('app:applyUpdate'),
   getOfxPluginStatus: () => ipcRenderer.invoke('ofx:getPluginStatus'),
+  onOfxStatusChanged: (callback: (payload: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on('ofx:statusChanged', listener);
+    return () => ipcRenderer.removeListener('ofx:statusChanged', listener);
+  },
   launchOfxInstaller: () => ipcRenderer.invoke('ofx:launchInstaller'),
   writeClipboardPng: (bytes: Uint8Array) => ipcRenderer.invoke('clipboard:writePng', bytes),
   openCubeLutDialog: (preferredDir?: string) => ipcRenderer.invoke('dialog:openCubeLut', preferredDir),

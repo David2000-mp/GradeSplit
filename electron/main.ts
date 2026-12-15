@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
 import { execFile, spawn } from 'child_process';
+import * as crypto from 'crypto';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -39,7 +40,7 @@ const UPDATE_RELEASE_DIR = process.env.GRADESPLIT_RELEASE_DIR || path.join(APP_R
 const GITHUB_OWNER = 'David2000-mp';
 const GITHUB_REPO = 'GradeSplit';
 const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
-const BUNDLED_OFX_VERSION = '1.0.0';
+const BUNDLED_OFX_VERSION = '1.1.0';
 const OFX_BUNDLE_DIR = 'C:\\Program Files\\Common Files\\OFX\\Plugins\\GradeSplitFilm.ofx.bundle';
 
 type RemoteUpdateStatus =
@@ -71,6 +72,55 @@ const updaterState: UpdaterState = {
 
 let autoUpdaterInitialized = false;
 
+function appendUpdaterLog(level: 'INFO' | 'WARN' | 'ERROR', msg: string) {
+  try {
+    const logDir = path.join(app.getPath('userData'), 'logs');
+    if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, 'updater.log');
+    // Keep log bounded (~256 KB)
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 262144) {
+      fs.writeFileSync(logFile, '', 'utf-8');
+    }
+    fs.appendFileSync(logFile, `[${new Date().toISOString()}] [${level}] ${msg}\n`, 'utf-8');
+  } catch {
+    // ignore logging failure
+  }
+}
+
+function sha256FileHex(filePath: string): string | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const hash = crypto.createHash('sha256');
+    hash.update(fs.readFileSync(filePath));
+    return hash.digest('hex').toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function getBundledOfxExpectedSha256(): string | null {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'ofx_installer', 'GradeSplitFilm-OFX.sha256'),
+    path.join(APP_ROOT_DIR, 'ofx', 'build', 'GradeSplitFilm-OFX.sha256'),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) {
+      try {
+        const raw = fs.readFileSync(p, 'utf-8').trim().split(/\s+/)[0]?.toLowerCase();
+        if (raw && /^[a-f0-9]{64}$/.test(raw)) return raw;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return null;
+}
+
+function broadcastOfxStatus() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('ofx:statusChanged', getInstalledOfxPluginInfo());
+}
+
 function broadcastUpdateState() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.webContents.send('app:updateStatus', buildUpdateInfoPayload());
@@ -94,6 +144,7 @@ function getInstalledOfxPluginInfo(): {
   installerAvailable: boolean;
   installerPath: string | null;
   needsUpdate: boolean;
+  hashMismatch: boolean;
 } {
   const ofxBin = path.join(OFX_BUNDLE_DIR, 'Contents', 'Win64', 'GradeSplitFilm.ofx');
   const plistPath = path.join(OFX_BUNDLE_DIR, 'Contents', 'Info.plist');
@@ -109,7 +160,14 @@ function getInstalledOfxPluginInfo(): {
     }
   }
   const installerPath = getBundledOfxInstallerPath();
-  const needsUpdate = !installed || (installedVersion !== null && compareSemver(BUNDLED_OFX_VERSION, installedVersion) > 0);
+  const expectedSha = getBundledOfxExpectedSha256();
+  const installedSha = installed ? sha256FileHex(ofxBin) : null;
+  const hashMismatch = Boolean(installed && expectedSha && installedSha && expectedSha !== installedSha);
+  const versionBehind =
+    !installed ||
+    installedVersion === null ||
+    compareSemver(BUNDLED_OFX_VERSION, installedVersion) > 0;
+  const needsUpdate = !installed || versionBehind || hashMismatch;
   return {
     installed,
     installedVersion,
@@ -117,6 +175,7 @@ function getInstalledOfxPluginInfo(): {
     installerAvailable: Boolean(installerPath),
     installerPath,
     needsUpdate,
+    hashMismatch,
   };
 }
 
@@ -128,12 +187,19 @@ async function checkGitHubReleaseApi(): Promise<void> {
     const res = await fetch(`https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`, {
       headers: {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `GradeSplit/${app.getVersion()}`,
+        'User-Agent': `INTENZA-Color/${app.getVersion()}`,
       },
     });
     if (!res.ok) {
-      updaterState.status = res.status === 404 ? 'up-to-date' : 'error';
-      updaterState.error = res.status === 404 ? null : `GitHub HTTP ${res.status}`;
+      if (res.status === 403 || res.status === 429) {
+        updaterState.status = 'idle';
+        updaterState.error = 'Límite temporal de GitHub API; se reintentará luego.';
+        appendUpdaterLog('WARN', `GitHub API rate-limited (HTTP ${res.status})`);
+      } else {
+        updaterState.status = res.status === 404 ? 'up-to-date' : 'error';
+        updaterState.error = res.status === 404 ? null : `GitHub HTTP ${res.status}`;
+        appendUpdaterLog('WARN', `GitHub release check HTTP ${res.status}`);
+      }
       broadcastUpdateState();
       return;
     }
@@ -144,15 +210,18 @@ async function checkGitHubReleaseApi(): Promise<void> {
       updaterState.latestVersion = remoteVer;
       updaterState.releaseUrl = data.html_url || `${GITHUB_RELEASES_URL}/latest`;
       updaterState.source = 'github';
+      appendUpdaterLog('INFO', `New GitHub release detected: v${remoteVer}`);
     } else {
       updaterState.status = 'up-to-date';
       updaterState.latestVersion = app.getVersion();
       updaterState.releaseUrl = data.html_url || `${GITHUB_RELEASES_URL}/latest`;
       updaterState.source = 'github';
+      appendUpdaterLog('INFO', `Up-to-date at v${app.getVersion()}`);
     }
   } catch (err) {
     updaterState.status = 'error';
     updaterState.error = err instanceof Error ? err.message : 'Sin conexión a GitHub';
+    appendUpdaterLog('ERROR', `GitHub release check failed: ${updaterState.error}`);
   }
   broadcastUpdateState();
 }
@@ -187,6 +256,7 @@ function setupGitHubAutoUpdater() {
     updaterState.releaseUrl = `${GITHUB_RELEASES_URL}/tag/v${info.version}`;
     updaterState.source = 'github';
     updaterState.error = null;
+    appendUpdaterLog('INFO', `Update available: v${info.version} — downloading`);
     broadcastUpdateState();
   });
 
@@ -204,6 +274,7 @@ function setupGitHubAutoUpdater() {
     updaterState.releaseUrl = `${GITHUB_RELEASES_URL}/tag/v${info.version}`;
     updaterState.source = 'github';
     updaterState.error = null;
+    appendUpdaterLog('INFO', `Update downloaded: v${info.version} (ready to install)`);
     broadcastUpdateState();
   });
 
@@ -213,12 +284,16 @@ function setupGitHubAutoUpdater() {
     updaterState.downloadPercent = 0;
     updaterState.source = 'github';
     updaterState.error = null;
+    appendUpdaterLog('INFO', `autoUpdater confirmed up-to-date at v${app.getVersion()}`);
     broadcastUpdateState();
   });
 
   autoUpdater.on('error', (err) => {
-    updaterState.status = 'error';
-    updaterState.error = err instanceof Error ? err.message : String(err);
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const isRateLimit = /403|429|rate limit/i.test(rawMsg);
+    updaterState.status = isRateLimit ? 'idle' : 'error';
+    updaterState.error = isRateLimit ? 'Límite temporal de GitHub; se reintentará automáticamente.' : rawMsg;
+    appendUpdaterLog(isRateLimit ? 'WARN' : 'ERROR', `autoUpdater error: ${rawMsg}`);
     broadcastUpdateState();
   });
 
@@ -374,7 +449,7 @@ function createWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     // bounded: a renderer that keeps crashing must not reload forever
     if (rendererRecoveries >= MAX_RENDERER_RECOVERIES) {
-      dialog.showErrorBox('GradeSplit', `La interfaz se cerró ${rendererRecoveries + 1} veces seguidas (${details.reason}). Reinicia GradeSplit.`);
+      dialog.showErrorBox('INTENZA Color', `La interfaz se cerró ${rendererRecoveries + 1} veces seguidas (${details.reason}). Reinicia INTENZA Color.`);
       return;
     }
     rendererRecoveries++;
@@ -386,6 +461,11 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file://') && !url.startsWith('http://localhost:5173')) event.preventDefault();
+  });
+
+  // Re-check installed OpenFX bundle status whenever the user returns to the app window
+  mainWindow.on('focus', () => {
+    broadcastOfxStatus();
   });
 
   mainWindow.on('closed', () => {

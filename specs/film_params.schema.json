@@ -9,7 +9,7 @@
     "ofxCategory": "GradeSplit",
     "ofxLabel": "GradeSplitFilm Engine",
     "versionMajor": 1,
-    "versionMinor": 0
+    "versionMinor": 1
   },
   "ofxUiParameters": [
     { "key": "ux.quickLook", "ofxId": "gsf_quick_look", "type": "enum", "label": "Quick Look Preset", "description": "1-click curated 8-module film preset selector in OFX Inspector." },

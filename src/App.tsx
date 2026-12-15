@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { rankReferencesForClip } from './engine/referenceMatcher';
 import { useSceneProfilesReady } from './components/useSceneProfilesReady';
 import { usePrintFilmLut } from './components/usePrintFilmLut';
@@ -61,8 +61,10 @@ import {
   summarizeBatch,
   BatchMatchSummary,
 } from './engine/batchMatcher';
-import { BatchMatchView } from './components/BatchMatchView';
 import { cameraBrandOf } from './engine/batchMatcher';
+const BatchMatchView = lazy(() =>
+  import('./components/BatchMatchView').then((m) => ({ default: m.BatchMatchView }))
+);
 import {
   applyExternalLutToStill,
   applyLut3DToStill,
@@ -80,7 +82,9 @@ import {
   PowerGradeBlueprint,
   PowerGradeConfig,
 } from './engine/powerGradeEngine';
-import { PowerGradeStudio } from './components/PowerGradeStudio';
+const PowerGradeStudio = lazy(() =>
+  import('./components/PowerGradeStudio').then((m) => ({ default: m.PowerGradeStudio }))
+);
 
 const PRESETS_STORAGE_KEY = 'gradesplit_presets_v1';
 const DAVINCI_LUT_DIR_KEY = 'gradesplit_davinci_lut_dir_v1';
@@ -156,7 +160,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.0.0');
+  const [appVersion, setAppVersion] = useState<string>('3.2.0');
   const [hotUpdateReady, setHotUpdateReady] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{
     latestVersion: string;
@@ -432,10 +436,12 @@ export default function App() {
     checkUpdates();
     checkOfx();
     const unsub = window.electronAPI?.onUpdateStatus?.((payload) => applyPayload(payload));
+    const unsubOfx = window.electronAPI?.onOfxStatusChanged?.((payload) => setOfxStatus(payload));
     const timer = window.setInterval(checkUpdates, 15000);
     return () => {
       window.clearInterval(timer);
       unsub?.();
+      unsubOfx?.();
     };
   }, []);
 
@@ -1742,6 +1748,24 @@ export default function App() {
             <IntenzaMark size={13} mono />
             <b>INTENZA</b>
             <span>Color</span>
+            <button
+              type="button"
+              className="brand-version"
+              title="Buscar actualizaciones en GitHub Releases"
+              onClick={async () => {
+                const res = await window.electronAPI?.checkForUpdates?.();
+                if (!res) return;
+                if (res.updateAvailable) {
+                  showToast({ message: `Nueva versión v${res.latestVersion} disponible.`, type: 'info' });
+                } else if (res.status === 'error') {
+                  showToast({ message: `No se pudo comprobar GitHub: ${res.error || 'sin conexión'}`, type: 'error' });
+                } else {
+                  showToast({ message: `INTENZA Color v${res.currentVersion} está actualizado.`, type: 'success' });
+                }
+              }}
+            >
+              v{appVersion}
+            </button>
           </span>
 
           <nav className="nav-links" aria-label="Navegación principal">
@@ -1801,15 +1825,7 @@ export default function App() {
 
           {ofxStatus?.installerAvailable && ofxStatus.needsUpdate && (
             <button
-              className="btn btn-sm"
-              style={{
-                borderRadius: 99,
-                padding: '3px 10px',
-                background: 'rgba(255, 196, 0, 0.16)',
-                border: '1px solid rgba(255, 196, 0, 0.45)',
-                color: '#FFC400',
-                fontSize: 11,
-              }}
+              className="btn btn-sm btn-ofx-pill"
               title="Instalar o actualizar el plugin nativo GradeSplitFilm.ofx en DaVinci Resolve"
               onClick={async () => {
                 const res = await window.electronAPI?.launchOfxInstaller?.();
@@ -1912,26 +1928,28 @@ export default function App() {
       {/* Main Workspace */}
       <main className="workspace">
         {workspaceView === 'powergrade' ? (
-          <PowerGradeStudio
-            followResolve={followResolve && !timelineProgress}
-            onBridgeStatus={setResolveStatus}
-            gallery={gallery}
-            refLibrary={galleryRefs}
-            initialClipStill={finalStill ?? gallery[0] ?? null}
-            initialRefStill={refStill}
-            roi={roi}
-            baseLutSettings={lutSettings}
-            onLutSettingsChange={(patch) => setLutSettings((prev) => ({ ...prev, ...patch }))}
-            davinciLutDir={davinciLutDir}
-            isExporting={isPowerGradeExporting}
-            onLoadFileAsClip={() => handleBrowseSlot('final')}
-            onLoadFileAsRef={() => handleBrowseSlot('ref')}
-            onLoadRefFolder={handleLoadRefFolder}
-            onDropFilesAsClip={(files) => handleLoadFilesForSlot('final', files)}
-            onDropFilesAsRef={(files) => handleLoadFilesForSlot('ref', files)}
-            onExportPowerGrade={handleExportPowerGrade}
-            onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
-          />
+          <Suspense fallback={<div className="workspace-lazy-fallback">Cargando PowerGrade Studio…</div>}>
+            <PowerGradeStudio
+              followResolve={followResolve && !timelineProgress}
+              onBridgeStatus={setResolveStatus}
+              gallery={gallery}
+              refLibrary={galleryRefs}
+              initialClipStill={finalStill ?? gallery[0] ?? null}
+              initialRefStill={refStill}
+              roi={roi}
+              baseLutSettings={lutSettings}
+              onLutSettingsChange={(patch) => setLutSettings((prev) => ({ ...prev, ...patch }))}
+              davinciLutDir={davinciLutDir}
+              isExporting={isPowerGradeExporting}
+              onLoadFileAsClip={() => handleBrowseSlot('final')}
+              onLoadFileAsRef={() => handleBrowseSlot('ref')}
+              onLoadRefFolder={handleLoadRefFolder}
+              onDropFilesAsClip={(files) => handleLoadFilesForSlot('final', files)}
+              onDropFilesAsRef={(files) => handleLoadFilesForSlot('ref', files)}
+              onExportPowerGrade={handleExportPowerGrade}
+              onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
+            />
+          </Suspense>
         ) : (
           <>
             {leftVisible && (
@@ -1980,39 +1998,41 @@ export default function App() {
             )}
 
             {workspaceView === 'batch' ? (
-              <BatchMatchView
-                clientRefs={batchRefs}
-                clips={batchClips}
-                summary={batchSummary}
-                progress={batchProgress}
-                activeRefId={refStill?.id}
-                activeFinalId={finalStill?.id}
-                isBatchExporting={isBatchExporting}
-                onAddClientRefs={handleAddBatchClientRefs}
-                onAddClips={handleAddBatchClips}
-                onRemoveClientRef={(id) => setBatchRefs((prev) => prev.filter((item) => item.id !== id))}
-                onRemoveClip={(id) => setBatchClips((prev) => prev.filter((item) => item.id !== id))}
-                onClearClientRefs={() => setBatchRefs([])}
-                onClearClips={() => {
-                  setBatchClips([]);
-                  setTimelineInfo({});
-                }}
-                onInspectPair={handleInspectBatchPair}
-                onExportClipLut={handleExportClipLut}
-                onExportAllLutsToDaVinci={handleExportAllLutsToDaVinci}
-                onExportMasterLut={handleExportMasterProjectLut}
-                onExportBatchReport={handleExportBatchReport}
-                onExportContactSheet={handleExportContactSheet}
-                onExportBatchComparisons={handleExportBatchComparisons}
-                timelineInfo={timelineInfo}
-                timelineProgress={timelineProgress}
-                onReadTimeline={window.electronAPI?.readTimelineFrames ? handleReadTimeline : undefined}
-                powerGradeCount={powerGrades.length}
-                readingPowerGrades={readingPowerGrades}
-                onReadPowerGrades={window.electronAPI?.listDaVinciPowerGrades ? handleReadPowerGrades : undefined}
-                pgSuggestions={pgSuggestions}
-                onApplyPowerGrade={handleApplyPowerGrade}
-              />
+              <Suspense fallback={<div className="workspace-lazy-fallback">Cargando vista de lote…</div>}>
+                <BatchMatchView
+                  clientRefs={batchRefs}
+                  clips={batchClips}
+                  summary={batchSummary}
+                  progress={batchProgress}
+                  activeRefId={refStill?.id}
+                  activeFinalId={finalStill?.id}
+                  isBatchExporting={isBatchExporting}
+                  onAddClientRefs={handleAddBatchClientRefs}
+                  onAddClips={handleAddBatchClips}
+                  onRemoveClientRef={(id) => setBatchRefs((prev) => prev.filter((item) => item.id !== id))}
+                  onRemoveClip={(id) => setBatchClips((prev) => prev.filter((item) => item.id !== id))}
+                  onClearClientRefs={() => setBatchRefs([])}
+                  onClearClips={() => {
+                    setBatchClips([]);
+                    setTimelineInfo({});
+                  }}
+                  onInspectPair={handleInspectBatchPair}
+                  onExportClipLut={handleExportClipLut}
+                  onExportAllLutsToDaVinci={handleExportAllLutsToDaVinci}
+                  onExportMasterLut={handleExportMasterProjectLut}
+                  onExportBatchReport={handleExportBatchReport}
+                  onExportContactSheet={handleExportContactSheet}
+                  onExportBatchComparisons={handleExportBatchComparisons}
+                  timelineInfo={timelineInfo}
+                  timelineProgress={timelineProgress}
+                  onReadTimeline={window.electronAPI?.readTimelineFrames ? handleReadTimeline : undefined}
+                  powerGradeCount={powerGrades.length}
+                  readingPowerGrades={readingPowerGrades}
+                  onReadPowerGrades={window.electronAPI?.listDaVinciPowerGrades ? handleReadPowerGrades : undefined}
+                  pgSuggestions={pgSuggestions}
+                  onApplyPowerGrade={handleApplyPowerGrade}
+                />
+              </Suspense>
             ) : (
               <CanvasStage
                 refStill={displayedRefStill}

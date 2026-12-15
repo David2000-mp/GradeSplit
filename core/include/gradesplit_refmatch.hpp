@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "gradesplit_film.hpp"
@@ -1235,7 +1237,57 @@ inline ReferenceAnalysis blendReferenceAnalyses(
 }
 
 #ifdef _WIN32
+// Converts UTF-8 path to wide string with \\?\ long-path support when >= 248 chars.
+inline std::wstring utf8ToWideWinPath(const std::string& utf8Path) {
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
+  if (wlen <= 1) return std::wstring();
+  std::wstring wpath(static_cast<size_t>(wlen), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, &wpath[0], wlen);
+  if (!wpath.empty() && wpath.back() == L'\0') wpath.pop_back();
+  if (wpath.size() >= 248u && wpath.rfind(L"\\\\?\\", 0) != 0 && wpath.rfind(L"\\\\", 0) != 0) {
+    wpath = L"\\\\?\\" + wpath;
+  }
+  return wpath;
+}
+
+// Reads EXIF orientation tag (1..8) from JPEG/TIFF/HEIF/WebP metadata if present.
+inline WICBitmapTransformOptions readWicExifOrientation(IWICBitmapFrameDecode* frame) {
+  IWICMetadataQueryReader* meta = nullptr;
+  if (!frame || FAILED(frame->GetMetadataQueryReader(&meta)) || !meta) {
+    return WICBitmapTransformRotate0;
+  }
+  const wchar_t* queries[3] = {
+    L"/app1/ifd/{ushort=274}",
+    L"/ifd/{ushort=274}",
+    L"System.Photo.Orientation"
+  };
+  uint16_t orient = 1u;
+  for (int i = 0; i < 3; ++i) {
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    if (SUCCEEDED(meta->GetMetadataByName(queries[i], &pv))) {
+      if (pv.vt == VT_UI2) { orient = pv.uiVal; PropVariantClear(&pv); break; }
+      if (pv.vt == VT_UI4) { orient = static_cast<uint16_t>(pv.ulVal); PropVariantClear(&pv); break; }
+      if (pv.vt == VT_I2 && pv.iVal > 0) { orient = static_cast<uint16_t>(pv.iVal); PropVariantClear(&pv); break; }
+    }
+    PropVariantClear(&pv);
+  }
+  meta->Release();
+  switch (orient) {
+    case 2: return WICBitmapTransformFlipHorizontal;
+    case 3: return WICBitmapTransformRotate180;
+    case 4: return WICBitmapTransformFlipVertical;
+    case 5: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
+    case 6: return WICBitmapTransformRotate90;
+    case 7: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
+    case 8: return WICBitmapTransformRotate270;
+    default: return WICBitmapTransformRotate0;
+  }
+}
+
 // Load and downscale any Windows-supported reference image (.jpg, .png, .bmp, .tif, .webp) via native WIC.
+// Handles EXIF orientation (FlipRotator), embedded ICC color profiles (Display-P3/AdobeRGB -> sRGB),
+// and long Unicode paths transparently with zero third-party dependencies.
 inline bool loadReferenceImageWIC(
     const std::string& utf8Path,
     std::vector<uint8_t>& outRgb,
@@ -1250,14 +1302,11 @@ inline bool loadReferenceImageWIC(
     return false;
   }
 
-  int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, nullptr, 0);
-  if (wlen <= 1) {
+  const std::wstring wpath = utf8ToWideWinPath(utf8Path);
+  if (wpath.empty()) {
     outErr = "Invalid file path";
     return false;
   }
-  std::wstring wpath(static_cast<size_t>(wlen), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, utf8Path.c_str(), -1, &wpath[0], wlen);
-  if (!wpath.empty() && wpath.back() == L'\0') wpath.pop_back();
 
   HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   const bool needUninit = (hrInit == S_OK || hrInit == S_FALSE);
@@ -1269,8 +1318,12 @@ inline bool loadReferenceImageWIC(
   IWICImagingFactory* factory = nullptr;
   IWICBitmapDecoder* decoder = nullptr;
   IWICBitmapFrameDecode* frame = nullptr;
+  IWICBitmapFlipRotator* rotator = nullptr;
   IWICBitmapScaler* scaler = nullptr;
   IWICFormatConverter* converter = nullptr;
+  IWICColorTransform* colorXform = nullptr;
+  IWICColorContext* srcColorCtx = nullptr;
+  IWICColorContext* dstColorCtx = nullptr;
   bool ok = false;
 
   do {
@@ -1286,11 +1339,21 @@ inline bool loadReferenceImageWIC(
     hr = decoder->GetFrame(0, &frame);
     if (FAILED(hr) || !frame) { outErr = "Cannot decode image frame"; break; }
 
+    // 1. Apply EXIF orientation if needed (e.g. rotated phone/camera photos)
+    IWICBitmapSource* orientedSrc = frame;
+    const WICBitmapTransformOptions orientOpt = readWicExifOrientation(frame);
+    if (orientOpt != WICBitmapTransformRotate0) {
+      if (SUCCEEDED(factory->CreateBitmapFlipRotator(&rotator)) && rotator &&
+          SUCCEEDED(rotator->Initialize(frame, orientOpt))) {
+        orientedSrc = rotator;
+      }
+    }
+
     UINT srcW = 0, srcH = 0;
-    frame->GetSize(&srcW, &srcH);
+    orientedSrc->GetSize(&srcW, &srcH);
     if (srcW == 0 || srcH == 0) { outErr = "Empty reference image"; break; }
 
-    // Downscale proportionally to max 160px on long side (< 4 ms analysis!)
+    // 2. Downscale proportionally to max 160px on long side (< 4 ms analysis!)
     UINT dstW = srcW, dstH = srcH;
     const UINT maxDim = 160u;
     if (srcW > maxDim || srcH > maxDim) {
@@ -1305,19 +1368,42 @@ inline bool loadReferenceImageWIC(
 
     hr = factory->CreateBitmapScaler(&scaler);
     if (FAILED(hr) || !scaler) { outErr = "WIC scaler failed"; break; }
-    hr = scaler->Initialize(frame, dstW, dstH, WICBitmapInterpolationModeFant);
+    hr = scaler->Initialize(orientedSrc, dstW, dstH, WICBitmapInterpolationModeFant);
     if (FAILED(hr)) { outErr = "WIC scale init failed"; break; }
 
-    hr = factory->CreateFormatConverter(&converter);
-    if (FAILED(hr) || !converter) { outErr = "WIC converter failed"; break; }
-    hr = converter->Initialize(
-        scaler, GUID_WICPixelFormat24bppRGB,
-        WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
-    if (FAILED(hr)) { outErr = "WIC RGB24 conversion failed"; break; }
+    // 3. Convert to RGB24, applying embedded ICC -> sRGB color transform when present (e.g. Display-P3)
+    IWICBitmapSource* finalSrc = nullptr;
+    UINT ctxCount = 0;
+    if (SUCCEEDED(frame->GetColorContexts(0, nullptr, &ctxCount)) && ctxCount > 0u) {
+      if (SUCCEEDED(factory->CreateColorContext(&srcColorCtx)) && srcColorCtx) {
+        UINT actual = 0;
+        if (SUCCEEDED(frame->GetColorContexts(1, &srcColorCtx, &actual)) && actual == 1u) {
+          WICColorContextType ctxType = WICColorContextUninitialized;
+          if (SUCCEEDED(srcColorCtx->GetType(&ctxType)) && ctxType == WICColorContextProfile) {
+            if (SUCCEEDED(factory->CreateColorContext(&dstColorCtx)) && dstColorCtx &&
+                SUCCEEDED(dstColorCtx->InitializeFromExifColorSpace(1u)) && // 1 = sRGB
+                SUCCEEDED(factory->CreateColorTransformer(&colorXform)) && colorXform &&
+                SUCCEEDED(colorXform->Initialize(scaler, srcColorCtx, dstColorCtx, GUID_WICPixelFormat24bppRGB))) {
+              finalSrc = colorXform;
+            }
+          }
+        }
+      }
+    }
+
+    if (!finalSrc) {
+      hr = factory->CreateFormatConverter(&converter);
+      if (FAILED(hr) || !converter) { outErr = "WIC converter failed"; break; }
+      hr = converter->Initialize(
+          scaler, GUID_WICPixelFormat24bppRGB,
+          WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+      if (FAILED(hr)) { outErr = "WIC RGB24 conversion failed"; break; }
+      finalSrc = converter;
+    }
 
     const UINT stride = dstW * 3u;
     outRgb.resize(static_cast<size_t>(stride) * static_cast<size_t>(dstH));
-    hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(outRgb.size()), outRgb.data());
+    hr = finalSrc->CopyPixels(nullptr, stride, static_cast<UINT>(outRgb.size()), outRgb.data());
     if (FAILED(hr)) { outErr = "WIC CopyPixels failed"; break; }
 
     outW = static_cast<int>(dstW);
@@ -1325,13 +1411,67 @@ inline bool loadReferenceImageWIC(
     ok = true;
   } while (false);
 
+  if (colorXform) colorXform->Release();
+  if (dstColorCtx) dstColorCtx->Release();
+  if (srcColorCtx) srcColorCtx->Release();
   if (converter) converter->Release();
   if (scaler) scaler->Release();
+  if (rotator) rotator->Release();
   if (frame) frame->Release();
   if (decoder) decoder->Release();
   if (factory) factory->Release();
   if (needUninit) CoUninitialize();
   return ok;
+}
+
+// Thread-safe disk-stat validated cache of analyzed references so Re-Match on Current Frame is instant.
+struct CachedRefAnalysisEntry {
+  uint64_t fileSize = 0;
+  uint64_t mtimeTicks = 0;
+  ReferenceAnalysis analysis{};
+};
+
+inline bool analyzeReferenceFileCached(
+    const std::string& utf8Path, ReferenceAnalysis& outAnalysis, std::string& outErr) {
+  static std::mutex s_cacheMtx;
+  static std::unordered_map<std::string, CachedRefAnalysisEntry> s_cache;
+
+  const std::wstring wpath = utf8ToWideWinPath(utf8Path);
+  uint64_t fileSize = 0;
+  uint64_t mtimeTicks = 0;
+  bool haveStat = false;
+  if (!wpath.empty()) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
+      fileSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | static_cast<uint64_t>(fad.nFileSizeLow);
+      mtimeTicks = (static_cast<uint64_t>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                   static_cast<uint64_t>(fad.ftLastWriteTime.dwLowDateTime);
+      haveStat = true;
+    }
+  }
+
+  if (haveStat) {
+    std::lock_guard<std::mutex> lk(s_cacheMtx);
+    auto it = s_cache.find(utf8Path);
+    if (it != s_cache.end() && it->second.fileSize == fileSize && it->second.mtimeTicks == mtimeTicks) {
+      outAnalysis = it->second.analysis;
+      return true;
+    }
+  }
+
+  std::vector<uint8_t> rgb;
+  int w = 0, h = 0;
+  if (!loadReferenceImageWIC(utf8Path, rgb, w, h, outErr)) {
+    return false;
+  }
+  outAnalysis = analyzeReferencePixelsRGB(rgb.data(), w, h);
+
+  if (haveStat) {
+    std::lock_guard<std::mutex> lk(s_cacheMtx);
+    if (s_cache.size() >= 64u) s_cache.clear();
+    s_cache[utf8Path] = CachedRefAnalysisEntry{fileSize, mtimeTicks, outAnalysis};
+  }
+  return true;
 }
 
 // Opens native Windows File Explorer dialog filtered to supported reference image formats.
@@ -1407,15 +1547,13 @@ inline ReferenceMatchResult matchReferenceImageFile(
     int thumbW = 0,
     int thumbH = 0) {
   ReferenceMatchResult res{};
-  std::vector<uint8_t> rgb;
-  int w = 0, h = 0;
+  ReferenceAnalysis refA{};
   std::string err;
-  if (!loadReferenceImageWIC(utf8Path, rgb, w, h, err)) {
+  if (!analyzeReferenceFileCached(utf8Path, refA, err)) {
     res.ok = false;
     res.summary = err;
     return res;
   }
-  const ReferenceAnalysis refA = analyzeReferencePixelsRGB(rgb.data(), w, h);
   if (optionalClipThumbRgb3 && thumbW > 0 && thumbH > 0) {
     return solveClosedLoopFilmRecipe(optionalClipThumbRgb3, thumbW, thumbH, refA, preserveInputSpaceIdx);
   }
@@ -1440,14 +1578,13 @@ inline ReferenceMatchResult matchReferenceImageFiles(
   std::vector<std::string> names;
   std::string firstErr;
   for (const std::string& path : paths) {
-    std::vector<uint8_t> rgb;
-    int w = 0, h = 0;
+    ReferenceAnalysis refA{};
     std::string err;
-    if (!loadReferenceImageWIC(path, rgb, w, h, err)) {
+    if (!analyzeReferenceFileCached(path, refA, err)) {
       if (firstErr.empty()) firstErr = err;
       continue;
     }
-    refs.push_back(analyzeReferencePixelsRGB(rgb.data(), w, h));
+    refs.push_back(refA);
     const size_t slash = path.find_last_of("\\/");
     names.push_back(slash == std::string::npos ? path : path.substr(slash + 1));
   }

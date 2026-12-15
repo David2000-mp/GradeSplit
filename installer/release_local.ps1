@@ -61,11 +61,20 @@ if (-not $makensis) {
   $makensis = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 }
 if (-not $makensis) { Fail "makensis not found (install NSIS or run electron-builder once to cache it)." }
-$ofxSetup = Join-Path $Root 'ofx\build\GradeSplitFilm-OFX-1.0.0-Setup.exe'
-if (Test-Path $ofxSetup) { Remove-Item $ofxSetup -Force }
+$nsiText = Get-Content (Join-Path $Root 'installer\GradeSplitFilm_OFX.nsi') -Raw
+if ($nsiText -notmatch '!define\s+APP_VERSION\s+"([^"]+)"') { Fail "Cannot detect APP_VERSION from GradeSplitFilm_OFX.nsi" }
+$ofxVersion = $Matches[1]
+$ofxSetup = Join-Path $Root "ofx\build\GradeSplitFilm-OFX-$ofxVersion-Setup.exe"
+$ofxBin = Join-Path $Root 'ofx\build\GradeSplitFilm.ofx.bundle\Contents\Win64\GradeSplitFilm.ofx'
+$ofxShaFile = Join-Path $Root 'ofx\build\GradeSplitFilm-OFX.sha256'
+Get-ChildItem (Join-Path $Root 'ofx\build') -Filter 'GradeSplitFilm-OFX-*-Setup.exe' -ErrorAction SilentlyContinue | Remove-Item -Force
 Push-Location (Join-Path $Root 'installer')
 try { Run "makensis" { & $makensis /V2 GradeSplitFilm_OFX.nsi } } finally { Pop-Location }
 if (-not (Test-Path $ofxSetup)) { Fail "OFX installer was not produced: $ofxSetup" }
+if (-not (Test-Path $ofxBin)) { Fail "OFX binary missing: $ofxBin" }
+$ofxBinSha = (Get-FileHash $ofxBin -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText($ofxShaFile, "$ofxBinSha  GradeSplitFilm.ofx`n", (New-Object Text.UTF8Encoding $false))
+Write-Host "OFX binary SHA-256 recorded: $ofxBinSha"
 
 Step "Electron app (vite + tsc) and installer/portable (publishing disabled)"
 Run "npm run build" { npm run build }
@@ -85,9 +94,10 @@ if (Test-Path $asar) {
   if ($listing -match $forbidden) { Fail "private-looking entry inside app.asar: $($Matches[0])" }
   Write-Host "app.asar clean ($(@($listing).Count) entries)"
 }
-$bundled = @(Get-ChildItem (Join-Path $res 'ofx_installer') -File -ErrorAction SilentlyContinue)
-if ($bundled.Count -ne 1 -or $bundled[0].Name -notlike 'GradeSplitFilm-OFX-*-Setup.exe') { Fail "resources/ofx_installer must contain exactly the OFX installer." }
-Write-Host "resources/ clean; bundled OFX installer: $($bundled[0].Name)"
+$bundledExe = @(Get-ChildItem (Join-Path $res 'ofx_installer') -Filter 'GradeSplitFilm-OFX-*-Setup.exe' -File -ErrorAction SilentlyContinue)
+$bundledSha = Join-Path $res 'ofx_installer\GradeSplitFilm-OFX.sha256'
+if ($bundledExe.Count -ne 1 -or -not (Test-Path $bundledSha)) { Fail "resources/ofx_installer must contain exactly the OFX installer and GradeSplitFilm-OFX.sha256." }
+Write-Host "resources/ clean; bundled OFX installer: $($bundledExe[0].Name) (+ SHA-256 manifest)"
 
 Step "SHA256SUMS.txt"
 Copy-Item $ofxSetup $out -Force
