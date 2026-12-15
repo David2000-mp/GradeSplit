@@ -999,7 +999,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'GradeSplit_PowerGrades_Presets.json';
+    a.download = 'INTENZA_Color_PowerGrades_Presets.json';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1183,7 +1183,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       if (!blueprint || !window.electronAPI?.sendGradeToDaVinci) return;
       setBridgeSending(true);
       try {
-        const cleanName = pgName.trim() || 'GradeSplit_Look';
+        const cleanName = pgName.trim() || 'INTENZA_Look';
         const cleanAlbum = pgAlbumName.trim() || 'AUTOMATCH';
         const req = buildDaVinciLiveBridgeRequest({
           blueprint: { ...blueprint, name: cleanName },
@@ -1893,7 +1893,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
     const a = document.createElement('a');
     a.href = canvas.toDataURL('image/png');
-    a.download = `GradeSplit_Diagnostico_Etapas_AJ.png`;
+    a.download = `INTENZA_Color_Diagnostico_Etapas_AJ.png`;
     a.click();
   }, [stageDiagResults]);
 

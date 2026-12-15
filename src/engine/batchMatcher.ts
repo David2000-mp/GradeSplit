@@ -100,7 +100,7 @@ export function buildBatchReportText(
   const now = new Date().toLocaleString('es-ES');
   const lines: string[] = [
     '========================================================================',
-    '  GRADESPLIT — REPORTE AUTOMÁTICO DE LOTE (CLIPS vs REFERENCIAS CLIENTE)',
+    '  INTENZA COLOR — REPORTE AUTOMÁTICO DE LOTE (CLIPS vs REFERENCIAS)',
     '========================================================================',
     `Fecha:                 ${now}`,
   ];

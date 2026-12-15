@@ -286,7 +286,19 @@ export interface ElectronAPI {
     installerAvailable: boolean;
     installerPath: string | null;
     needsUpdate: boolean;
+    hashMismatch?: boolean;
   }>;
+  onOfxStatusChanged?: (
+    callback: (payload: {
+      installed: boolean;
+      installedVersion: string | null;
+      bundledVersion: string;
+      installerAvailable: boolean;
+      installerPath: string | null;
+      needsUpdate: boolean;
+      hashMismatch?: boolean;
+    }) => void
+  ) => () => void;
   launchOfxInstaller?: () => Promise<{ ok: boolean; installerPath?: string; error?: string }>;
   writeClipboardPng: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
   openCubeLutDialog: (

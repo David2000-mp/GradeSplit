@@ -89,7 +89,7 @@ export async function renderProjectContactSheetBytes(params: {
   ctx.fillRect(0, 0, W, H);
 
   // Minimalist Header
-  ctx.fillStyle = '#e0a458';
+  ctx.fillStyle = '#FFC400';
   drawRoundedRect(ctx, pad, 44, 8, 46, 4);
   ctx.fill();
 
@@ -97,7 +97,7 @@ export async function renderProjectContactSheetBytes(params: {
   ctx.font = '700 32px "Inter", "Segoe UI", sans-serif';
   ctx.textBaseline = 'middle';
   ctx.fillText(
-    projectTitle.trim() ? `${projectTitle.trim()} — Lookbook de Etalonaje` : 'GradeSplit — Lookbook de Etalonaje',
+    projectTitle.trim() ? `${projectTitle.trim()} — Lookbook de Etalonaje` : 'INTENZA Color — Lookbook de Etalonaje',
     pad + 24,
     56
   );

@@ -11,5 +11,20 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || id.includes('react')) return 'vendor-react';
+            return 'vendor';
+          }
+          if (id.includes('/src/engine/') || id.includes('\\src\\engine\\')) {
+            return 'engine-color';
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

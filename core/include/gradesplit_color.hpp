@@ -296,4 +296,31 @@ GSF_HOST_DEVICE inline Vec3 applyInputStage(Vec3 inRgb, int32_t spaceIdx, float 
   return applyInputStageWithPeak(inRgb, spaceIdx, exposureEv, tempShift, tintShift, nullptr);
 }
 
+// Hue-preserving HDR specular roll-off (shared identically by CUDA & CPU display encode).
+// - All diffuse pixels with max(R,G,B) <= 0.96 linear pass through bit-identically (zero colorimetry drift).
+// - Speculars > 0.96 linear compress their peak with a C1 hyperbolic shoulder while scaling RGB ratios
+//   uniformly (preventing per-channel red->yellow / blue->cyan hue skew on LEDs & neons), paired with
+//   gentle organic film-like highlight desaturation toward the compressed neutral core.
+GSF_HOST_DEVICE inline Vec3 softRollHdrRgbHuePreserving(Vec3 c) {
+  const float r = fmaxf(0.0f, sanitizeFinite(c.x));
+  const float g = fmaxf(0.0f, sanitizeFinite(c.y));
+  const float b = fmaxf(0.0f, sanitizeFinite(c.z));
+  const float peak = fmaxf(r, fmaxf(g, b));
+  if (peak <= 0.96f) {
+    return {r, g, b};
+  }
+  const float excess = peak - 0.96f;
+  const float peakOut = 0.96f + (0.04f * excess) / (excess + 0.04f);
+  const float scale = peakOut / fmaxf(peak, 1e-6f);
+  float ro = r * scale;
+  float go = g * scale;
+  float bo = b * scale;
+  // Gentle film-emulsion core desaturation as specular energy rises well above diffuse white
+  const float desat = clamp01(excess / (peak + 1.2f)) * 0.55f;
+  ro += (peakOut - ro) * desat;
+  go += (peakOut - go) * desat;
+  bo += (peakOut - bo) * desat;
+  return {clamp01(ro), clamp01(go), clamp01(bo)};
+}
+
 } // namespace gsfilm

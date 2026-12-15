@@ -329,11 +329,7 @@ inline void runCpuFullPipelineRGBA(
     std::swap(current, spare);
   }
 
-  // Pass 5 + 6: PCG32 Silver-Halide Film Grain + Soft HDR Roll-Off + Display Rec.709 2.4 + Master Mix
-  auto softRollHdr = [](float v) -> float {
-    v = fmaxf(0.0f, sanitizeFinite(v));
-    return v <= 0.96f ? v : 0.96f + (0.04f * (v - 0.96f)) / (v - 0.96f + 0.04f);
-  };
+  // Pass 5 + 6: PCG32 Silver-Halide Film Grain + Hue-Preserving HDR Roll-Off + Display Rec.709 2.4 + Master Mix
   const float mMix = clamp01(p.masterMix);
   for (int y = 0; y < height; ++y) {
     if ((y & 15) == 0 && isAborted()) return;
@@ -343,10 +339,11 @@ inline void runCpuFullPipelineRGBA(
       const int o = (y * width + x) * 4;
       Vec3 cLin = {current[o + 0], current[o + 1], current[o + 2]};
       cLin = applyGrainPixel(cLin, x, y, height, p);
+      const Vec3 rolled = softRollHdrRgbHuePreserving(cLin);
       Vec3 disp = {
-        linearToDisplayRec709Ch(softRollHdr(cLin.x)),
-        linearToDisplayRec709Ch(softRollHdr(cLin.y)),
-        linearToDisplayRec709Ch(softRollHdr(cLin.z))
+        linearToDisplayRec709Ch(rolled.x),
+        linearToDisplayRec709Ch(rolled.y),
+        linearToDisplayRec709Ch(rolled.z)
       };
       if (mMix < 0.999f) {
         const Vec3 rawRgb = {

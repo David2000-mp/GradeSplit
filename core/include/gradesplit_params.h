@@ -13,7 +13,7 @@ constexpr const char* kOfxIdentifier = "com.gradesplit.film.engine";
 constexpr const char* kOfxCategory = "GradeSplit";
 constexpr const char* kOfxLabel = "GradeSplitFilm Engine";
 constexpr int32_t kPluginVersionMajor = 1;
-constexpr int32_t kPluginVersionMinor = 0;
+constexpr int32_t kPluginVersionMinor = 1;
 
 // Canonical OpenFX parameter IDs (<= 32 ASCII chars)
 constexpr const char* kParam_UX_QUICKLOOK = "gsf_quick_look";
