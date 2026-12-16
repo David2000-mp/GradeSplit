@@ -17,6 +17,45 @@ import { hasActiveMaskClarity } from './photoMasksEngine';
 import type { CompiledLut3D } from './lutGenerator';
 import type { PhotoTileWorkerRequest, PhotoTileWorkerResponse } from './photoTileWorker';
 
+// Stage F: Persistent reusable Web Worker pool (avoids spawning/destroying 6 workers per photo in batch export
+// and preserves each worker's compiled 33³ Film LUT & .cube LUT caches!)
+const persistentWorkers: Worker[] = [];
+const workerLutKey = new WeakMap<Worker, string>();
+let idleDisposeTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function disposePhotoWorkerPool(): void {
+  if (idleDisposeTimer) {
+    clearTimeout(idleDisposeTimer);
+    idleDisposeTimer = null;
+  }
+  while (persistentWorkers.length > 0) {
+    const w = persistentWorkers.pop();
+    try {
+      w?.terminate();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function acquirePersistentWorkers(count: number): Worker[] {
+  if (idleDisposeTimer) {
+    clearTimeout(idleDisposeTimer);
+    idleDisposeTimer = null;
+  }
+  while (persistentWorkers.length < count) {
+    persistentWorkers.push(new Worker(new URL('./photoTileWorker.ts', import.meta.url), { type: 'module' }));
+  }
+  return persistentWorkers.slice(0, count);
+}
+
+function scheduleIdlePoolDispose(): void {
+  if (idleDisposeTimer) clearTimeout(idleDisposeTimer);
+  idleDisposeTimer = setTimeout(() => {
+    disposePhotoWorkerPool();
+  }, 45_000);
+}
+
 export function computeTileOverlapPad(width: number, height: number, st: PhotoDevelopState): number {
   const resScale = Math.max(0.6, Math.min(3.0, Math.max(width, height) / 1400));
   let maxRad = 0;
@@ -93,12 +132,17 @@ export async function developPhotoTiledParallel(params: {
   const rgba8Out = new Uint8ClampedArray(width * height * 4);
   const rgb16Out = include16BitRgb ? new Uint16Array(width * height * 3) : undefined;
 
-  const workers: Worker[] = [];
+  let workers: Worker[] = [];
   let completedTiles = 0;
 
   try {
+    workers = acquirePersistentWorkers(tileCount);
     const promises: Promise<void>[] = [];
     const baseRows = Math.floor(height / tileCount);
+    const lookKey =
+      lookLut && lookLut.size >= 2
+        ? `${develop.look?.cubePath || develop.look?.cubeName || 'cube'}:${lookLut.size}:${lookLut.data[0]?.toFixed(4) ?? 0}:${lookLut.data[lookLut.data.length - 1]?.toFixed(4) ?? 0}`
+        : undefined;
 
     for (let t = 0; t < tileCount; t++) {
       const yStart = t * baseRows;
@@ -110,8 +154,7 @@ export async function developPhotoTiledParallel(params: {
       const tileHeight = extEnd - extStart;
       const cropTop = yStart - extStart;
 
-      const worker = new Worker(new URL('./photoTileWorker.ts', import.meta.url), { type: 'module' });
-      workers.push(worker);
+      const worker = workers[t];
 
       const transfers: Transferable[] = [];
       let tileRgbaBuf: ArrayBuffer | undefined;
@@ -130,10 +173,13 @@ export async function developPhotoTiledParallel(params: {
       }
 
       let lookLutBuf: ArrayBuffer | undefined;
-      if (lookLut && lookLut.size >= 2) {
+      let lookLutSizeToSend: number | undefined;
+      if (lookLut && lookKey && workerLutKey.get(worker) !== lookKey) {
         const copy = new Float32Array(lookLut.data);
         lookLutBuf = copy.buffer;
+        lookLutSizeToSend = lookLut.size;
         transfers.push(lookLutBuf);
+        workerLutKey.set(worker, lookKey);
       }
 
       const req: PhotoTileWorkerRequest = {
@@ -152,7 +198,8 @@ export async function developPhotoTiledParallel(params: {
         refMaxEdge: Math.max(width, height),
         globalYOffset: extStart,
         fullHeight: height,
-        lookLutSize: lookLut?.size,
+        lookLutKey: lookKey,
+        lookLutSize: lookLutSizeToSend,
         lookLutData: lookLutBuf,
       };
 
@@ -176,8 +223,10 @@ export async function developPhotoTiledParallel(params: {
     }
 
     await Promise.all(promises);
+    scheduleIdlePoolDispose();
     return { width, height, rgba8: rgba8Out, rgb16: rgb16Out };
   } catch {
+    disposePhotoWorkerPool();
     // Graceful fallback if worker instantiation fails in restricted environments
     const out = developPhotoBuffer({
       rgba,
@@ -195,11 +244,8 @@ export async function developPhotoTiledParallel(params: {
     return out;
   } finally {
     for (const w of workers) {
-      try {
-        w.terminate();
-      } catch {
-        // ignore
-      }
+      w.onmessage = null;
+      w.onerror = null;
     }
   }
 }
