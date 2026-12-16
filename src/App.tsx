@@ -187,7 +187,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.2.1');
+  const [appVersion, setAppVersion] = useState<string>('3.3.0');
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
   const [studioCategoryReq, setStudioCategoryReq] = useState<{ tab: PowerGradeToolCategory; nonce: number } | null>(null);
   const [studioEditBridge, setStudioEditBridge] = useState<StudioEditBridge | null>(null);
