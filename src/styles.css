@@ -164,6 +164,352 @@ select {
   letter-spacing: 0.03em;
 }
 
+/* ============================================================================
+   STAGE 1: PROFESSIONAL TOP MENUBAR, CATEGORIZED TOOL RAIL & MOTION SYSTEM
+   ============================================================================ */
+
+@keyframes menuPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes panelFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalFadeScale {
+  from {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.app-menubar {
+  height: 30px;
+  background: #0b0b0c;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 60;
+}
+
+.app-menubar-left {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.app-menu-wrap {
+  position: relative;
+}
+
+.app-menu-trigger {
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms var(--ease), color 120ms var(--ease), border-color 120ms var(--ease);
+}
+
+.app-menu-trigger:hover,
+.app-menu-trigger.open {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.app-menu-trigger.open {
+  border-color: var(--border-strong);
+}
+
+.app-menu-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 248px;
+  background: #141416;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 5px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  z-index: 120;
+  animation: menuPopIn 130ms var(--ease) both;
+}
+
+.app-menu-section-label {
+  padding: 5px 10px 3px 26px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+}
+
+.app-menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+
+.app-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms var(--ease), color 100ms var(--ease);
+}
+
+.app-menu-item:hover:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.app-menu-item:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.app-menu-item.danger:hover:not(:disabled) {
+  background: rgba(240, 68, 36, 0.14);
+  color: #ff8a73;
+}
+
+.app-menu-check {
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--intenza-yellow);
+  flex-shrink: 0;
+}
+
+.app-menu-label {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.app-menu-badge {
+  padding: 1px 5px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: rgba(255, 196, 0, 0.16);
+  color: var(--intenza-yellow);
+  border: 1px solid rgba(255, 196, 0, 0.35);
+}
+
+.app-menu-kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-left: 12px;
+}
+
+/* 5-Category Tool Rail inside PowerGrade Studio */
+.pg-right-tabs-5 {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 2px;
+  padding: 4px 6px 0;
+}
+
+.pg-right-tabs-5 .pg-right-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 7px 2px 8px;
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+  transition: color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.pg-right-tabs-5 .pg-right-tab::after {
+  content: '';
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--intenza-yellow);
+  transform: scaleX(0);
+  opacity: 0;
+  transition: transform 180ms var(--ease), opacity 150ms var(--ease);
+}
+
+.pg-right-tabs-5 .pg-right-tab.active::after {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+.pg-tab-dot {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--intenza-yellow);
+}
+
+.pg-tab-panel-anim {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: panelFadeSlide 160ms var(--ease) both;
+}
+
+/* Keyboard Shortcuts Modal */
+.intenza-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.64);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  animation: panelFadeSlide 140ms var(--ease) both;
+}
+
+.intenza-modal-card {
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  background: #131315;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: modalFadeScale 160ms var(--ease) both;
+}
+
+.intenza-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.intenza-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.intenza-modal-body {
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.shortcut-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-group-title {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.shortcut-desc {
+  color: var(--text-primary);
+}
+
+.shortcut-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--intenza-yellow);
+  white-space: nowrap;
+}
+
+/* Tactile micro-interactions (GPU-safe transform/opacity only) */
+.btn:active:not(:disabled),
+.seg-btn:active:not(:disabled),
+.nav-link:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-menu-dropdown,
+  .pg-tab-panel-anim,
+  .intenza-modal-backdrop,
+  .intenza-modal-card {
+    animation: none !important;
+  }
+  .btn,
+  .seg-btn,
+  .nav-link,
+  .app-menu-trigger,
+  .pg-right-tab,
+  .pg-right-tab::after {
+    transition: none !important;
+  }
+}
+
 .nav-links {
   display: inline-flex;
   align-items: center;

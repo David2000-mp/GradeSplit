@@ -5,6 +5,9 @@ import { usePrintFilmLut } from './components/usePrintFilmLut';
 import { VisorLightMatchBox } from './components/VisorLightMatchBox';
 import { ResolveIndicator } from './components/ResolveIndicator';
 import { IntenzaMark } from './components/IntenzaMark';
+import { AppMenuBar, AppMenuGroup } from './components/AppMenuBar';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import type { PowerGradeToolCategory } from './components/PowerGradeStudio';
 import {
   Copy,
   Download,
@@ -161,6 +164,8 @@ export default function App() {
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
   const [appVersion, setAppVersion] = useState<string>('3.2.1');
+  const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
+  const [studioCategoryReq, setStudioCategoryReq] = useState<{ tab: PowerGradeToolCategory; nonce: number } | null>(null);
   const [hotUpdateReady, setHotUpdateReady] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{
     latestVersion: string;
@@ -1661,6 +1666,236 @@ export default function App() {
   );
 
   const canExport = Boolean(refStill || finalStill);
+  const openStudioCategory = useCallback((tab: PowerGradeToolCategory) => {
+    setWorkspaceView('powergrade');
+    setZenMode(false);
+    setStudioCategoryReq((prev) => ({ tab, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
+
+  const handleCheckUpdatesClick = useCallback(async () => {
+    const res = await window.electronAPI?.checkForUpdates?.();
+    if (!res) return;
+    if (res.updateAvailable) {
+      showToast({ message: `Nueva versión v${res.latestVersion} disponible.`, type: 'info' });
+    } else if (res.status === 'error') {
+      showToast({ message: `No se pudo comprobar GitHub: ${res.error || 'sin conexión'}`, type: 'error' });
+    } else {
+      showToast({ message: `INTENZA Color v${res.currentVersion} está actualizado.`, type: 'success' });
+    }
+  }, [showToast]);
+
+  const handleLaunchOfxClick = useCallback(async () => {
+    const res = await window.electronAPI?.launchOfxInstaller?.();
+    if (res?.ok) {
+      showToast({ message: 'Abriendo instalador de GradeSplitFilm OFX para DaVinci Resolve...', type: 'info' });
+    } else if (res?.error) {
+      showToast({ message: res.error, type: 'error' });
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    const onHelpKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShowShortcutsModal((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onHelpKey);
+    return () => window.removeEventListener('keydown', onHelpKey);
+  }, []);
+
+  const appMenus: AppMenuGroup[] = useMemo(
+    () => [
+      {
+        id: 'file',
+        label: 'Archivo',
+        items: [
+          { id: 'load-ref', label: 'Cargar Referencia…', onSelect: () => handleBrowseSlot('ref') },
+          { id: 'load-final', label: 'Cargar Final / Clip…', onSelect: () => handleBrowseSlot('final') },
+          { id: 'load-ref-folder', label: 'Cargar carpeta de referencias…', onSelect: () => void handleLoadRefFolder() },
+          { type: 'separator', id: 'sep-f1' },
+          { id: 'open-proj', label: 'Abrir proyecto (.gradesplit)…', onSelect: () => void handleOpenProject() },
+          { id: 'save-proj', label: 'Guardar proyecto…', onSelect: () => void handleSaveProject() },
+          { type: 'separator', id: 'sep-f2' },
+          { id: 'load-lut', label: 'Cargar LUT externa (.cube)…', onSelect: () => void handleLoadExternalLut() },
+          { id: 'pick-lut-dir', label: 'Configurar carpeta LUTs DaVinci…', onSelect: () => void handlePickDaVinciLutDir() },
+          { type: 'separator', id: 'sep-f3' },
+          {
+            id: 'export-comp',
+            label: 'Exportar comparativa',
+            disabled: !canExport || isExporting,
+            onSelect: () => void handleExport(),
+          },
+          {
+            id: 'export-webm',
+            label: 'Exportar video Wipe animado (.webm)',
+            disabled: !canExport || videoProgress !== null,
+            onSelect: () => void handleExportVideoWipe(),
+          },
+        ],
+      },
+      {
+        id: 'edit',
+        label: 'Edición',
+        items: [
+          {
+            id: 'copy-comp',
+            label: 'Copiar comparativa PNG',
+            shortcut: 'Ctrl+C',
+            disabled: !canExport,
+            onSelect: () => void handleCopyClipboard(),
+          },
+          {
+            id: 'swap-slots',
+            label: 'Intercambiar Referencia ↔ Final',
+            disabled: !refStill && !finalStill,
+            onSelect: () => {
+              setRefStill(finalStill);
+              setFinalStill(refStill);
+            },
+          },
+          {
+            id: 'clear-roi',
+            label: 'Limpiar selección ROI',
+            disabled: !roi,
+            onSelect: () => setRoi(null),
+          },
+          { type: 'separator', id: 'sep-e1' },
+          {
+            id: 'clear-session',
+            label: 'Vaciar galería y sesión',
+            danger: true,
+            disabled: gallery.length === 0 && !refStill && !finalStill,
+            onSelect: () => {
+              setGallery([]);
+              setBatchRefs([]);
+              setBatchClips([]);
+              setRefStill(null);
+              setFinalStill(null);
+              setPreviewLutActive(false);
+              setExternalLut(null);
+              setRoi(null);
+              showToast({ message: 'Galería y sesión vaciadas.', type: 'info' }, 2500);
+            },
+          },
+        ],
+      },
+      {
+        id: 'tools',
+        label: 'Herramientas',
+        items: [
+          { type: 'label', id: 'lbl-spaces', label: 'Espacios de trabajo' },
+          { id: 'ws-viewer', label: 'Visor de Comparativas', checked: workspaceView === 'viewer', onSelect: () => setWorkspaceView('viewer') },
+          { id: 'ws-batch', label: 'Procesamiento por Lote', checked: workspaceView === 'batch', onSelect: () => setWorkspaceView('batch') },
+          { id: 'ws-pg', label: 'PowerGrade Studio', checked: workspaceView === 'powergrade', onSelect: () => setWorkspaceView('powergrade') },
+          { type: 'separator', id: 'sep-t1' },
+          { type: 'label', id: 'lbl-pg-cats', label: 'Categorías de Color (PowerGrade)' },
+          { id: 'cat-match', label: 'Match & Forensics (OKLab)', onSelect: () => openStudioCategory('match') },
+          { id: 'cat-color', label: 'Luz, Primarias y Ruedas HDR', onSelect: () => openStudioCategory('color') },
+          { id: 'cat-curves', label: 'Curvas Tonales y 6 Colores HSL', onSelect: () => openStudioCategory('curves') },
+          { id: 'cat-film', label: 'Film Engine (14 perfiles .gsfilm)', onSelect: () => openStudioCategory('film') },
+          { id: 'cat-optics', label: 'Óptica GPU (Grano, Halation, Bloom)', onSelect: () => openStudioCategory('optics') },
+        ],
+      },
+      {
+        id: 'view',
+        label: 'Vista',
+        items: [
+          { id: 'v-left', label: 'Panel izquierdo (Stills)', checked: showLeftPanel && !zenMode, onSelect: () => { setZenMode(false); setShowLeftPanel((v) => !v); } },
+          { id: 'v-right', label: 'Inspector derecho', checked: showRightPanel && !zenMode, onSelect: () => { setZenMode(false); setShowRightPanel((v) => !v); } },
+          { id: 'v-zen', label: 'Modo Cine (sin paneles)', shortcut: 'Tab', checked: zenMode, onSelect: () => setZenMode((v) => !v) },
+          { type: 'separator', id: 'sep-v1' },
+          { type: 'label', id: 'lbl-qc', label: 'Control de calidad (Visor)' },
+          { id: 'v-scopes', label: 'Scopes DaVinci (Parade / Waveform)', shortcut: 'S', checked: showScopes, onSelect: () => { setWorkspaceView('viewer'); setShowScopes((v) => !v); } },
+          { id: 'v-false', label: 'False Color (IRE)', shortcut: 'F', checked: qcViewMode === 'false-color', onSelect: () => { setWorkspaceView('viewer'); setQcViewMode((m) => (m === 'false-color' ? 'normal' : 'false-color')); } },
+          { id: 'v-mono', label: 'Monocromo (Luminancia)', shortcut: 'M', checked: qcViewMode === 'mono', onSelect: () => { setWorkspaceView('viewer'); setQcViewMode((m) => (m === 'mono' ? 'normal' : 'mono')); } },
+          { id: 'v-clip', label: 'Avisos de Recorte (Clipping)', checked: showClipping, onSelect: () => { setWorkspaceView('viewer'); setShowClipping((v) => !v); } },
+          { id: 'v-probe', label: 'Sonda de color (Cuentagotas)', checked: probeEnabled, onSelect: () => { setWorkspaceView('viewer'); setProbeEnabled((v) => !v); } },
+          { type: 'separator', id: 'sep-v2' },
+          { type: 'label', id: 'lbl-mode', label: 'Modo de comparación' },
+          ...MODE_ITEMS.map((item) => ({
+            id: `mode-${item.mode}`,
+            label: item.label,
+            checked: workspaceView === 'viewer' && config.mode === item.mode,
+            onSelect: () => {
+              setWorkspaceView('viewer');
+              updateConfig({ mode: item.mode });
+            },
+          })),
+        ],
+      },
+      {
+        id: 'resolve',
+        label: 'Resolve',
+        items: [
+          { id: 'r-follow', label: 'Seguir clip activo en DaVinci Resolve', checked: followResolve, onSelect: () => setFollowResolve((v) => !v) },
+          { id: 'r-pull-ref', label: 'Capturar cuadro actual como Referencia', onSelect: () => void handlePullResolveFrame('ref') },
+          { id: 'r-pull-final', label: 'Capturar cuadro actual como Final', onSelect: () => void handlePullResolveFrame('final') },
+          { type: 'separator', id: 'sep-r1' },
+          {
+            id: 'r-ofx',
+            label: ofxStatus?.installed
+              ? `Instalar / Actualizar Plugin OFX (v${ofxStatus.bundledVersion})`
+              : 'Instalar Plugin GradeSplitFilm OFX…',
+            badge: ofxStatus?.needsUpdate ? 'Nuevo' : undefined,
+            onSelect: () => void handleLaunchOfxClick(),
+          },
+        ],
+      },
+      {
+        id: 'help',
+        label: 'Ayuda',
+        items: [
+          { id: 'h-shortcuts', label: 'Atajos de teclado…', shortcut: '?', onSelect: () => setShowShortcutsModal(true) },
+          { id: 'h-demo', label: 'Cargar imágenes de demostración', onSelect: () => handleLoadDemo() },
+          { type: 'separator', id: 'sep-h1' },
+          { id: 'h-update', label: `Buscar actualizaciones (v${appVersion})…`, onSelect: () => void handleCheckUpdatesClick() },
+        ],
+      },
+    ],
+    [
+      appVersion,
+      canExport,
+      config.mode,
+      finalStill,
+      followResolve,
+      gallery.length,
+      handleBrowseSlot,
+      handleCheckUpdatesClick,
+      handleCopyClipboard,
+      handleExport,
+      handleExportVideoWipe,
+      handleLaunchOfxClick,
+      handleLoadDemo,
+      handleLoadExternalLut,
+      handleLoadRefFolder,
+      handleOpenProject,
+      handlePickDaVinciLutDir,
+      handlePullResolveFrame,
+      handleSaveProject,
+      isExporting,
+      ofxStatus,
+      openStudioCategory,
+      probeEnabled,
+      qcViewMode,
+      refStill,
+      roi,
+      showClipping,
+      showLeftPanel,
+      showRightPanel,
+      showScopes,
+      showToast,
+      updateConfig,
+      videoProgress,
+      workspaceView,
+      zenMode,
+    ]
+  );
+
   const leftVisible = showLeftPanel && !zenMode;
   const rightVisible = showRightPanel && !zenMode;
 
@@ -1729,6 +1964,9 @@ export default function App() {
           e.target.value = '';
         }}
       />
+
+      {/* Professional Top Categorized Menu Bar (hidden in Zen/Cinema mode) */}
+      {!zenMode && <AppMenuBar menus={appMenus} />}
 
       {/* Ultra-Clean Topbar: Clear Modes + PowerGrade Front-and-Center */}
       <header className="topbar">
@@ -1948,6 +2186,7 @@ export default function App() {
               onDropFilesAsRef={(files) => handleLoadFilesForSlot('ref', files)}
               onExportPowerGrade={handleExportPowerGrade}
               onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
+              requestedCategory={studioCategoryReq}
             />
           </Suspense>
         ) : (
@@ -2215,6 +2454,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <ShortcutsModal open={showShortcutsModal} onClose={() => setShowShortcutsModal(false)} />
 
       {toast && (
         <div className={`toast ${toast.type}`}>

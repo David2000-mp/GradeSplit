@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  Aperture,
   Bookmark,
   BookmarkPlus,
   Check,
@@ -21,6 +22,7 @@ import {
   Play,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
@@ -125,6 +127,7 @@ import {
   DEFAULT_HDR_ZONES,
   DEFAULT_THREE_WAY_WHEELS,
   HdrZoneWheelsState,
+  isHdrZonesIdentity,
 } from './ColorWheelsMini';
 import {
   DEFAULT_TONE_CURVE,
@@ -174,12 +177,15 @@ interface PowerGradeStudioProps {
     cubeText: string;
     directToDaVinci: boolean;
   }) => void;
+  requestedCategory?: { tab: PowerGradeToolCategory; nonce: number } | null;
 }
+
+export type PowerGradeToolCategory = 'match' | 'color' | 'curves' | 'film' | 'optics';
 
 type StageCompareView = 'before-after' | 'ref-after' | 'after-only';
 type LutCategoryFilter = 'favs' | 'film' | 'creative' | 'igualar' | 'conversion' | 'all';
 type LookSlotKey = 'A' | 'B' | 'C';
-type RightLabTab = 'match' | 'color' | 'film' | 'optics';
+type RightLabTab = PowerGradeToolCategory;
 
 interface LookSnapshot {
   sourceMode: PowerGradeSourceMode;
@@ -264,10 +270,17 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   onDropFilesAsRef,
   onExportPowerGrade,
   onSaveMasterCubeOnly,
+  requestedCategory,
 }) => {
   const [clipId, setClipId] = useState<string>(initialClipStill?.id ?? gallery[0]?.id ?? '');
   const [refId, setRefId] = useState<string>(initialRefStill?.id ?? '');
-  const [rightTab, setRightTab] = useState<RightLabTab>('match');
+  const [rightTab, setRightTab] = useState<RightLabTab>(requestedCategory?.tab ?? 'match');
+
+  useEffect(() => {
+    if (requestedCategory?.tab) {
+      setRightTab(requestedCategory.tab);
+    }
+  }, [requestedCategory]);
   const [refSortMode, setRefSortMode] = useState<'affinity' | 'name'>('affinity');
   const [achievableById, setAchievableById] = useState<Record<string, number>>({});
   const [showTools, setShowTools] = useState(false);
@@ -3062,10 +3075,10 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                       setRightTab('film');
                     } else if (node.id === 'splittone' || node.id === 'looklut') {
                       setRightTab('match');
+                    } else if (node.id === 'curve' || node.id === 'hues') {
+                      setRightTab('curves');
                     } else {
                       setRightTab('color');
-                      if (node.id === 'curve') setOpenCurve(true);
-                      if (node.id === 'hues') setOpenHues(true);
                     }
                   }}
                 >
@@ -3104,28 +3117,36 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         </div>
       </section>
 
-      {/* RIGHT PANEL: Clean 4-Tab Studio (Match · Color/HDR · Film · Óptica) */}
+      {/* RIGHT PANEL: Categorized 5-Tool Studio Rail (Match · Luz · Curvas/HSL · Film · Óptica) */}
       <aside className="pg-right">
-        <div className="pg-right-tabs">
+        <div className="pg-right-tabs pg-right-tabs-5" role="tablist" aria-label="Categorías de herramientas">
           {(
             [
-              ['match', 'Match'],
-              ['color', 'Color / HDR'],
-              ['film', filmLabActive ? 'Film ●' : 'Film'],
-              ['optics', filmTexActive ? 'Óptica ●' : 'Óptica'],
+              { id: 'match', lbl: 'Match', Icon: Sparkles, activeDot: false },
+              { id: 'color', lbl: 'Luz', Icon: SlidersHorizontal, activeDot: !isHdrZonesIdentity(hdrZones) || primary.exposure !== 0 || primary.contrast !== 0 || primary.temp !== 0 || primary.tint !== 0 || primary.saturation !== 0 },
+              { id: 'curves', lbl: 'Curvas', Icon: Activity, activeDot: curveEdited || huesEdited },
+              { id: 'film', lbl: 'Film', Icon: Film, activeDot: filmLabActive },
+              { id: 'optics', lbl: 'Óptica', Icon: Aperture, activeDot: filmTexActive },
             ] as const
-          ).map(([id, lbl]) => (
+          ).map(({ id, lbl, Icon, activeDot }) => (
             <button
               key={id}
+              type="button"
+              role="tab"
+              aria-selected={rightTab === id}
               className={`pg-right-tab ${rightTab === id ? 'active' : ''}`}
               onClick={() => setRightTab(id)}
+              title={`Categoría: ${lbl}`}
             >
-              {lbl}
+              <Icon size={12} />
+              <span>{lbl}</span>
+              {activeDot && <span className="pg-tab-dot" aria-hidden="true" />}
             </button>
           ))}
         </div>
 
         <div className="pg-right-scroll">
+          <div key={rightTab} className="pg-tab-panel-anim">
           {rightTab === 'match' && (
             <MatchForensicsPanel
               scorecard={liveScorecard}
@@ -3383,52 +3404,46 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                 ))}
               </div>
 
-              {/* Interactive Tone Curve */}
+              {/* Interactive Tone Curve & 6-Color HSL now live cleanly in the dedicated 'Curvas' category */}
+            </>
+          )}
+
+          {rightTab === 'curves' && (
+            <>
               <div className="pg-section">
-                <button className="pg-acc-btn" onClick={() => setOpenCurve((v) => !v)}>
+                <div className="pg-sec-head">
                   <span>Curva Tonal (5 pts) {curveEdited && <em className="pg-dot-ind">●</em>}</span>
-                  <ChevronDown size={12} style={{ transform: openCurve ? 'rotate(180deg)' : 'none' }} />
-                </button>
-                {openCurve && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                    <ToneCurveEditor
-                      value={toneCurve}
-                      onChange={(pts) => {
-                        setToneCurve(pts);
-                        setDisabledNodes((p) => ({ ...p, curve: false }));
-                      }}
-                    />
-                    {curveEdited && (
-                      <button className="text-link" style={{ alignSelf: 'flex-end' }} onClick={() => setToneCurve(DEFAULT_TONE_CURVE)}>
-                        Restablecer curva
-                      </button>
-                    )}
-                  </div>
-                )}
+                  {curveEdited && (
+                    <button className="text-link" onClick={() => setToneCurve(DEFAULT_TONE_CURVE)}>
+                      <RotateCcw size={10} style={{ verticalAlign: -1 }} /> Reset
+                    </button>
+                  )}
+                </div>
+                <ToneCurveEditor
+                  value={toneCurve}
+                  onChange={(pts) => {
+                    setToneCurve(pts);
+                    setDisabledNodes((p) => ({ ...p, curve: false }));
+                  }}
+                />
               </div>
 
-              {/* 6-Color Hue vs Hue / Sat */}
               <div className="pg-section">
-                <button className="pg-acc-btn" onClick={() => setOpenHues((v) => !v)}>
-                  <span>6 Colores (Hue / Sat) {huesEdited && <em className="pg-dot-ind">●</em>}</span>
-                  <ChevronDown size={12} style={{ transform: openHues ? 'rotate(180deg)' : 'none' }} />
-                </button>
-                {openHues && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                    <HueVectorsMini
-                      value={sixColorHues}
-                      onChange={(h) => {
-                        setSixColorHues(h);
-                        setDisabledNodes((p) => ({ ...p, hues: false }));
-                      }}
-                    />
-                    {huesEdited && (
-                      <button className="text-link" style={{ alignSelf: 'flex-end' }} onClick={() => setSixColorHues(DEFAULT_SIX_COLOR_HUES)}>
-                        Restablecer 6 colores
-                      </button>
-                    )}
-                  </div>
-                )}
+                <div className="pg-sec-head">
+                  <span>6 Colores HSL (Hue / Sat / Lum) {huesEdited && <em className="pg-dot-ind">●</em>}</span>
+                  {huesEdited && (
+                    <button className="text-link" onClick={() => setSixColorHues(DEFAULT_SIX_COLOR_HUES)}>
+                      <RotateCcw size={10} style={{ verticalAlign: -1 }} /> Reset
+                    </button>
+                  )}
+                </div>
+                <HueVectorsMini
+                  value={sixColorHues}
+                  onChange={(h) => {
+                    setSixColorHues(h);
+                    setDisabledNodes((p) => ({ ...p, hues: false }));
+                  }}
+                />
               </div>
             </>
           )}
@@ -3477,6 +3492,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           {rightTab === 'optics' && (
             <OpticalEffectsTab ft={filmTexture} onChange={setFilmTexture} />
           )}
+          </div>
         </div>
 
         {/* Bottom Sticky Export Footer */}
