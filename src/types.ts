@@ -88,6 +88,7 @@ export interface RawDevelopParams {
   denoiseThreshold: number; // 0 .. 600 (raw-domain wavelet denoise)
   cropMode: 'camera' | 'full'; // camera=respect camera aspect crop (e.g. 6000x3376), full=full sensor
   qualityMode: 'fast' | 'full'; // fast=half-size 16-bit (~300ms), full=native sensor 16-bit
+  linearOutput?: boolean; // Stage C: true = decode linear 16-bit from LibRaw (preserves highlight/wide-gamut headroom)
 }
 
 export interface LoadedStill {
@@ -480,6 +481,8 @@ export interface ElectronAPI {
     height?: number;
     bps?: number;
     rgb16Bytes?: Uint8Array;
+    inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+    inputLinear?: boolean;
     decodeMs?: number;
     halfSize?: boolean;
     error?: string;

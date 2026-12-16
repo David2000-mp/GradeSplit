@@ -2225,6 +2225,7 @@ ipcMain.handle(
         denoiseThreshold: number;
         cropMode?: 'camera' | 'full';
         qualityMode: 'fast' | 'full';
+        linearOutput?: boolean;
       };
     }
   ) => {
@@ -2267,7 +2268,7 @@ ipcMain.handle(
       '--output-space',
       params.outputSpace || 'srgb',
       '--gamma',
-      'srgb',
+      params.linearOutput ? 'linear' : 'srgb',
       '--denoise',
       String(params.denoiseThreshold ?? 0),
       '--crop-mode',
@@ -2329,6 +2330,8 @@ ipcMain.handle(
         height,
         bps,
         rgb16Bytes,
+        inputColorSpace: params.outputSpace || 'srgb',
+        inputLinear: Boolean(params.linearOutput),
         decodeMs: Number(res.decodeMs) || 0,
         halfSize: Boolean(res.halfSize),
       };

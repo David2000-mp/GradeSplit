@@ -8,6 +8,7 @@ import {
   developPhotoBuffer,
   PhotoColorSpace,
   PhotoDevelopState,
+  PhotoInputColorSpace,
 } from './photoDevelopEngine';
 
 export interface PhotoTileWorkerRequest {
@@ -20,8 +21,12 @@ export interface PhotoTileWorkerRequest {
   rgb16?: ArrayBuffer;
   develop: PhotoDevelopState;
   colorSpace: PhotoColorSpace;
+  inputColorSpace?: PhotoInputColorSpace;
+  inputLinear?: boolean;
   include16BitRgb: boolean;
   refMaxEdge: number;
+  lookLutSize?: number;
+  lookLutData?: ArrayBuffer;
 }
 
 export interface PhotoTileWorkerResponse {
@@ -36,6 +41,11 @@ self.onmessage = (ev: MessageEvent<PhotoTileWorkerRequest>) => {
   const rgbaIn = req.rgba ? new Uint8ClampedArray(req.rgba) : undefined;
   const rgb16In = req.rgb16 ? new Uint16Array(req.rgb16) : undefined;
 
+  const lookLut =
+    req.lookLutSize && req.lookLutData
+      ? { size: req.lookLutSize, data: new Float32Array(req.lookLutData) }
+      : null;
+
   const fullTile = developPhotoBuffer({
     rgba: rgbaIn,
     rgb16: rgb16In,
@@ -43,8 +53,11 @@ self.onmessage = (ev: MessageEvent<PhotoTileWorkerRequest>) => {
     height: req.tileHeight,
     develop: req.develop,
     colorSpace: req.colorSpace,
+    inputColorSpace: req.inputColorSpace,
+    inputLinear: req.inputLinear,
     include16BitRgb: req.include16BitRgb,
     refMaxEdge: req.refMaxEdge,
+    lookLut,
   });
 
   // Extract only the exact seam-free interior rows (discarding overlap halo)

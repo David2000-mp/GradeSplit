@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -10,6 +11,8 @@ import {
   Crop,
   Download,
   Eye,
+  Film,
+  FolderOpen,
   FolderPlus,
   Hand,
   History,
@@ -28,7 +31,15 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { LoadedStill, RawDevelopParams } from '../types';
+import { LoadedStill, LocalLutItem, RawDevelopParams } from '../types';
+import type { CompiledLut3D } from '../engine/lutGenerator';
+import {
+  DEFAULT_PHOTO_LOOK,
+  getPhotoFilmCatalog,
+  isPhotoLookIdentity,
+  parseAndAuditPhotoCubeLut,
+  PhotoLookState,
+} from '../engine/photoLookEngine';
 import { solveWhiteBalanceFromRgb } from '../engine/colorSpaceEngine';
 import {
   bytesToRgb16,
@@ -269,7 +280,18 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [rawDecodeMsByPhotoId, setRawDecodeMsByPhotoId] = useState<Record<string, number>>({});
   const [rawBufferVersion, setRawBufferVersion] = useState(0);
   const rawBufferCacheRef = useRef<
-    Map<string, { rgb16: Uint16Array; width: number; height: number; key: string; qualityMode: 'fast' | 'full' }>
+    Map<
+      string,
+      {
+        rgb16: Uint16Array;
+        width: number;
+        height: number;
+        key: string;
+        qualityMode: 'fast' | 'full';
+        inputColorSpace: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+        inputLinear: boolean;
+      }
+    >
   >(new Map());
   const rawReqSeqRef = useRef(0);
 
@@ -285,6 +307,14 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [wbPickMode, setWbPickMode] = useState(false);
   const [hoverPreset, setHoverPreset] = useState<PhotoPreset | null>(null);
   const [sidecarSavedByPhotoId, setSidecarSavedByPhotoId] = useState<Record<string, boolean>>({});
+  // Stage D: Photographic Look Layer (14 Film Engine/Print profiles + PC/External .cube LUTs + Log-LUT guard)
+  const filmCatalog = useMemo(() => getPhotoFilmCatalog(), []);
+  const cubeLutsByKeyRef = useRef<Map<string, { lut: CompiledLut3D; warning: string | null }>>(new Map());
+  const [cubeLutVersion, setCubeLutVersion] = useState(0);
+  const [localPcLuts, setLocalPcLuts] = useState<LocalLutItem[]>([]);
+  const [localLutSearch, setLocalLutSearch] = useState('');
+  const [scanningLocalLuts, setScanningLocalLuts] = useState(false);
+  const cubeFileInputRef = useRef<HTMLInputElement>(null);
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
   const [stageDragOver, setStageDragOver] = useState(false);
@@ -393,6 +423,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     const effectiveParams: RawDevelopParams = {
       ...activeRawParams,
       qualityMode: rawViewMode === 'full' ? 'full' : 'fast',
+      linearOutput: true,
     };
     const cacheKey = `${activePhoto.id}|${JSON.stringify(effectiveParams)}`;
     const existing = rawBufferCacheRef.current.get(activePhoto.id);
@@ -422,6 +453,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             height: res.height,
             key: cacheKey,
             qualityMode: effectiveParams.qualityMode,
+            inputColorSpace: res.inputColorSpace ?? effectiveParams.outputSpace ?? 'srgb',
+            inputLinear: res.inputLinear ?? true,
           });
           if (res.meta) {
             setRawMetaByPhotoId((prev) => ({ ...prev, [activePhoto.id]: res.meta! }));
@@ -468,6 +501,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         const params: RawDevelopParams = {
           ...cloneRawDevelopParams(nbDev.raw),
           qualityMode: 'fast',
+          linearOutput: true,
         };
         const cacheKey = `${nb.id}|${JSON.stringify(params)}`;
         const existing = rawBufferCacheRef.current.get(nb.id);
@@ -492,6 +526,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               height: res.height,
               key: cacheKey,
               qualityMode: 'fast',
+              inputColorSpace: res.inputColorSpace ?? params.outputSpace ?? 'srgb',
+              inputLinear: res.inputLinear ?? true,
             });
             if (res.meta) {
               setRawMetaByPhotoId((prev) => ({ ...prev, [nb.id]: res.meta! }));
@@ -1134,6 +1170,165 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     [activeCrop, activePhoto, updateCrop]
   );
 
+  // Stage D: Look Layer helpers (Film Engine 14 profiles + .cube LUTs with Log-LUT warning + sidecar auto-recovery)
+  const activeLook: PhotoLookState = useMemo(
+    () => ({ ...DEFAULT_PHOTO_LOOK, ...(activeDevelop.look ?? {}) }),
+    [activeDevelop.look]
+  );
+
+  const activeCubeKey = activeLook.kind === 'cube' ? (activeLook.cubePath || activeLook.cubeName || '') : '';
+  const activeCubeEntry = useMemo(() => {
+    void cubeLutVersion;
+    return activeCubeKey ? cubeLutsByKeyRef.current.get(activeCubeKey) ?? null : null;
+  }, [activeCubeKey, cubeLutVersion]);
+
+  // Auto-load saved .cube LUT from disk when reopening a photo via sidecar `.intenza.json` or `.gradesplit` project
+  useEffect(() => {
+    if (activeLook.kind !== 'cube' || !activeLook.cubePath) return;
+    if (cubeLutsByKeyRef.current.has(activeLook.cubePath)) return;
+    if (!window.electronAPI?.readLutTextByPath) return;
+    let cancelled = false;
+    void window.electronAPI.readLutTextByPath(activeLook.cubePath).then((res) => {
+      if (cancelled || !res?.content) return;
+      try {
+        const audited = parseAndAuditPhotoCubeLut(res.content, { name: res.name, relPath: res.filePath });
+        cubeLutsByKeyRef.current.set(activeLook.cubePath!, {
+          lut: audited.lut,
+          warning: audited.warningMessage,
+        });
+        setCubeLutVersion((v) => v + 1);
+      } catch {
+        // ignore missing/corrupt external LUT
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLook.kind, activeLook.cubePath]);
+
+  const ensureCubeLutLoaded = useCallback(async (look?: PhotoLookState | null): Promise<CompiledLut3D | null> => {
+    if (!look || look.kind !== 'cube') return null;
+    const key = look.cubePath || look.cubeName || '';
+    if (!key) return null;
+    const cached = cubeLutsByKeyRef.current.get(key);
+    if (cached) return cached.lut;
+    if (!look.cubePath || !window.electronAPI?.readLutTextByPath) return null;
+    try {
+      const res = await window.electronAPI.readLutTextByPath(look.cubePath);
+      if (!res?.content) return null;
+      const audited = parseAndAuditPhotoCubeLut(res.content, { name: res.name, relPath: res.filePath });
+      cubeLutsByKeyRef.current.set(look.cubePath, {
+        lut: audited.lut,
+        warning: audited.warningMessage,
+      });
+      setCubeLutVersion((v) => v + 1);
+      return audited.lut;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const updateLook = useCallback(
+    (patch: Partial<PhotoLookState>, label?: string) => {
+      if (label) nextHistoryLabelRef.current = { label };
+      setActiveDevelop((prev) => {
+        const cur: PhotoLookState = { ...DEFAULT_PHOTO_LOOK, ...(prev.look ?? {}) };
+        return { ...prev, look: { ...cur, ...patch } };
+      });
+    },
+    [setActiveDevelop]
+  );
+
+  const applyParsedCubeLut = useCallback(
+    (content: string, name: string, filePath?: string) => {
+      try {
+        const audited = parseAndAuditPhotoCubeLut(content, { name, relPath: filePath });
+        const key = filePath || audited.title || name;
+        cubeLutsByKeyRef.current.set(key, { lut: audited.lut, warning: audited.warningMessage });
+        setCubeLutVersion((v) => v + 1);
+        updateLook(
+          {
+            kind: 'cube',
+            cubeName: audited.title || name,
+            cubePath: filePath,
+            intensity: activeLook.kind === 'cube' ? activeLook.intensity : 65,
+          },
+          `Look LUT: ${audited.title || name}`
+        );
+        if (audited.isLogOrDwgWarning) {
+          onNotify?.(
+            `LUT "${audited.title || name}" cargada con aviso: parece diseñada para video Log/DWG.`,
+            'info'
+          );
+        } else {
+          onNotify?.(`LUT "${audited.title || name}" (${audited.lut.size}³) aplicada como Look.`, 'success');
+        }
+      } catch (err) {
+        onNotify?.(err instanceof Error ? err.message : 'No se pudo leer el archivo .cube.', 'error');
+      }
+    },
+    [activeLook.intensity, activeLook.kind, onNotify, updateLook]
+  );
+
+  const handleBrowseCubeLut = useCallback(async () => {
+    if (window.electronAPI?.openCubeLutDialog) {
+      const picked = await window.electronAPI.openCubeLutDialog();
+      if (picked?.content) {
+        applyParsedCubeLut(picked.content, picked.name, picked.filePath);
+      }
+      return;
+    }
+    cubeFileInputRef.current?.click();
+  }, [applyParsedCubeLut]);
+
+  const handleScanLocalPcLuts = useCallback(async () => {
+    if (!window.electronAPI?.scanLocalLuts || scanningLocalLuts) return;
+    setScanningLocalLuts(true);
+    try {
+      const lib = await window.electronAPI.scanLocalLuts();
+      setLocalPcLuts(lib?.items ?? []);
+      if ((lib?.items?.length ?? 0) === 0) {
+        onNotify?.('No se encontraron archivos .cube en las carpetas locales de LUTs.', 'info');
+      }
+    } catch {
+      onNotify?.('No se pudieron escanear las LUTs locales de la PC.', 'error');
+    } finally {
+      setScanningLocalLuts(false);
+    }
+  }, [onNotify, scanningLocalLuts]);
+
+  const handleSelectLocalPcLut = useCallback(
+    async (entry: LocalLutItem) => {
+      if (!window.electronAPI?.readLutTextByPath) return;
+      const cached = cubeLutsByKeyRef.current.get(entry.filePath);
+      if (cached) {
+        updateLook(
+          {
+            kind: 'cube',
+            cubeName: entry.name,
+            cubePath: entry.filePath,
+            intensity: activeLook.kind === 'cube' ? activeLook.intensity : 65,
+          },
+          `Look LUT: ${entry.name}`
+        );
+        return;
+      }
+      const res = await window.electronAPI.readLutTextByPath(entry.filePath);
+      if (res?.content) {
+        applyParsedCubeLut(res.content, entry.name, entry.filePath);
+      }
+    },
+    [activeLook.intensity, activeLook.kind, applyParsedCubeLut, updateLook]
+  );
+
+  const filteredLocalPcLuts = useMemo(() => {
+    const q = localLutSearch.trim().toLowerCase();
+    const list = q
+      ? localPcLuts.filter((l) => l.name.toLowerCase().includes(q) || l.pack.toLowerCase().includes(q))
+      : localPcLuts;
+    return list.slice(0, 120);
+  }, [localLutSearch, localPcLuts]);
+
   // Pack A (Fase A4): Effective preview state supports Preset Hover Preview without mutating activeDevelop or Undo!
   const effectivePreviewDevelop = useMemo(() => {
     if (!hoverPreset) return activeDevelop;
@@ -1174,6 +1369,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         raw16Override: rawOverride,
         develop: effectivePreviewDevelop,
         compareDevelopA: compareStateA,
+        lookLut: activeCubeEntry?.lut ?? null,
         compareMode,
         splitPos,
         bypassOriginal: holdOriginal,
@@ -1188,6 +1384,9 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         width: rawOverride.width,
         height: rawOverride.height,
         develop: holdOriginal ? DEFAULT_PHOTO_DEVELOP : effectivePreviewDevelop,
+        inputColorSpace: rawOverride.inputColorSpace,
+        inputLinear: rawOverride.inputLinear,
+        lookLut: activeCubeEntry?.lut ?? null,
       });
       if (canvas.width !== rawOverride.width || canvas.height !== rawOverride.height) {
         canvas.width = rawOverride.width;
@@ -1211,9 +1410,15 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     ctx.drawImage(activePhoto.source, 0, 0, w, h);
     if (holdOriginal) return;
     const img = ctx.getImageData(0, 0, w, h);
-    const out = developPhotoBuffer({ rgba: img.data, width: w, height: h, develop: effectivePreviewDevelop });
+    const out = developPhotoBuffer({
+      rgba: img.data,
+      width: w,
+      height: h,
+      develop: effectivePreviewDevelop,
+      lookLut: activeCubeEntry?.lut ?? null,
+    });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(out.rgba8), w, h), 0, 0);
-  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion]);
+  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion, activeCubeEntry]);
 
   // Preset Handlers (preserves existing crop/rotation just like Lightroom!)
   const handleApplyPresetToCurrent = useCallback(
@@ -1363,18 +1568,31 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       try {
         if (exportModalMode === 'single') {
           if (!activePhoto) return;
-          let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
+          let rawFullInput: {
+            rgb16: Uint16Array;
+            width: number;
+            height: number;
+            inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+            inputLinear?: boolean;
+          } | null = null;
           if (activePhoto.isRaw && activePhoto.filePath && window.electronAPI?.rawDevelopFile) {
             const cached = rawBufferCacheRef.current.get(activePhoto.id);
             const fullParams: RawDevelopParams = {
               ...cloneRawDevelopParams(activeDevelop.raw),
               qualityMode: 'full',
+              linearOutput: true,
             };
             const fullKey = `${activePhoto.id}|${JSON.stringify(fullParams)}`;
             if (cached && cached.key === fullKey && cached.qualityMode === 'full') {
-              rawFullInput = { rgb16: cached.rgb16, width: cached.width, height: cached.height };
+              rawFullInput = {
+                rgb16: cached.rgb16,
+                width: cached.width,
+                height: cached.height,
+                inputColorSpace: cached.inputColorSpace,
+                inputLinear: cached.inputLinear,
+              };
             } else {
-              setExportProgressText(`Decodificando RAW 16-bit a resolución nativa (${activePhoto.name})…`);
+              setExportProgressText(`Decodificando RAW 16-bit lineal a resolución nativa (${activePhoto.name})…`);
               setExportPct(20);
               const devRes = await window.electronAPI.rawDevelopFile({
                 filePath: activePhoto.filePath,
@@ -1387,6 +1605,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 rgb16: bytesToRgb16(devRes.rgb16Bytes),
                 width: devRes.width,
                 height: devRes.height,
+                inputColorSpace: devRes.inputColorSpace ?? fullParams.outputSpace ?? 'srgb',
+                inputLinear: devRes.inputLinear ?? true,
               };
             }
           }
@@ -1398,12 +1618,14 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             if (raw?.buffer) origBytes = raw.buffer;
           }
           setExportPct(35);
+          const singleLookLut = activeCubeEntry?.lut ?? (await ensureCubeLutLoaded(activeDevelop.look));
           const result = await exportDevelopedPhotoBytes({
             still: activePhoto,
             develop: activeDevelop,
             settings,
             originalFileBytes: origBytes,
             rgb16Input: rawFullInput,
+            lookLut: singleLookLut,
             onProgress: (p) => setExportPct(Math.round(35 + p * 0.55)),
           });
           setExportPct(92);
@@ -1455,11 +1677,18 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             setExportProgressText(`Revelando ${i + 1}/${targets.length}: ${ph.name}…`);
             setExportPct(Math.round(((i + 0.5) / targets.length) * 90));
             const dev = developByPhotoId[ph.id] ?? DEFAULT_PHOTO_DEVELOP;
-            let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
+            let rawFullInput: {
+              rgb16: Uint16Array;
+              width: number;
+              height: number;
+              inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+              inputLinear?: boolean;
+            } | null = null;
             if (ph.isRaw && ph.filePath && window.electronAPI?.rawDevelopFile) {
               const fullParams: RawDevelopParams = {
                 ...cloneRawDevelopParams(dev.raw),
                 qualityMode: 'full',
+                linearOutput: true,
               };
               const devRes = await window.electronAPI.rawDevelopFile({
                 filePath: ph.filePath,
@@ -1470,6 +1699,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                   rgb16: bytesToRgb16(devRes.rgb16Bytes),
                   width: devRes.width,
                   height: devRes.height,
+                  inputColorSpace: devRes.inputColorSpace ?? fullParams.outputSpace ?? 'srgb',
+                  inputLinear: devRes.inputLinear ?? true,
                 };
               }
             }
@@ -1478,12 +1709,14 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               const raw = await window.electronAPI.readFileByPath(ph.filePath);
               if (raw?.buffer) origBytes = raw.buffer;
             }
+            const batchLookLut = await ensureCubeLutLoaded(dev.look);
             const res = await exportDevelopedPhotoBytes({
               still: ph,
               develop: dev,
               settings,
               originalFileBytes: origBytes,
               rgb16Input: rawFullInput,
+              lookLut: batchLookLut,
               onProgress: (p) =>
                 setExportPct(Math.round(((i + p / 100) / targets.length) * 90)),
             });
@@ -1518,7 +1751,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         setExportProgressText('');
       }
     },
-    [activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, exportModalMode, onNotify]
+    [activeCubeEntry, activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, ensureCubeLutLoaded, exportModalMode, onNotify]
   );
 
   const updateSplitFromClientX = useCallback((clientX: number) => {
@@ -1546,6 +1779,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     Math.abs(activeDevelop.clarity) > 0.2 ||
     Math.abs(activeDevelop.dehaze) > 0.2;
   const cropEdited = !isPhotoCropIdentity(activeDevelop.crop);
+  const lookEdited = !isPhotoLookIdentity(activeDevelop.look);
   const croppedDims = useMemo(
     () =>
       activePhoto
@@ -1569,6 +1803,17 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void handleImportPresetsJson(f);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={cubeFileInputRef}
+        type="file"
+        accept=".cube"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (f) applyParsedCubeLut(await f.text(), f.name);
           e.target.value = '';
         }}
       />
@@ -2259,7 +2504,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         <div className="pg-right-tabs" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} role="tablist">
           {(
             [
-              { id: 'develop', lbl: 'Revelado', Icon: SlidersHorizontal, dot: lightEdited || colorEdited || presenceEdited || cropEdited },
+              { id: 'develop', lbl: 'Revelado', Icon: SlidersHorizontal, dot: lightEdited || colorEdited || presenceEdited || cropEdited || lookEdited },
               { id: 'curves', lbl: 'Curvas/HSL', Icon: Activity, dot: curvesOrHslEdited },
               { id: 'detail', lbl: 'Detalle', Icon: Wand2, dot: detailEdited },
               { id: 'history', lbl: 'Historial', Icon: History, dot: activeSnapshots.length > 0 || canUndo },
@@ -2631,6 +2876,212 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                         />
                       </div>
                     ))}
+                  </div>
+                </details>
+
+                {/* Stage D Accordion: Look (14 Film Engine / Print Profiles + PC / External .cube LUTs) */}
+                <details className="ps-accordion" open={lookEdited}>
+                  <summary className="ps-accordion-head">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Film size={11} /> Look (Film / LUT .cube) {lookEdited && <em className="pg-dot-ind">●</em>}
+                    </span>
+                    <ChevronDown size={12} className="ps-acc-chev" />
+                  </summary>
+                  <div className="ps-accordion-body">
+                    <div className="seg-group" style={{ width: '100%' }}>
+                      {(
+                        [
+                          ['none', 'Sin Look'],
+                          ['film', 'Film (14)'],
+                          ['cube', 'LUT .cube'],
+                        ] as const
+                      ).map(([kindId, lbl]) => (
+                        <button
+                          key={kindId}
+                          type="button"
+                          className={`seg-btn ${activeLook.kind === kindId ? 'active' : ''}`}
+                          style={{ flex: 1, fontSize: 10 }}
+                          disabled={!activePhoto}
+                          onClick={() => {
+                            if (kindId === 'none') {
+                              updateLook({ kind: 'none' }, 'Look desactivado');
+                            } else if (kindId === 'film') {
+                              updateLook(
+                                {
+                                  kind: 'film',
+                                  filmProfileId: activeLook.filmProfileId || filmCatalog.films[1]?.id || 'gs-daylight-250d',
+                                  printProfileId: activeLook.printProfileId || 'none',
+                                },
+                                'Look Film Engine'
+                              );
+                            } else {
+                              updateLook({ kind: 'cube' });
+                              if (localPcLuts.length === 0 && window.electronAPI?.scanLocalLuts) {
+                                void handleScanLocalPcLuts();
+                              }
+                            }
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+
+                    {activeLook.kind === 'film' && (
+                      <>
+                        <div className="field-row">
+                          <span className="field-label-row">Emulsión Film Engine (10 perfiles)</span>
+                          <select
+                            className="select-input"
+                            value={activeLook.filmProfileId || 'none'}
+                            onChange={(e) => updateLook({ kind: 'film', filmProfileId: e.target.value })}
+                          >
+                            <option value="none">Sin emulsión (solo Print)</option>
+                            <optgroup label="Negativo Color">
+                              {filmCatalog.films
+                                .filter((p) => p.category === 'negative-color')
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                            </optgroup>
+                            <optgroup label="Diapositiva (Slide)">
+                              {filmCatalog.films
+                                .filter((p) => p.category === 'slide')
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                            </optgroup>
+                            <optgroup label="Blanco y Negro">
+                              {filmCatalog.films
+                                .filter((p) => p.category === 'negative-bw')
+                                .map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}
+                                  </option>
+                                ))}
+                            </optgroup>
+                          </select>
+                        </div>
+
+                        <div className="field-row">
+                          <span className="field-label-row">Papel / Film Print (4 perfiles)</span>
+                          <select
+                            className="select-input"
+                            value={activeLook.printProfileId || 'none'}
+                            onChange={(e) => updateLook({ kind: 'film', printProfileId: e.target.value })}
+                          >
+                            <option value="none">Sin Film Print</option>
+                            {filmCatalog.prints.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </>
+                    )}
+
+                    {activeLook.kind === 'cube' && (
+                      <>
+                        <div style={{ display: 'flex', gap: 5 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ flex: 1, fontSize: 10.5 }}
+                            disabled={!activePhoto}
+                            onClick={() => void handleBrowseCubeLut()}
+                          >
+                            <FolderOpen size={11} /> Cargar .cube…
+                          </button>
+                          {window.electronAPI?.scanLocalLuts && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ fontSize: 10.5 }}
+                              disabled={scanningLocalLuts}
+                              onClick={() => void handleScanLocalPcLuts()}
+                              title="Escanear LUTs .cube instaladas en tu PC / DaVinci"
+                            >
+                              {scanningLocalLuts ? '…' : `PC (${localPcLuts.length})`}
+                            </button>
+                          )}
+                        </div>
+
+                        {activeLook.cubeName && (
+                          <div className="ps-look-active-name" title={activeLook.cubePath || activeLook.cubeName}>
+                            LUT activa: <strong>{activeLook.cubeName}</strong>
+                          </div>
+                        )}
+
+                        {activeCubeEntry?.warning && (
+                          <div className="ps-look-warning">
+                            <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
+                            <span>{activeCubeEntry.warning}</span>
+                          </div>
+                        )}
+
+                        {localPcLuts.length > 0 && (
+                          <div className="field-row">
+                            <span className="field-label-row">LUTs de tu PC ({localPcLuts.length})</span>
+                            <input
+                              type="text"
+                              className="text-input"
+                              placeholder="Filtrar LUTs locales…"
+                              value={localLutSearch}
+                              onChange={(e) => setLocalLutSearch(e.target.value)}
+                              style={{ marginBottom: 4 }}
+                            />
+                            <select
+                              className="select-input"
+                              value={activeLook.cubePath || ''}
+                              onChange={(e) => {
+                                const found = localPcLuts.find((l) => l.filePath === e.target.value);
+                                if (found) void handleSelectLocalPcLut(found);
+                              }}
+                            >
+                              <option value="">Elegir LUT local…</option>
+                              {filteredLocalPcLuts.map((l) => (
+                                <option key={l.filePath} value={l.filePath}>
+                                  [{l.pack}] {l.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {activeLook.kind !== 'none' && (
+                      <>
+                        <div className="slider-row">
+                          <div className="slider-head">
+                            <span>Intensidad Look</span>
+                            <span className="slider-val">{Math.round(activeLook.intensity)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            className="range-input"
+                            min={0}
+                            max={100}
+                            value={Math.round(activeLook.intensity)}
+                            onChange={(e) => updateLook({ intensity: Number(e.target.value) })}
+                            onDoubleClick={() => updateLook({ intensity: 75 })}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ width: '100%' }}
+                          onClick={() => updateLook({ ...DEFAULT_PHOTO_LOOK }, 'Look desactivado')}
+                        >
+                          <RotateCcw size={10} /> Quitar Look
+                        </button>
+                      </>
+                    )}
                   </div>
                 </details>
 

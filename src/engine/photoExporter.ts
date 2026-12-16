@@ -10,6 +10,7 @@
  *  - Individual and batch export support
  */
 import { LoadedStill } from '../types';
+import type { CompiledLut3D } from './lutGenerator';
 import {
   applyPhotoCropToOutput,
   PhotoColorSpace,
@@ -273,7 +274,14 @@ export async function exportDevelopedPhotoBytes(params: {
   develop: PhotoDevelopState;
   settings: PhotoExportSettings;
   originalFileBytes?: Uint8Array | null;
-  rgb16Input?: { rgb16: Uint16Array; width: number; height: number } | null;
+  rgb16Input?: {
+    rgb16: Uint16Array;
+    width: number;
+    height: number;
+    inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+    inputLinear?: boolean;
+  } | null;
+  lookLut?: CompiledLut3D | null;
   onProgress?: (pct: number) => void;
 }): Promise<{
   bytes: Uint8Array;
@@ -282,7 +290,7 @@ export async function exportDevelopedPhotoBytes(params: {
   height: number;
   bitDepth: 8 | 16;
 }> {
-  const { still, develop, settings, originalFileBytes, rgb16Input, onProgress } = params;
+  const { still, develop, settings, originalFileBytes, rgb16Input, lookLut = null, onProgress } = params;
 
   // Stage 5 + Pack A: True 16-bit sensor -> Multi-Core Overlapped Tile Worker -> Crop/Rotate -> ICC/EXIF Export!
   const activeRgb16 =
@@ -298,13 +306,21 @@ export async function exportDevelopedPhotoBytes(params: {
   let rawDeveloped;
 
   if (activeRgb16) {
+    const inSpace =
+      ('inputColorSpace' in activeRgb16 && activeRgb16.inputColorSpace) ||
+      develop.raw?.outputSpace ||
+      'srgb';
+    const inLin = 'inputLinear' in activeRgb16 ? Boolean(activeRgb16.inputLinear) : false;
     rawDeveloped = await developPhotoTiledParallel({
       rgb16: activeRgb16.rgb16,
       width: srcW,
       height: srcH,
       develop,
       colorSpace: settings.colorSpace,
+      inputColorSpace: inSpace,
+      inputLinear: inLin,
       include16BitRgb: settings.format === 'tiff16',
+      lookLut,
       onTileProgress: onProgress,
     });
   } else {
@@ -321,6 +337,7 @@ export async function exportDevelopedPhotoBytes(params: {
       develop,
       colorSpace: settings.colorSpace,
       include16BitRgb: settings.format === 'tiff16',
+      lookLut,
       onTileProgress: onProgress,
     });
   }
