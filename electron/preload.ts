@@ -96,6 +96,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('video:exportProgress', listener);
     return () => ipcRenderer.removeListener('video:exportProgress', listener);
   },
+  rawGetDecoderInfo: () => ipcRenderer.invoke('raw:info'),
+  rawProbeFile: (filePath: string) => ipcRenderer.invoke('raw:probe', filePath),
+  rawDevelopFile: (options: { filePath: string; params: unknown }) => ipcRenderer.invoke('raw:develop', options),
   installDaVinciScript: (options: { fileName: string; scriptContent: string }) =>
     ipcRenderer.invoke('davinci:installScript', options),
   getDaVinciBridgeStatus: () => ipcRenderer.invoke('davinci:bridgeStatus'),

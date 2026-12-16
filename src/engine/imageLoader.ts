@@ -1,5 +1,12 @@
 import * as UTIF from 'utif2';
 import { LoadedStill, LoadedWatermark } from '../types';
+import {
+  bytesToRgb16,
+  DEFAULT_RAW_DEVELOP_PARAMS,
+  getFileExtLower,
+  isRawFileName,
+  rgb16ToPreviewCanvas,
+} from './rawEngine';
 
 function detectFormat(name: string, bytes?: Uint8Array): string {
   const ext = name.split('.').pop()?.toLowerCase() || '';
@@ -134,6 +141,87 @@ export async function loadStillFromBytes(params: {
   size?: number;
 }): Promise<LoadedStill> {
   const { bytes, name, filePath, size } = params;
+
+  // Stage 5: Native offline 16-bit RAW loader via bundled LibRaw 0.21.5
+  if (isRawFileName(name)) {
+    const ext = getFileExtLower(name);
+    if (!filePath || typeof window === 'undefined' || !window.electronAPI?.rawProbeFile) {
+      throw new Error(
+        `El archivo RAW (.${ext.toUpperCase()}) requiere la aplicación de escritorio INTENZA con LibRaw integrado.`
+      );
+    }
+    const probe = await window.electronAPI.rawProbeFile(filePath);
+    if (!probe.ok || !probe.meta) {
+      throw new Error(probe.error || `No se pudo leer el archivo RAW ${name}.`);
+    }
+
+    let previewSource: HTMLCanvasElement | HTMLImageElement | null = null;
+    if (probe.thumbFormat === 'jpeg' && probe.thumbBytes && probe.thumbBytes.byteLength > 128) {
+      try {
+        const blob = new Blob(
+          [
+            probe.thumbBytes.buffer.slice(
+              probe.thumbBytes.byteOffset,
+              probe.thumbBytes.byteOffset + probe.thumbBytes.byteLength
+            ) as ArrayBuffer,
+          ],
+          { type: 'image/jpeg' }
+        );
+        previewSource = await loadImageFromBlob(blob);
+      } catch {
+        previewSource = null;
+      }
+    }
+
+    // If the RAW has no embedded JPEG preview, perform an immediate fast half-size 16-bit LibRaw decode
+    let initialRgb16: Uint16Array | undefined;
+    let bufW: number | undefined;
+    let bufH: number | undefined;
+    let qualityMode: 'preview' | 'fast' | 'full' = 'preview';
+    if (!previewSource && window.electronAPI.rawDevelopFile) {
+      const dev = await window.electronAPI.rawDevelopFile({
+        filePath,
+        params: { ...DEFAULT_RAW_DEVELOP_PARAMS, qualityMode: 'fast' },
+      });
+      if (dev.ok && dev.rgb16Bytes && dev.width && dev.height) {
+        initialRgb16 = bytesToRgb16(dev.rgb16Bytes);
+        bufW = dev.width;
+        bufH = dev.height;
+        qualityMode = 'fast';
+        previewSource = rgb16ToPreviewCanvas(initialRgb16, dev.width, dev.height, 1600);
+      }
+    }
+    if (!previewSource) {
+      const fallback = document.createElement('canvas');
+      fallback.width = 64;
+      fallback.height = 64;
+      previewSource = fallback;
+    }
+
+    const nativeW = probe.meta.width || bufW || 1600;
+    const nativeH = probe.meta.height || bufH || 1066;
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      filePath,
+      width: nativeW,
+      height: nativeH,
+      format: `RAW (${ext.toUpperCase()})`,
+      bitDepth: probe.meta.bitDepth || 14,
+      fileSize: size ?? bytes.byteLength,
+      source: previewSource,
+      thumbUrl: createThumb(previewSource, nativeW, nativeH),
+      isRaw: true,
+      rawExt: ext,
+      rawMeta: probe.meta,
+      rawRgb16: initialRgb16,
+      rawBufferWidth: bufW,
+      rawBufferHeight: bufH,
+      rawQualityMode: qualityMode,
+    };
+  }
+
   const format = detectFormat(name, bytes);
 
   if (format === 'TIFF') {
@@ -179,9 +267,18 @@ export async function loadStillFromBytes(params: {
 }
 
 export async function loadStillFromFile(file: File): Promise<LoadedStill> {
+  const filePath = (file as File & { path?: string }).path;
+  // For RAW files, skip reading 25-80 MB into JS memory; LibRaw reads directly from disk via filePath
+  if (isRawFileName(file.name) && filePath) {
+    return loadStillFromBytes({
+      bytes: new Uint8Array(0),
+      name: file.name,
+      filePath,
+      size: file.size,
+    });
+  }
   const arrayBuffer = await file.arrayBuffer();
   const bytes = new Uint8Array(arrayBuffer);
-  const filePath = (file as File & { path?: string }).path;
   return loadStillFromBytes({
     bytes,
     name: file.name,

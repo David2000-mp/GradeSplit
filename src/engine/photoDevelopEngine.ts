@@ -400,25 +400,39 @@ export interface DevelopPhotoOutput {
  *  6. Exact sRGB or Adobe RGB (1998) output encoding (8-bit RGBA and optional 16-bit RGB)
  */
 export function developPhotoBuffer(params: {
-  rgba: Uint8ClampedArray | Uint8Array;
+  rgba?: Uint8ClampedArray | Uint8Array;
+  rgb16?: Uint16Array;
   width: number;
   height: number;
   develop: PhotoDevelopState;
   colorSpace?: PhotoColorSpace;
   include16BitRgb?: boolean;
 }): DevelopPhotoOutput {
-  const { rgba, width: w, height: h, develop: st, colorSpace = 'srgb', include16BitRgb = false } = params;
+  const { rgba, rgb16: rgb16In, width: w, height: h, develop: st, colorSpace = 'srgb', include16BitRgb = false } = params;
   const n = w * h;
 
   const rPlane = new Float32Array(n);
   const gPlane = new Float32Array(n);
   const bPlane = new Float32Array(n);
 
-  for (let i = 0; i < n; i++) {
-    const p = i * 4;
-    rPlane[i] = rgba[p] / 255;
-    gPlane[i] = rgba[p + 1] / 255;
-    bPlane[i] = rgba[p + 2] / 255;
+  if (rgb16In && rgb16In.length >= n * 3) {
+    // True 16-bit sensor pipeline (65,535 levels -> 32-bit float, zero 8-bit quantization!)
+    const inv16 = 1 / 65535;
+    for (let i = 0; i < n; i++) {
+      const p3 = i * 3;
+      rPlane[i] = rgb16In[p3] * inv16;
+      gPlane[i] = rgb16In[p3 + 1] * inv16;
+      bPlane[i] = rgb16In[p3 + 2] * inv16;
+    }
+  } else if (rgba) {
+    for (let i = 0; i < n; i++) {
+      const p = i * 4;
+      rPlane[i] = rgba[p] / 255;
+      gPlane[i] = rgba[p + 1] / 255;
+      bPlane[i] = rgba[p + 2] / 255;
+    }
+  } else {
+    throw new Error('developPhotoBuffer requires either rgba or rgb16 pixel input.');
   }
 
   // Scale blur radii proportionally to resolution so 1600px preview and 6000px export match visually!
@@ -588,7 +602,7 @@ export function developPhotoBuffer(params: {
     rgba8[p4] = Math.round(clamp01(r) * 255);
     rgba8[p4 + 1] = Math.round(clamp01(g) * 255);
     rgba8[p4 + 2] = Math.round(clamp01(b) * 255);
-    rgba8[p4 + 3] = rgba[p4 + 3];
+    rgba8[p4 + 3] = rgba ? rgba[p4 + 3] : 255;
 
     if (rgb16) {
       const p3 = i * 3;

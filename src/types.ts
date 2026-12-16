@@ -43,6 +43,45 @@ export interface ProjectFileData {
   watermarkName?: string;
 }
 
+export interface RawMetadata {
+  librawVersion?: string;
+  cameraMake: string;
+  cameraModel: string;
+  lensModel?: string;
+  iso: number;
+  shutterSec: number;
+  aperture: number;
+  focalLengthMm: number;
+  timestamp?: number;
+  width: number;
+  height: number;
+  rawWidth: number;
+  rawHeight: number;
+  flip: number;
+  colors: number;
+  cdesc: string;
+  isXTrans: boolean;
+  isDng: boolean;
+  bitDepth: number;
+  blackLevel: number;
+  whiteLevel: number;
+  camMul: [number, number, number, number];
+  preMul: [number, number, number, number];
+}
+
+export interface RawDevelopParams {
+  wbMode: 'camera' | 'auto' | 'daylight' | 'custom';
+  wbTemp: number; // -100 .. +100
+  wbTint: number; // -100 .. +100
+  exposureEv: number; // -3.0 .. +3.0 EV (pre-conversion linear sensor gain)
+  highlightMode: 0 | 1 | 2 | 5; // 0=Clip, 1=Unclip, 2=Blend, 5=Rebuild
+  demosaic: 'linear' | 'ppg' | 'ahd' | 'dht' | 'aahd' | 'dcb';
+  colorMatrix: 0 | 1 | 3; // 0=None, 1=Camera Matrix, 3=Force Matrix
+  outputSpace: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+  denoiseThreshold: number; // 0 .. 600 (raw-domain wavelet denoise)
+  qualityMode: 'fast' | 'full'; // fast=half-size 16-bit (~350ms), full=native sensor 16-bit
+}
+
 export interface LoadedStill {
   id: string;
   name: string;
@@ -54,6 +93,14 @@ export interface LoadedStill {
   fileSize?: number;
   source: HTMLCanvasElement | HTMLImageElement;
   thumbUrl: string;
+  // Stage 5: Native LibRaw 16-bit RAW fields (present only on RAW files)
+  isRaw?: boolean;
+  rawExt?: string;
+  rawMeta?: RawMetadata;
+  rawRgb16?: Uint16Array;
+  rawBufferWidth?: number;
+  rawBufferHeight?: number;
+  rawQualityMode?: 'preview' | 'fast' | 'full';
 }
 
 export interface LoadedWatermark {
@@ -399,6 +446,36 @@ export interface ElectronAPI {
       speed: string;
     }) => void
   ) => () => void;
+  rawGetDecoderInfo?: () => Promise<{
+    ok: boolean;
+    available: boolean;
+    librawVersion?: string;
+    supportedCameras?: number;
+    error?: string;
+  }>;
+  rawProbeFile?: (filePath: string) => Promise<{
+    ok: boolean;
+    meta?: RawMetadata;
+    thumbFormat?: 'jpeg' | 'bitmap' | 'none';
+    thumbBytes?: Uint8Array;
+    probeMs?: number;
+    cached?: boolean;
+    error?: string;
+  }>;
+  rawDevelopFile?: (options: {
+    filePath: string;
+    params: RawDevelopParams;
+  }) => Promise<{
+    ok: boolean;
+    meta?: RawMetadata;
+    width?: number;
+    height?: number;
+    bps?: number;
+    rgb16Bytes?: Uint8Array;
+    decodeMs?: number;
+    halfSize?: boolean;
+    error?: string;
+  }>;
   installDaVinciScript: (options: {
     fileName: string;
     scriptContent: string;

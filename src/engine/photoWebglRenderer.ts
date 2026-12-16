@@ -375,8 +375,9 @@ export class PhotoWebGLRenderer {
   private program: WebGLProgram | null = null;
   private photoTex: WebGLTexture | null = null;
   private curveTex: WebGLTexture | null = null;
-  private uploadedPhotoId: string | null = null;
+  private uploadedPhotoSig: string | null = null;
   private uploadedCurveSig: string | null = null;
+  private hasFloatLinear = false;
   private photoW = 1;
   private photoH = 1;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
@@ -397,6 +398,7 @@ export class PhotoWebGLRenderer {
     });
     if (!gl) return;
     this.gl = gl;
+    this.hasFloatLinear = Boolean(gl.getExtension('OES_texture_float_linear'));
 
     const vs = this.compile(gl, gl.VERTEX_SHADER, VERT_SRC);
     const fs = this.compile(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
@@ -463,10 +465,70 @@ export class PhotoWebGLRenderer {
     return Boolean(this.gl && this.program && this.photoTex && this.curveTex);
   }
 
-  uploadPhoto(still: LoadedStill) {
+  uploadPhoto(still: LoadedStill, raw16Override?: { rgb16: Uint16Array; width: number; height: number; key: string } | null) {
     if (!this.gl || !this.photoTex) return;
-    if (this.uploadedPhotoId === still.id) return;
     const gl = this.gl;
+
+    // Stage 5: True high-precision GPU upload directly from 16-bit LibRaw sensor buffer!
+    const rawBuf = raw16Override ?? (still.rawRgb16 && still.rawBufferWidth && still.rawBufferHeight
+      ? { rgb16: still.rawRgb16, width: still.rawBufferWidth, height: still.rawBufferHeight, key: `raw:${still.id}:${still.rawBufferWidth}x${still.rawBufferHeight}` }
+      : null);
+
+    if (rawBuf) {
+      if (this.uploadedPhotoSig === rawBuf.key) return;
+      const maxEdge = 2400;
+      const scale = Math.min(1, maxEdge / Math.max(1, rawBuf.width, rawBuf.height));
+      const dw = Math.max(16, Math.round(rawBuf.width * scale));
+      const dh = Math.max(16, Math.round(rawBuf.height * scale));
+      const xRatio = rawBuf.width / dw;
+      const yRatio = rawBuf.height / dh;
+
+      gl.bindTexture(gl.TEXTURE_2D, this.photoTex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+
+      if (this.hasFloatLinear) {
+        // Upload full 32-bit float RGBA texture (zero 8-bit quantization in GPU preview!)
+        const f32 = new Float32Array(dw * dh * 4);
+        const inv16 = 1 / 65535;
+        for (let y = 0; y < dh; y++) {
+          const sy = Math.min(rawBuf.height - 1, Math.floor(y * yRatio));
+          const row = sy * rawBuf.width;
+          for (let x = 0; x < dw; x++) {
+            const sx = Math.min(rawBuf.width - 1, Math.floor(x * xRatio));
+            const p3 = (row + sx) * 3;
+            const p4 = (y * dw + x) * 4;
+            f32[p4] = rawBuf.rgb16[p3] * inv16;
+            f32[p4 + 1] = rawBuf.rgb16[p3 + 1] * inv16;
+            f32[p4 + 2] = rawBuf.rgb16[p3 + 2] * inv16;
+            f32[p4 + 3] = 1.0;
+          }
+        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, dw, dh, 0, gl.RGBA, gl.FLOAT, f32);
+      } else {
+        const u8 = new Uint8Array(dw * dh * 4);
+        for (let y = 0; y < dh; y++) {
+          const sy = Math.min(rawBuf.height - 1, Math.floor(y * yRatio));
+          const row = sy * rawBuf.width;
+          for (let x = 0; x < dw; x++) {
+            const sx = Math.min(rawBuf.width - 1, Math.floor(x * xRatio));
+            const p3 = (row + sx) * 3;
+            const p4 = (y * dw + x) * 4;
+            u8[p4] = rawBuf.rgb16[p3] >> 8;
+            u8[p4 + 1] = rawBuf.rgb16[p3 + 1] >> 8;
+            u8[p4 + 2] = rawBuf.rgb16[p3 + 2] >> 8;
+            u8[p4 + 3] = 255;
+          }
+        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, dw, dh, 0, gl.RGBA, gl.UNSIGNED_BYTE, u8);
+      }
+      this.uploadedPhotoSig = rawBuf.key;
+      this.photoW = dw;
+      this.photoH = dh;
+      return;
+    }
+
+    const sig = `img:${still.id}`;
+    if (this.uploadedPhotoSig === sig) return;
 
     // Limit GPU preview upload to max 2400px edge for instantaneous 60 FPS editing;
     // full native resolution is always preserved for CPU 8-bit/16-bit export!
@@ -492,7 +554,7 @@ export class PhotoWebGLRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.photoTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, uploadSrc);
-    this.uploadedPhotoId = still.id;
+    this.uploadedPhotoSig = sig;
     this.photoW = w;
     this.photoH = h;
     if (tmpCanvas) {
@@ -565,6 +627,7 @@ export class PhotoWebGLRenderer {
 
   render(params: {
     still: LoadedStill;
+    raw16Override?: { rgb16: Uint16Array; width: number; height: number; key: string } | null;
     develop: PhotoDevelopState;
     compareDevelopA?: PhotoDevelopState | null;
     compareMode: PhotoCompareMode;
@@ -573,7 +636,7 @@ export class PhotoWebGLRenderer {
   }) {
     const gl = this.gl;
     if (!gl || !this.program || !this.photoTex || !this.curveTex) return;
-    this.uploadPhoto(params.still);
+    this.uploadPhoto(params.still, params.raw16Override);
 
     const targetW = params.compareMode === 'split-side' ? Math.min(2400, this.photoW * 2) : this.photoW;
     const targetH = this.photoH;

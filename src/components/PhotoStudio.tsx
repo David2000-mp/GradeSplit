@@ -24,7 +24,14 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { LoadedStill } from '../types';
+import { LoadedStill, RawDevelopParams } from '../types';
+import {
+  bytesToRgb16,
+  cloneRawDevelopParams,
+  DEFAULT_RAW_DEVELOP_PARAMS,
+  formatRawCameraSummary,
+  formatShutterSpeed,
+} from '../engine/rawEngine';
 import {
   clonePhotoDevelop,
   DEFAULT_PHOTO_DEVELOP,
@@ -158,6 +165,17 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [appliedPresetByPhotoId, setAppliedPresetByPhotoId] = useState<Record<string, string>>({});
   const [selectedBatchIds, setSelectedBatchIds] = useState<Record<string, boolean>>({});
 
+  // Stage 5: Native 16-bit LibRaw sensor develop params, LRU decoded buffer cache & fast/full switcher
+  const [rawParamsByPhotoId, setRawParamsByPhotoId] = useState<Record<string, RawDevelopParams>>({});
+  const [rawViewMode, setRawViewMode] = useState<'preview' | 'fast' | 'full'>('fast');
+  const [rawDecodingId, setRawDecodingId] = useState<string | null>(null);
+  const [rawDecodeMsByPhotoId, setRawDecodeMsByPhotoId] = useState<Record<string, number>>({});
+  const [rawBufferVersion, setRawBufferVersion] = useState(0);
+  const rawBufferCacheRef = useRef<
+    Map<string, { rgb16: Uint16Array; width: number; height: number; key: string; qualityMode: 'fast' | 'full' }>
+  >(new Map());
+  const rawReqSeqRef = useRef(0);
+
   // Workspace UI states
   const [rightTab, setRightTab] = useState<PhotoStudioTab>('develop');
   const [showLeftPresets, setShowLeftPresets] = useState(true);
@@ -226,6 +244,89 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     () => (activePhoto ? developByPhotoId[activePhoto.id] ?? DEFAULT_PHOTO_DEVELOP : DEFAULT_PHOTO_DEVELOP),
     [activePhoto, developByPhotoId]
   );
+  const activeRawParams: RawDevelopParams = useMemo(
+    () =>
+      activePhoto
+        ? rawParamsByPhotoId[activePhoto.id] ?? DEFAULT_RAW_DEVELOP_PARAMS
+        : DEFAULT_RAW_DEVELOP_PARAMS,
+    [activePhoto, rawParamsByPhotoId]
+  );
+
+  const updateRawParam = useCallback(
+    <K extends keyof RawDevelopParams>(key: K, value: RawDevelopParams[K]) => {
+      if (!activePhoto?.isRaw) return;
+      setRawParamsByPhotoId((prev) => ({
+        ...prev,
+        [activePhoto.id]: {
+          ...(prev[activePhoto.id] ?? DEFAULT_RAW_DEVELOP_PARAMS),
+          [key]: value,
+        },
+      }));
+      if (rawViewMode === 'preview') setRawViewMode('fast');
+    },
+    [activePhoto, rawViewMode]
+  );
+
+  // Stage 5: Asynchronous non-blocking 16-bit LibRaw decode when selecting a RAW or changing RAW sensor params
+  useEffect(() => {
+    if (!activePhoto?.isRaw || !activePhoto.filePath || !window.electronAPI?.rawDevelopFile) return;
+    if (rawViewMode === 'preview') return;
+
+    const effectiveParams: RawDevelopParams = {
+      ...activeRawParams,
+      qualityMode: rawViewMode === 'full' ? 'full' : 'fast',
+    };
+    const cacheKey = `${activePhoto.id}|${JSON.stringify(effectiveParams)}`;
+    const existing = rawBufferCacheRef.current.get(activePhoto.id);
+    if (existing && existing.key === cacheKey) return;
+
+    let cancelled = false;
+    const reqId = ++rawReqSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      if (cancelled) return;
+      setRawDecodingId(activePhoto.id);
+      try {
+        const res = await window.electronAPI!.rawDevelopFile!({
+          filePath: activePhoto.filePath!,
+          params: effectiveParams,
+        });
+        if (cancelled || reqId !== rawReqSeqRef.current) return;
+        if (res.ok && res.rgb16Bytes && res.width && res.height) {
+          const rgb16 = bytesToRgb16(res.rgb16Bytes);
+          // LRU cap at 6 active RAW 16-bit buffers (~200-800 MB peak safety)
+          const cache = rawBufferCacheRef.current;
+          if (cache.size >= 6 && !cache.has(activePhoto.id)) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey) cache.delete(oldestKey);
+          }
+          cache.set(activePhoto.id, {
+            rgb16,
+            width: res.width,
+            height: res.height,
+            key: cacheKey,
+            qualityMode: effectiveParams.qualityMode,
+          });
+          setRawDecodeMsByPhotoId((prev) => ({ ...prev, [activePhoto.id]: res.decodeMs ?? 0 }));
+          setRawBufferVersion((v) => v + 1);
+        } else if (res.error) {
+          onNotify?.(`LibRaw: ${res.error}`, 'error');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          onNotify?.(err instanceof Error ? err.message : 'Error decodificando RAW 16-bit.', 'error');
+        }
+      } finally {
+        if (!cancelled && reqId === rawReqSeqRef.current) {
+          setRawDecodingId(null);
+        }
+      }
+    }, 140);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activePhoto, activeRawParams, rawViewMode, onNotify]);
 
   const allPresets = useMemo(() => [...userPresets, ...BUILTIN_PHOTO_PRESETS], [userPresets]);
   const activePreset = useMemo(() => {
@@ -540,14 +641,20 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     };
   }, []);
 
-  // Render live 60 FPS GPU preview (with clean CPU fallback)
+  // Render live 60 FPS GPU preview (with clean CPU fallback) — uses 16-bit LibRaw buffer when available!
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !activePhoto) return;
+    const rawOverride =
+      activePhoto.isRaw && rawViewMode !== 'preview'
+        ? rawBufferCacheRef.current.get(activePhoto.id) ?? null
+        : null;
+
     const renderer = rendererRef.current;
     if (renderer && renderer.isReady()) {
       renderer.render({
         still: activePhoto,
+        raw16Override: rawOverride,
         develop: activeDevelop,
         compareDevelopA: compareStateA,
         compareMode,
@@ -558,6 +665,22 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     }
 
     // CPU fallback if WebGL2 unavailable
+    if (rawOverride) {
+      const out = developPhotoBuffer({
+        rgb16: rawOverride.rgb16,
+        width: rawOverride.width,
+        height: rawOverride.height,
+        develop: holdOriginal ? DEFAULT_PHOTO_DEVELOP : activeDevelop,
+      });
+      if (canvas.width !== rawOverride.width || canvas.height !== rawOverride.height) {
+        canvas.width = rawOverride.width;
+        canvas.height = rawOverride.height;
+      }
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.putImageData(new ImageData(new Uint8ClampedArray(out.rgba8), rawOverride.width, rawOverride.height), 0, 0);
+      return;
+    }
+
     const maxEdge = 1280;
     const scale = Math.min(1, maxEdge / Math.max(1, activePhoto.width, activePhoto.height));
     const w = Math.max(16, Math.round(activePhoto.width * scale));
@@ -573,7 +696,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     const img = ctx.getImageData(0, 0, w, h);
     const out = developPhotoBuffer({ rgba: img.data, width: w, height: h, develop: activeDevelop });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(out.rgba8), w, h), 0, 0);
-  }, [activePhoto, activeDevelop, compareMode, splitPos, holdOriginal, compareStateA]);
+  }, [activePhoto, activeDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion]);
 
   // Preset Handlers
   const handleApplyPresetToCurrent = useCallback(
@@ -720,18 +843,47 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       try {
         if (exportModalMode === 'single') {
           if (!activePhoto) return;
-          setExportProgressText(`Revelando ${activePhoto.name} (${activePhoto.width}×${activePhoto.height})…`);
+          let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
+          if (activePhoto.isRaw && activePhoto.filePath && window.electronAPI?.rawDevelopFile) {
+            const cached = rawBufferCacheRef.current.get(activePhoto.id);
+            const fullParams: RawDevelopParams = {
+              ...(rawParamsByPhotoId[activePhoto.id] ?? DEFAULT_RAW_DEVELOP_PARAMS),
+              qualityMode: 'full',
+            };
+            const fullKey = `${activePhoto.id}|${JSON.stringify(fullParams)}`;
+            if (cached && cached.key === fullKey && cached.qualityMode === 'full') {
+              rawFullInput = { rgb16: cached.rgb16, width: cached.width, height: cached.height };
+            } else {
+              setExportProgressText(`Decodificando RAW 16-bit a resolución nativa (${activePhoto.name})…`);
+              setExportPct(20);
+              const devRes = await window.electronAPI.rawDevelopFile({
+                filePath: activePhoto.filePath,
+                params: fullParams,
+              });
+              if (!devRes.ok || !devRes.rgb16Bytes || !devRes.width || !devRes.height) {
+                throw new Error(devRes.error || 'No se pudo decodificar el RAW a resolución completa.');
+              }
+              rawFullInput = {
+                rgb16: bytesToRgb16(devRes.rgb16Bytes),
+                width: devRes.width,
+                height: devRes.height,
+              };
+            }
+          }
+
+          setExportProgressText(`Revelando ${activePhoto.name} (${rawFullInput?.width ?? activePhoto.width}×${rawFullInput?.height ?? activePhoto.height})…`);
           let origBytes: Uint8Array | null = null;
-          if (settings.preserveMetadata && settings.format === 'jpeg' && activePhoto.filePath && window.electronAPI?.readFileByPath) {
+          if (!activePhoto.isRaw && settings.preserveMetadata && settings.format === 'jpeg' && activePhoto.filePath && window.electronAPI?.readFileByPath) {
             const raw = await window.electronAPI.readFileByPath(activePhoto.filePath);
             if (raw?.buffer) origBytes = raw.buffer;
           }
-          setExportPct(45);
+          setExportPct(55);
           const result = await exportDevelopedPhotoBytes({
             still: activePhoto,
             develop: activeDevelop,
             settings,
             originalFileBytes: origBytes,
+            rgb16Input: rawFullInput,
           });
           setExportPct(90);
 
@@ -781,8 +933,26 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             const ph = targets[i];
             setExportProgressText(`Revelando ${i + 1}/${targets.length}: ${ph.name}…`);
             setExportPct(Math.round(((i + 0.5) / targets.length) * 90));
+            let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
+            if (ph.isRaw && ph.filePath && window.electronAPI?.rawDevelopFile) {
+              const fullParams: RawDevelopParams = {
+                ...(rawParamsByPhotoId[ph.id] ?? DEFAULT_RAW_DEVELOP_PARAMS),
+                qualityMode: 'full',
+              };
+              const devRes = await window.electronAPI.rawDevelopFile({
+                filePath: ph.filePath,
+                params: fullParams,
+              });
+              if (devRes.ok && devRes.rgb16Bytes && devRes.width && devRes.height) {
+                rawFullInput = {
+                  rgb16: bytesToRgb16(devRes.rgb16Bytes),
+                  width: devRes.width,
+                  height: devRes.height,
+                };
+              }
+            }
             let origBytes: Uint8Array | null = null;
-            if (settings.preserveMetadata && settings.format === 'jpeg' && ph.filePath && window.electronAPI?.readFileByPath) {
+            if (!ph.isRaw && settings.preserveMetadata && settings.format === 'jpeg' && ph.filePath && window.electronAPI?.readFileByPath) {
               const raw = await window.electronAPI.readFileByPath(ph.filePath);
               if (raw?.buffer) origBytes = raw.buffer;
             }
@@ -792,6 +962,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               develop: dev,
               settings,
               originalFileBytes: origBytes,
+              rgb16Input: rawFullInput,
             });
             const cleanBase = ph.name.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]+/g, '_');
             files.push({
@@ -824,7 +995,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         setExportProgressText('');
       }
     },
-    [activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, exportModalMode, onNotify]
+    [activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, exportModalMode, onNotify, rawParamsByPhotoId]
   );
 
   const updateSplitFromClientX = useCallback((clientX: number) => {
@@ -1096,18 +1267,36 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             )}
           </div>
 
-          {/* Photo Technical Info Card */}
+          {/* Photo Technical Info & EXIF Card */}
           {activePhoto && (
             <div className="ps-meta-card">
               <div className="ps-meta-name" title={activePhoto.name}>
                 {activePhoto.name}
+                {activePhoto.isRaw && <span className="ps-raw-badge">RAW 16-bit</span>}
               </div>
+              {activePhoto.rawMeta && (
+                <div className="ps-raw-exif-summary">
+                  {formatRawCameraSummary(activePhoto.rawMeta)}
+                </div>
+              )}
               <div className="ps-meta-grid">
                 <span>{activePhoto.width} × {activePhoto.height}</span>
                 <span>{((activePhoto.width * activePhoto.height) / 1e6).toFixed(1)} MP</span>
                 <span>{activePhoto.format}</span>
                 <span>{activePhoto.bitDepth ?? 8}-bit</span>
+                {activePhoto.rawMeta?.isXTrans && <span>X-Trans</span>}
+                {activePhoto.rawMeta && activePhoto.rawMeta.shutterSec > 0 && (
+                  <span>{formatShutterSpeed(activePhoto.rawMeta.shutterSec)}</span>
+                )}
+                {activePhoto.isRaw && rawDecodeMsByPhotoId[activePhoto.id] ? (
+                  <span>LibRaw {rawDecodeMsByPhotoId[activePhoto.id]} ms</span>
+                ) : null}
               </div>
+              {activePhoto.rawMeta?.lensModel && (
+                <div className="ps-raw-lens" title={activePhoto.rawMeta.lensModel}>
+                  {activePhoto.rawMeta.lensModel}
+                </div>
+              )}
             </div>
           )}
         </aside>
@@ -1126,8 +1315,36 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               <PanelLeft size={12} />
             </button>
             <button type="button" className="btn btn-sm" onClick={onLoadPhotos}>
-              <ImagePlus size={12} /> Cargar fotos
+              <ImagePlus size={12} /> Cargar fotos / RAW
             </button>
+            {activePhoto?.isRaw && (
+              <div className="seg-group" role="group" aria-label="Calidad de decodificación RAW">
+                <button
+                  type="button"
+                  className={`seg-btn ${rawViewMode === 'preview' ? 'active' : ''}`}
+                  onClick={() => setRawViewMode('preview')}
+                  title="Previsualización instantánea incrustada en el archivo RAW"
+                >
+                  Previa
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rawViewMode === 'fast' ? 'active' : ''}`}
+                  onClick={() => setRawViewMode('fast')}
+                  title="Revelado RAW 16-bit rápido (½ resolución · ~350 ms)"
+                >
+                  RAW 16b ½
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${rawViewMode === 'full' ? 'active' : ''}`}
+                  onClick={() => setRawViewMode('full')}
+                  title="Revelado RAW 16-bit a resolución nativa completa del sensor"
+                >
+                  RAW 16b Máx.
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="seg-group" role="group" aria-label="Vista de comparación fotográfica">
@@ -1303,6 +1520,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 }
               />
 
+              {rawDecodingId === activePhoto.id && (
+                <div className="ps-raw-busy-pill">
+                  Decodificando sensor RAW 16-bit ({rawViewMode === 'full' ? 'Máxima calidad' : 'Rápido ½'})…
+                </div>
+              )}
               {holdOriginal && <span className="pg-corner-badge left">ORIGINAL SIN REVELAR</span>}
               {!holdOriginal && (compareMode === 'before-after' || compareMode === 'split-side') && (
                 <>
@@ -1443,6 +1665,187 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
           <div key={rightTab} className="pg-tab-panel-anim">
             {rightTab === 'develop' && (
               <>
+                {/* Stage 5 Accordion 0: Native 16-bit RAW Sensor Develop (LibRaw) */}
+                {activePhoto?.isRaw && (
+                  <details className="ps-accordion ps-raw-accordion" open>
+                    <summary className="ps-accordion-head">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <span className="ps-raw-badge">RAW 16-bit</span>
+                        Sensor LibRaw {activePhoto.rawMeta?.isXTrans ? '(X-Trans)' : ''}
+                      </span>
+                      <ChevronDown size={12} className="ps-acc-chev" />
+                    </summary>
+                    <div className="ps-accordion-body">
+                      <div className="field-row">
+                        <span className="field-label-row">Balance de blancos (Sensor)</span>
+                        <div className="seg-group" style={{ width: '100%' }}>
+                          {(
+                            [
+                              ['camera', 'Cámara'],
+                              ['auto', 'Auto'],
+                              ['daylight', 'Día'],
+                              ['custom', 'Manual'],
+                            ] as const
+                          ).map(([id, lbl]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              className={`seg-btn ${activeRawParams.wbMode === id ? 'active' : ''}`}
+                              style={{ flex: 1, fontSize: 10 }}
+                              onClick={() => updateRawParam('wbMode', id)}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {activeRawParams.wbMode === 'custom' && (
+                        <>
+                          <div className="slider-row">
+                            <div className="slider-head">
+                              <span>Temp. RAW</span>
+                              <span className="slider-val">{activeRawParams.wbTemp >= 0 ? '+' : ''}{Math.round(activeRawParams.wbTemp)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="range-input"
+                              min={-100}
+                              max={100}
+                              value={Math.round(activeRawParams.wbTemp)}
+                              onChange={(e) => updateRawParam('wbTemp', Number(e.target.value))}
+                              onDoubleClick={() => updateRawParam('wbTemp', 0)}
+                            />
+                          </div>
+                          <div className="slider-row">
+                            <div className="slider-head">
+                              <span>Matiz RAW</span>
+                              <span className="slider-val">{activeRawParams.wbTint >= 0 ? '+' : ''}{Math.round(activeRawParams.wbTint)}</span>
+                            </div>
+                            <input
+                              type="range"
+                              className="range-input"
+                              min={-100}
+                              max={100}
+                              value={Math.round(activeRawParams.wbTint)}
+                              onChange={(e) => updateRawParam('wbTint', Number(e.target.value))}
+                              onDoubleClick={() => updateRawParam('wbTint', 0)}
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      <div className="slider-row">
+                        <div className="slider-head">
+                          <span>Exposición RAW (Pre-conversión)</span>
+                          <span className="slider-val">
+                            {activeRawParams.exposureEv >= 0 ? '+' : ''}{activeRawParams.exposureEv.toFixed(2)} EV
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          className="range-input"
+                          min={-300}
+                          max={300}
+                          value={Math.round(activeRawParams.exposureEv * 100)}
+                          onChange={(e) => updateRawParam('exposureEv', Number(e.target.value) / 100)}
+                          onDoubleClick={() => updateRawParam('exposureEv', 0)}
+                        />
+                      </div>
+
+                      <div className="field-row">
+                        <span className="field-label-row">Recuperación de altas luces</span>
+                        <select
+                          className="select-input"
+                          value={activeRawParams.highlightMode}
+                          onChange={(e) => updateRawParam('highlightMode', Number(e.target.value) as 0 | 1 | 2 | 5)}
+                        >
+                          <option value={0}>0 · Recortar (Estándar)</option>
+                          <option value={1}>1 · Sin recorte (Rango completo)</option>
+                          <option value={2}>2 · Mezclar (Suave / Recomendado)</option>
+                          <option value={5}>5 · Reconstruir canales del sensor</option>
+                        </select>
+                      </div>
+
+                      <div className="field-row">
+                        <span className="field-label-row">Demosaicing</span>
+                        <select
+                          className="select-input"
+                          value={activeRawParams.demosaic}
+                          onChange={(e) => updateRawParam('demosaic', e.target.value as RawDevelopParams['demosaic'])}
+                        >
+                          <option value="dht">DHT (Alta nitidez Bayer)</option>
+                          <option value="aahd">AAHD (Antialiasing detalle)</option>
+                          <option value="ahd">AHD (Clásico equilibrado)</option>
+                          <option value="dcb">DCB (Bordes limpios)</option>
+                          <option value="ppg">PPG (Rápido)</option>
+                          <option value="linear">Lineal (Borrador)</option>
+                        </select>
+                      </div>
+
+                      <div className="field-row">
+                        <span className="field-label-row">Matriz de cámara / Espacio</span>
+                        <div style={{ display: 'flex', gap: 5 }}>
+                          <select
+                            className="select-input"
+                            style={{ flex: 1 }}
+                            value={activeRawParams.colorMatrix}
+                            onChange={(e) => updateRawParam('colorMatrix', Number(e.target.value) as 0 | 1 | 3)}
+                          >
+                            <option value={1}>Perfil cámara</option>
+                            <option value={3}>Forzar matriz</option>
+                            <option value={0}>Sin matriz</option>
+                          </select>
+                          <select
+                            className="select-input"
+                            style={{ flex: 1 }}
+                            value={activeRawParams.outputSpace}
+                            onChange={(e) =>
+                              updateRawParam('outputSpace', e.target.value as RawDevelopParams['outputSpace'])
+                            }
+                          >
+                            <option value="srgb">sRGB</option>
+                            <option value="adobe_rgb">Adobe RGB</option>
+                            <option value="wide">Wide Gamut</option>
+                            <option value="prophoto">ProPhoto</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="slider-row">
+                        <div className="slider-head">
+                          <span>Ruido Wavelet RAW (Sensor)</span>
+                          <span className="slider-val">{Math.round(activeRawParams.denoiseThreshold)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          className="range-input"
+                          min={0}
+                          max={600}
+                          step={10}
+                          value={Math.round(activeRawParams.denoiseThreshold)}
+                          onChange={(e) => updateRawParam('denoiseThreshold', Number(e.target.value))}
+                          onDoubleClick={() => updateRawParam('denoiseThreshold', 0)}
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ width: '100%' }}
+                        onClick={() =>
+                          setRawParamsByPhotoId((prev) => ({
+                            ...prev,
+                            [activePhoto.id]: cloneRawDevelopParams(DEFAULT_RAW_DEVELOP_PARAMS),
+                          }))
+                        }
+                      >
+                        <RotateCcw size={10} /> Restablecer revelado RAW
+                      </button>
+                    </div>
+                  </details>
+                )}
+
                 {/* Accordion 1: Luz / Tono */}
                 <details className="ps-accordion" open>
                   <summary className="ps-accordion-head">

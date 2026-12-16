@@ -261,6 +261,7 @@ export async function exportDevelopedPhotoBytes(params: {
   develop: PhotoDevelopState;
   settings: PhotoExportSettings;
   originalFileBytes?: Uint8Array | null;
+  rgb16Input?: { rgb16: Uint16Array; width: number; height: number } | null;
 }): Promise<{
   bytes: Uint8Array;
   ext: 'jpg' | 'png' | 'tif';
@@ -268,39 +269,67 @@ export async function exportDevelopedPhotoBytes(params: {
   height: number;
   bitDepth: 8 | 16;
 }> {
-  const { still, develop, settings, originalFileBytes } = params;
-  const w = still.width;
-  const h = still.height;
+  const { still, develop, settings, originalFileBytes, rgb16Input } = params;
+
+  // Stage 5: True 16-bit sensor -> 32-bit float -> 16-bit TIFF / PNG / JPEG export path (zero 8-bit bottleneck!)
+  const activeRgb16 =
+    rgb16Input ??
+    (still.rawRgb16 && still.rawBufferWidth && still.rawBufferHeight
+      ? { rgb16: still.rawRgb16, width: still.rawBufferWidth, height: still.rawBufferHeight }
+      : null);
+
+  const w = activeRgb16 ? activeRgb16.width : still.width;
+  const h = activeRgb16 ? activeRgb16.height : still.height;
 
   const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = w;
-  srcCanvas.height = h;
-  const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('No se pudo crear el contexto de exportación.');
-  ctx.drawImage(still.source, 0, 0, w, h);
-  const imgData = ctx.getImageData(0, 0, w, h);
+  let developed;
 
-  const developed = developPhotoBuffer({
-    rgba: imgData.data,
-    width: w,
-    height: h,
-    develop,
-    colorSpace: settings.colorSpace,
-    include16BitRgb: settings.format === 'tiff16',
-  });
+  if (activeRgb16) {
+    developed = developPhotoBuffer({
+      rgb16: activeRgb16.rgb16,
+      width: w,
+      height: h,
+      develop,
+      colorSpace: settings.colorSpace,
+      include16BitRgb: settings.format === 'tiff16',
+    });
+  } else {
+    srcCanvas.width = w;
+    srcCanvas.height = h;
+    const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('No se pudo crear el contexto de exportación.');
+    ctx.drawImage(still.source, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    developed = developPhotoBuffer({
+      rgba: imgData.data,
+      width: w,
+      height: h,
+      develop,
+      colorSpace: settings.colorSpace,
+      include16BitRgb: settings.format === 'tiff16',
+    });
+  }
 
   if (settings.format === 'tiff16' && developed.rgb16) {
     srcCanvas.width = 0;
     srcCanvas.height = 0;
+    const camTag = still.rawMeta
+      ? `${still.rawMeta.cameraMake} ${still.rawMeta.cameraModel} | ISO ${Math.round(still.rawMeta.iso)} | ${still.rawMeta.bitDepth}-bit RAW | `
+      : '';
     const tiffBytes = encodeRgb16Tiff({
       rgb16: developed.rgb16,
       width: w,
       height: h,
       colorSpace: settings.colorSpace,
+      description: `${camTag}ColorSpace: ${settings.colorSpace === 'adobe_rgb' ? 'Adobe RGB (1998)' : 'sRGB IEC61966-2.1'} 16-bit`,
     });
     return { bytes: tiffBytes, ext: 'tif', width: w, height: h, bitDepth: 16 };
   }
 
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const ctx = srcCanvas.getContext('2d');
+  if (!ctx) throw new Error('No se pudo crear el contexto de exportación.');
   const outData = new ImageData(new Uint8ClampedArray(developed.rgba8), w, h);
   ctx.putImageData(outData, 0, 0);
 

@@ -4,6 +4,8 @@ dist/
 dist-electron/
 release/
 ofx/build/
+raw/build/
+raw/third_party/
 
 # Compiled test bundles (rebuilt by the npm test:* scripts)
 scripts/*.cjs

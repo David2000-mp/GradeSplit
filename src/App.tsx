@@ -2387,7 +2387,7 @@ export default function App() {
       <input
         ref={refInputRef}
         type="file"
-        accept="image/*,.tif,.tiff"
+        accept="image/*,.tif,.tiff,.cr2,.cr3,.nef,.arw,.dng,.raf,.orf,.rw2,.pef"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
@@ -2399,7 +2399,7 @@ export default function App() {
       <input
         ref={finalInputRef}
         type="file"
-        accept="image/*,.tif,.tiff"
+        accept="image/*,.tif,.tiff,.cr2,.cr3,.nef,.arw,.dng,.raf,.orf,.rw2,.pef"
         multiple
         style={{ display: 'none' }}
         onChange={(e) => {
