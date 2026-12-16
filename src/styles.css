@@ -4897,3 +4897,416 @@ input[type='range']::-webkit-slider-thumb:hover {
   border-radius: 999px;
   transition: width 180ms ease-out;
 }
+
+/* ============================================================================
+   STAGE 4: DEDICATED PHOTO STUDIO WORKSPACE (LIGHTROOM / PHOTOSHOP FLOW)
+   ============================================================================ */
+
+.photo-studio {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.ps-left {
+  width: 268px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+  min-height: 0;
+}
+
+.ps-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.ps-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ps-preset-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ps-active-preset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(255, 196, 0, 0.07);
+  border-bottom: 1px solid rgba(255, 196, 0, 0.22);
+}
+
+.ps-active-preset-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ps-mod-badge {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 196, 0, 0.18);
+  color: var(--intenza-yellow);
+  font-weight: 700;
+}
+
+.ps-active-preset-sub {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.ps-preset-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.ps-preset-card:hover {
+  border-color: rgba(255, 196, 0, 0.42);
+  background: var(--bg-elevated);
+}
+
+.ps-preset-card.active {
+  border-color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.07);
+}
+
+.ps-preset-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ps-preset-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-preset-cat {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ps-preset-desc {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.ps-preset-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ps-meta-card {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-meta-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 10px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--text-muted);
+}
+
+.ps-center {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #09090a;
+}
+
+.ps-stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.ps-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 14px;
+  user-select: none;
+}
+
+.ps-canvas-wrap.zoomed {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.ps-canvas-wrap.drag-over {
+  outline: 2px dashed var(--intenza-yellow);
+  outline-offset: -8px;
+  background: rgba(255, 196, 0, 0.04);
+}
+
+.ps-preview-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+}
+
+.ps-empty-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 360px;
+  padding: 28px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ps-empty-stage strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+/* Bottom Lightroom-Style Filmstrip */
+.ps-filmstrip {
+  height: 92px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.ps-filmstrip-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 78px;
+  flex-shrink: 0;
+}
+
+.ps-filmstrip-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.ps-filmstrip-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.ps-thumb-item {
+  position: relative;
+  width: 96px;
+  height: 74px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid var(--border);
+  background: #111;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.ps-thumb-item:hover {
+  border-color: rgba(255, 196, 0, 0.5);
+  transform: translateY(-1px);
+}
+
+.ps-thumb-item.active {
+  border-color: var(--intenza-yellow);
+  box-shadow: 0 0 0 1px var(--intenza-yellow);
+}
+
+.ps-thumb-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ps-thumb-edited-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--intenza-yellow);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+}
+
+.ps-thumb-check {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(12, 12, 14, 0.72);
+  color: #111;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ps-thumb-check.on {
+  background: var(--intenza-yellow);
+  border-color: var(--intenza-yellow);
+}
+
+.ps-thumb-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 5px;
+  font-size: 9px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+  color: #f0f0f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Collapsible Develop Accordions */
+.ps-right {
+  width: 320px;
+}
+
+.ps-accordion {
+  border-bottom: 1px solid var(--border);
+}
+
+.ps-accordion-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.015);
+  transition: background 140ms var(--ease);
+}
+
+.ps-accordion-head::-webkit-details-marker {
+  display: none;
+}
+
+.ps-accordion-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ps-acc-chev {
+  transition: transform 160ms var(--ease);
+  color: var(--text-muted);
+}
+
+.ps-accordion[open] .ps-acc-chev {
+  transform: rotate(180deg);
+}
+
+.ps-accordion-body {
+  padding: 4px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

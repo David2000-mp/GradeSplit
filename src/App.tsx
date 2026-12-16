@@ -8,6 +8,7 @@ import { IntenzaMark } from './components/IntenzaMark';
 import { AppMenuBar, AppMenuGroup } from './components/AppMenuBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import type { PowerGradeToolCategory, StudioEditBridge } from './components/PowerGradeStudio';
+import type { PhotoEditBridge } from './components/PhotoStudio';
 import { PasteAttributesModal } from './components/PasteAttributesModal';
 import {
   canRedo as canRedoHistory,
@@ -108,6 +109,9 @@ import {
 const PowerGradeStudio = lazy(() =>
   import('./components/PowerGradeStudio').then((m) => ({ default: m.PowerGradeStudio }))
 );
+const PhotoStudio = lazy(() =>
+  import('./components/PhotoStudio').then((m) => ({ default: m.PhotoStudio }))
+);
 
 const PRESETS_STORAGE_KEY = 'gradesplit_presets_v1';
 const DAVINCI_LUT_DIR_KEY = 'gradesplit_davinci_lut_dir_v1';
@@ -134,7 +138,7 @@ export default function App() {
   const [gallery, setGallery] = useState<LoadedStill[]>([]);
   const [batchRefs, setBatchRefs] = useState<LoadedStill[]>([]);
   const [batchClips, setBatchClips] = useState<LoadedStill[]>([]);
-  const [workspaceView, setWorkspaceView] = useState<'viewer' | 'batch' | 'powergrade'>('viewer');
+  const [workspaceView, setWorkspaceView] = useState<'viewer' | 'batch' | 'powergrade' | 'photo'>('viewer');
   const [watermark, setWatermark] = useState<LoadedWatermark | null>(null);
   const [config, setConfig] = useState<ComparisonConfig>(DEFAULT_CONFIG);
 
@@ -189,6 +193,9 @@ export default function App() {
   const [studioEditBridge, setStudioEditBridge] = useState<StudioEditBridge | null>(null);
   const studioEditBridgeRef = useRef<StudioEditBridge | null>(null);
   studioEditBridgeRef.current = studioEditBridge;
+  const [photoEditBridge, setPhotoEditBridge] = useState<PhotoEditBridge | null>(null);
+  const photoEditBridgeRef = useRef<PhotoEditBridge | null>(null);
+  photoEditBridgeRef.current = photoEditBridge;
 
   // Stage 2: Shared Grade Clipboard + Independent Undo/Redo for Visor & Lote
   const [sharedClipboard, setSharedClipboard] = useState<GradeAdjustmentPacket | null>(() =>
@@ -924,6 +931,7 @@ export default function App() {
       if (mod && !e.shiftKey && key === 'z') {
         e.preventDefault();
         if (workspaceView === 'powergrade') studioEditBridgeRef.current?.undo();
+        else if (workspaceView === 'photo') photoEditBridgeRef.current?.undo();
         else if (workspaceView === 'batch') handleBatchUndo();
         else handleViewerUndo();
         return;
@@ -933,6 +941,7 @@ export default function App() {
       if ((mod && key === 'y') || (mod && e.shiftKey && key === 'z')) {
         e.preventDefault();
         if (workspaceView === 'powergrade') studioEditBridgeRef.current?.redo();
+        else if (workspaceView === 'photo') photoEditBridgeRef.current?.redo();
         else if (workspaceView === 'batch') handleBatchRedo();
         else handleViewerRedo();
         return;
@@ -940,11 +949,13 @@ export default function App() {
 
       // Copy (contextual):
       // - Visor: Ctrl+C copies comparative PNG; Ctrl+Shift+C copies color adjustments
-      // - PowerGrade & Lote: Ctrl+C (and Ctrl+Shift+C) copies color adjustments
+      // - PowerGrade, Foto & Lote: Ctrl+C (and Ctrl+Shift+C) copies adjustments
       if (mod && key === 'c') {
         e.preventDefault();
         if (workspaceView === 'powergrade') {
           studioEditBridgeRef.current?.copyGrade();
+        } else if (workspaceView === 'photo') {
+          photoEditBridgeRef.current?.copyAdjustments();
         } else if (workspaceView === 'batch') {
           handleBatchCopyGrade();
         } else if (e.shiftKey) {
@@ -961,6 +972,9 @@ export default function App() {
         if (workspaceView === 'powergrade') {
           if (e.shiftKey) studioEditBridgeRef.current?.openSelectivePaste();
           else studioEditBridgeRef.current?.pasteGrade();
+        } else if (workspaceView === 'photo') {
+          if (e.shiftKey) photoEditBridgeRef.current?.openSelectivePaste();
+          else photoEditBridgeRef.current?.pasteAdjustments();
         } else if (workspaceView === 'batch') {
           if (e.shiftKey) {
             if (!sharedClipboard && !readGradeClipboardPacket()) {
@@ -2097,11 +2111,14 @@ export default function App() {
             disabled:
               workspaceView === 'powergrade'
                 ? !studioEditBridge?.canUndo
-                : workspaceView === 'batch'
-                  ? !batchCanUndo
-                  : !viewerCanUndo,
+                : workspaceView === 'photo'
+                  ? !photoEditBridge?.canUndo
+                  : workspaceView === 'batch'
+                    ? !batchCanUndo
+                    : !viewerCanUndo,
             onSelect: () => {
               if (workspaceView === 'powergrade') studioEditBridge?.undo();
+              else if (workspaceView === 'photo') photoEditBridge?.undo();
               else if (workspaceView === 'batch') handleBatchUndo();
               else handleViewerUndo();
             },
@@ -2113,11 +2130,14 @@ export default function App() {
             disabled:
               workspaceView === 'powergrade'
                 ? !studioEditBridge?.canRedo
-                : workspaceView === 'batch'
-                  ? !batchCanRedo
-                  : !viewerCanRedo,
+                : workspaceView === 'photo'
+                  ? !photoEditBridge?.canRedo
+                  : workspaceView === 'batch'
+                    ? !batchCanRedo
+                    : !viewerCanRedo,
             onSelect: () => {
               if (workspaceView === 'powergrade') studioEditBridge?.redo();
+              else if (workspaceView === 'photo') photoEditBridge?.redo();
               else if (workspaceView === 'batch') handleBatchRedo();
               else handleViewerRedo();
             },
@@ -2125,21 +2145,23 @@ export default function App() {
           { type: 'separator', id: 'sep-e0' },
           {
             id: 'copy-grade',
-            label: 'Copiar ajustes de color',
+            label: workspaceView === 'photo' ? 'Copiar ajustes fotográficos' : 'Copiar ajustes de color',
             shortcut: workspaceView === 'viewer' ? 'Ctrl+Shift+C' : 'Ctrl+C',
             onSelect: () => {
               if (workspaceView === 'powergrade') studioEditBridge?.copyGrade();
+              else if (workspaceView === 'photo') photoEditBridge?.copyAdjustments();
               else if (workspaceView === 'batch') handleBatchCopyGrade();
               else handleViewerCopyAdjustments();
             },
           },
           {
             id: 'paste-grade',
-            label: 'Pegar ajustes de color',
+            label: workspaceView === 'photo' ? 'Pegar ajustes fotográficos' : 'Pegar ajustes de color',
             shortcut: 'Ctrl+V',
-            disabled: !sharedClipboard,
+            disabled: workspaceView === 'photo' ? !photoEditBridge?.hasClipboard : !sharedClipboard,
             onSelect: () => {
               if (workspaceView === 'powergrade') studioEditBridge?.pasteGrade();
+              else if (workspaceView === 'photo') photoEditBridge?.pasteAdjustments();
               else if (workspaceView === 'batch') {
                 const ids = selectedBatchClipId
                   ? [selectedBatchClipId]
@@ -2154,9 +2176,13 @@ export default function App() {
             id: 'paste-selective',
             label: 'Pegado selectivo de ajustes…',
             shortcut: 'Ctrl+Shift+V',
-            disabled: !sharedClipboard || workspaceView === 'viewer',
+            disabled:
+              workspaceView === 'photo'
+                ? !photoEditBridge?.hasClipboard
+                : !sharedClipboard || workspaceView === 'viewer',
             onSelect: () => {
               if (workspaceView === 'powergrade') studioEditBridge?.openSelectivePaste();
+              else if (workspaceView === 'photo') photoEditBridge?.openSelectivePaste();
               else if (workspaceView === 'batch') setShowBatchSelectivePaste(true);
             },
           },
@@ -2164,13 +2190,19 @@ export default function App() {
           {
             id: 'save-snapshot',
             label: 'Guardar instantánea (Snapshot)',
-            disabled: workspaceView !== 'powergrade',
-            onSelect: () => studioEditBridge?.saveQuickSnapshot(),
+            disabled: workspaceView !== 'powergrade' && workspaceView !== 'photo',
+            onSelect: () => {
+              if (workspaceView === 'photo') photoEditBridge?.saveQuickSnapshot();
+              else studioEditBridge?.saveQuickSnapshot();
+            },
           },
           {
             id: 'open-history',
             label: 'Abrir Historial e Instantáneas',
-            onSelect: () => openStudioCategory('history'),
+            onSelect: () => {
+              if (workspaceView === 'photo') photoEditBridge?.openHistoryTab();
+              else openStudioCategory('history');
+            },
           },
           { type: 'separator', id: 'sep-e0c' },
           {
@@ -2222,7 +2254,8 @@ export default function App() {
           { type: 'label', id: 'lbl-spaces', label: 'Espacios de trabajo' },
           { id: 'ws-viewer', label: 'Visor de Comparativas', checked: workspaceView === 'viewer', onSelect: () => setWorkspaceView('viewer') },
           { id: 'ws-batch', label: 'Procesamiento por Lote', checked: workspaceView === 'batch', onSelect: () => setWorkspaceView('batch') },
-          { id: 'ws-pg', label: 'PowerGrade Studio', checked: workspaceView === 'powergrade', onSelect: () => setWorkspaceView('powergrade') },
+          { id: 'ws-pg', label: 'Video & PowerGrade (Rec.709 / Log)', checked: workspaceView === 'powergrade', onSelect: () => setWorkspaceView('powergrade') },
+          { id: 'ws-photo', label: 'Revelado Fotográfico (Foto Studio)', checked: workspaceView === 'photo', onSelect: () => setWorkspaceView('photo') },
           { type: 'separator', id: 'sep-t1' },
           { type: 'label', id: 'lbl-pg-cats', label: 'Categorías de Color (PowerGrade)' },
           { id: 'cat-match', label: 'Match & Forensics (OKLab)', onSelect: () => openStudioCategory('match') },
@@ -2335,6 +2368,7 @@ export default function App() {
       showScopes,
       showToast,
       studioEditBridge,
+      photoEditBridge,
       updateConfig,
       videoProgress,
       viewerCanRedo,
@@ -2473,9 +2507,16 @@ export default function App() {
             <button
               className={`nav-link ${workspaceView === 'powergrade' ? 'active' : ''}`}
               onClick={() => setWorkspaceView('powergrade')}
-              title="Estudio visual de PowerGrades (Rec.709 / Log + LUTs locales de tu PC + Referencia)"
+              title="Estudio de Video y PowerGrades (Rec.709 / Log + Ruedas 4-Way + Scopes + FFmpeg)"
             >
               PowerGrade
+            </button>
+            <button
+              className={`nav-link ${workspaceView === 'photo' ? 'active' : ''}`}
+              onClick={() => setWorkspaceView('photo')}
+              title="Estudio Fotográfico (Revelado no destructivo, Presets, Curvas RGB, Detalle y TIFF 16-bit)"
+            >
+              Foto
             </button>
           </nav>
 
@@ -2613,7 +2654,18 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="workspace">
-        {workspaceView === 'powergrade' ? (
+        {workspaceView === 'photo' ? (
+          <Suspense fallback={<div className="workspace-lazy-fallback">Cargando Estudio Fotográfico…</div>}>
+            <PhotoStudio
+              gallery={gallery}
+              initialPhoto={finalStill ?? refStill ?? gallery[0] ?? null}
+              onLoadPhotos={() => handleBrowseSlot('final')}
+              onDropPhotos={(files) => handleLoadFilesForSlot('final', files)}
+              onEditBridgeChange={setPhotoEditBridge}
+              onNotify={(msg, type) => showToast({ message: msg, type: type ?? 'info' }, 3200)}
+            />
+          </Suspense>
+        ) : workspaceView === 'powergrade' ? (
           <Suspense fallback={<div className="workspace-lazy-fallback">Cargando PowerGrade Studio…</div>}>
             <PowerGradeStudio
               followResolve={followResolve && !timelineProgress}
