@@ -13,6 +13,7 @@ import {
   PhotoDevelopState,
   PhotoInputColorSpace,
 } from './photoDevelopEngine';
+import type { CompiledLut3D } from './lutGenerator';
 import type { PhotoTileWorkerRequest, PhotoTileWorkerResponse } from './photoTileWorker';
 
 export function computeTileOverlapPad(width: number, height: number, st: PhotoDevelopState): number {
@@ -37,6 +38,7 @@ export async function developPhotoTiledParallel(params: {
   inputColorSpace?: PhotoInputColorSpace;
   inputLinear?: boolean;
   include16BitRgb?: boolean;
+  lookLut?: CompiledLut3D | null;
   onTileProgress?: (pct: number) => void;
 }): Promise<DevelopPhotoOutput> {
   const {
@@ -49,6 +51,7 @@ export async function developPhotoTiledParallel(params: {
     inputColorSpace = 'srgb',
     inputLinear = false,
     include16BitRgb = false,
+    lookLut = null,
     onTileProgress,
   } = params;
 
@@ -68,6 +71,7 @@ export async function developPhotoTiledParallel(params: {
       inputColorSpace,
       inputLinear,
       include16BitRgb,
+      lookLut,
     });
     onTileProgress?.(100);
     return out;
@@ -116,6 +120,13 @@ export async function developPhotoTiledParallel(params: {
         transfers.push(tileRgbaBuf);
       }
 
+      let lookLutBuf: ArrayBuffer | undefined;
+      if (lookLut && lookLut.size >= 2) {
+        const copy = new Float32Array(lookLut.data);
+        lookLutBuf = copy.buffer;
+        transfers.push(lookLutBuf);
+      }
+
       const req: PhotoTileWorkerRequest = {
         tileId: t,
         width,
@@ -130,6 +141,8 @@ export async function developPhotoTiledParallel(params: {
         inputLinear,
         include16BitRgb,
         refMaxEdge: Math.max(width, height),
+        lookLutSize: lookLut?.size,
+        lookLutData: lookLutBuf,
       };
 
       const p = new Promise<void>((resolve, reject) => {
@@ -165,6 +178,7 @@ export async function developPhotoTiledParallel(params: {
       inputColorSpace,
       inputLinear,
       include16BitRgb,
+      lookLut,
     });
     onTileProgress?.(100);
     return out;

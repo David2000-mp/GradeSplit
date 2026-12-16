@@ -10,6 +10,7 @@
  *  - Individual and batch export support
  */
 import { LoadedStill } from '../types';
+import type { CompiledLut3D } from './lutGenerator';
 import {
   applyPhotoCropToOutput,
   PhotoColorSpace,
@@ -280,6 +281,7 @@ export async function exportDevelopedPhotoBytes(params: {
     inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
     inputLinear?: boolean;
   } | null;
+  lookLut?: CompiledLut3D | null;
   onProgress?: (pct: number) => void;
 }): Promise<{
   bytes: Uint8Array;
@@ -288,7 +290,7 @@ export async function exportDevelopedPhotoBytes(params: {
   height: number;
   bitDepth: 8 | 16;
 }> {
-  const { still, develop, settings, originalFileBytes, rgb16Input, onProgress } = params;
+  const { still, develop, settings, originalFileBytes, rgb16Input, lookLut = null, onProgress } = params;
 
   // Stage 5 + Pack A: True 16-bit sensor -> Multi-Core Overlapped Tile Worker -> Crop/Rotate -> ICC/EXIF Export!
   const activeRgb16 =
@@ -318,6 +320,7 @@ export async function exportDevelopedPhotoBytes(params: {
       inputColorSpace: inSpace,
       inputLinear: inLin,
       include16BitRgb: settings.format === 'tiff16',
+      lookLut,
       onTileProgress: onProgress,
     });
   } else {
@@ -334,6 +337,7 @@ export async function exportDevelopedPhotoBytes(params: {
       develop,
       colorSpace: settings.colorSpace,
       include16BitRgb: settings.format === 'tiff16',
+      lookLut,
       onTileProgress: onProgress,
     });
   }

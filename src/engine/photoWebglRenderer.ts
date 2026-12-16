@@ -18,6 +18,8 @@ import {
   PhotoDevelopState,
   PhotoInputColorSpace,
 } from './photoDevelopEngine';
+import type { CompiledLut3D } from './lutGenerator';
+import { resolvePhotoLookLut } from './photoLookEngine';
 import {
   buildBradfordWbMatrix,
   getInputToLinearSrgbMatrix,
@@ -93,6 +95,10 @@ uniform sampler2D uPhotoTex;
 uniform sampler2D uCurveTex;
 uniform sampler2D uBlurFineTex;
 uniform sampler2D uBlurWideTex;
+uniform highp sampler3D uLookTex;
+uniform int uHasLook;
+uniform float uLookIntensity;
+uniform float uLookSize;
 uniform int uUseSeparableBlur;
 uniform vec2 uTexelSize;
 
@@ -361,6 +367,12 @@ vec3 evalPointDevelop(vec3 c) {
     col = linearToSrgb(lin);
   }
 
+  if (uHasLook == 1 && uLookIntensity > 0.001) {
+    vec3 lutCoord = (clamp(col, 0.0, 1.0) * (uLookSize - 1.0) + 0.5) / uLookSize;
+    vec3 lutCol = texture(uLookTex, lutCoord).rgb;
+    col = mix(col, lutCol, uLookIntensity);
+  }
+
   return clamp(col, 0.0, 1.0);
 }
 
@@ -504,6 +516,9 @@ export class PhotoWebGLRenderer {
   private blurProgram: WebGLProgram | null = null;
   private photoTex: WebGLTexture | null = null;
   private curveTex: WebGLTexture | null = null;
+  private lookTex: WebGLTexture | null = null;
+  private uploadedLookSig: string | null = null;
+  private uploadedLookSize = 2;
   private blurTemp: BlurTarget | null = null;
   private blurFine: BlurTarget | null = null;
   private blurWide: BlurTarget | null = null;
@@ -547,7 +562,7 @@ export class PhotoWebGLRenderer {
     }
 
     const uNames = [
-      'uPhotoTex', 'uCurveTex', 'uBlurFineTex', 'uBlurWideTex', 'uUseSeparableBlur', 'uTexelSize',
+      'uPhotoTex', 'uCurveTex', 'uBlurFineTex', 'uBlurWideTex', 'uLookTex', 'uHasLook', 'uLookIntensity', 'uLookSize', 'uUseSeparableBlur', 'uTexelSize',
       'uCompareMode', 'uSplitPos',
       'uCropRect', 'uStraightenRad', 'uAutoZoomInv', 'uRotate90', 'uRotAspect', 'uApplyCrop',
       'uInputMat', 'uInputTransfer', 'uWbMat', 'uHasWb',
@@ -569,6 +584,50 @@ export class PhotoWebGLRenderer {
 
     this.photoTex = this.createTex(gl);
     this.curveTex = this.createTex(gl);
+    this.lookTex = this.createLookTex3D(gl);
+  }
+
+  private createLookTex3D(gl: WebGL2RenderingContext): WebGLTexture | null {
+    const tex = gl.createTexture();
+    if (!tex) return null;
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+    // 2×2×2 identity seed so sampler3D is always complete even when uHasLook == 0
+    const id = new Uint8Array([
+      0, 0, 0, 255,   255, 0, 0, 255,
+      0, 255, 0, 255, 255, 255, 0, 255,
+      0, 0, 255, 255, 255, 0, 255, 255,
+      0, 255, 255, 255, 255, 255, 255, 255,
+    ]);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 2, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, id);
+    return tex;
+  }
+
+  private uploadLookIfNeeded(gl: WebGL2RenderingContext, key: string, lut: CompiledLut3D) {
+    if (!this.lookTex || this.uploadedLookSig === key) return;
+    const s = lut.size;
+    const total = s * s * s;
+    const rgba = new Uint8Array(total * 4);
+    const src = lut.data;
+    for (let i = 0; i < total; i++) {
+      const p3 = i * 3;
+      const p4 = i * 4;
+      const r = src[p3];
+      const g = src[p3 + 1];
+      const b = src[p3 + 2];
+      rgba[p4] = Math.round((r < 0 ? 0 : r > 1 ? 1 : r) * 255);
+      rgba[p4 + 1] = Math.round((g < 0 ? 0 : g > 1 ? 1 : g) * 255);
+      rgba[p4 + 2] = Math.round((b < 0 ? 0 : b > 1 ? 1 : b) * 255);
+      rgba[p4 + 3] = 255;
+    }
+    gl.bindTexture(gl.TEXTURE_3D, this.lookTex);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, s, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+    this.uploadedLookSig = key;
+    this.uploadedLookSize = s;
   }
 
   private createTex(gl: WebGL2RenderingContext): WebGLTexture | null {
@@ -852,9 +911,29 @@ export class PhotoWebGLRenderer {
     gl: WebGL2RenderingContext,
     st: PhotoDevelopState,
     inputColorSpace: PhotoInputColorSpace,
-    inputLinear: boolean
+    inputLinear: boolean,
+    externalLookLut?: CompiledLut3D | null
   ) {
     this.uploadCurvesIfNeeded(st);
+    const resolvedLook = resolvePhotoLookLut(st.look, externalLookLut);
+    if (resolvedLook && this.lookTex) {
+      this.uploadLookIfNeeded(gl, resolvedLook.key, resolvedLook.lut);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_3D, this.lookTex);
+      gl.uniform1i(this.uniforms.uLookTex, 4);
+      gl.uniform1i(this.uniforms.uHasLook, 1);
+      gl.uniform1f(this.uniforms.uLookIntensity, resolvedLook.intensity);
+      gl.uniform1f(this.uniforms.uLookSize, this.uploadedLookSize);
+    } else {
+      if (this.lookTex) {
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_3D, this.lookTex);
+        gl.uniform1i(this.uniforms.uLookTex, 4);
+      }
+      gl.uniform1i(this.uniforms.uHasLook, 0);
+      gl.uniform1f(this.uniforms.uLookIntensity, 0);
+      gl.uniform1f(this.uniforms.uLookSize, this.uploadedLookSize);
+    }
     const inMat = getInputToLinearSrgbMatrix(inputColorSpace);
     const inTransfer = inputLinear ? 1 : inputColorSpace === 'adobe_rgb' ? 2 : 0;
     gl.uniformMatrix3fv(this.uniforms.uInputMat, false, toGlMat3(inMat));
@@ -917,6 +996,7 @@ export class PhotoWebGLRenderer {
     } | null;
     develop: PhotoDevelopState;
     compareDevelopA?: PhotoDevelopState | null;
+    lookLut?: CompiledLut3D | null;
     compareMode: PhotoCompareMode;
     splitPos: number;
     bypassOriginal?: boolean;
@@ -982,12 +1062,12 @@ export class PhotoWebGLRenderer {
 
       gl.scissor(0, 0, splitPx, targetH);
       gl.uniform1i(this.uniforms.uCompareMode, 0);
-      this.bindDevelopUniforms(gl, params.compareDevelopA, inputColorSpace, inputLinear);
+      this.bindDevelopUniforms(gl, params.compareDevelopA, inputColorSpace, inputLinear, params.lookLut);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       gl.scissor(splitPx, 0, targetW - splitPx, targetH);
       gl.uniform1i(this.uniforms.uCompareMode, 0);
-      this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear);
+      this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       gl.disable(gl.SCISSOR_TEST);
@@ -1004,7 +1084,7 @@ export class PhotoWebGLRenderer {
 
     gl.uniform1i(this.uniforms.uCompareMode, modeInt);
     gl.uniform1f(this.uniforms.uSplitPos, params.splitPos);
-    this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear);
+    this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -1013,6 +1093,7 @@ export class PhotoWebGLRenderer {
     this.disposeBlurTargets(this.gl);
     if (this.photoTex) this.gl.deleteTexture(this.photoTex);
     if (this.curveTex) this.gl.deleteTexture(this.curveTex);
+    if (this.lookTex) this.gl.deleteTexture(this.lookTex);
     if (this.program) this.gl.deleteProgram(this.program);
     if (this.blurProgram) this.gl.deleteProgram(this.blurProgram);
     this.gl = null;

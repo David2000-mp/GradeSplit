@@ -27,6 +27,7 @@ jobs:
       - run: npm run test:stage5
       - run: npm run test:packa
       - run: npm run test:stagec
+      - run: npm run test:staged
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build

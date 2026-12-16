@@ -36,9 +36,21 @@ import {
   DEFAULT_RAW_DEVELOP_PARAMS,
   isRawDevelopParamsEqual,
 } from './rawEngine';
+import type { CompiledLut3D } from './lutGenerator';
+import { sampleLut3DTetrahedral } from './colorSpaceEngine';
+import {
+  clonePhotoLook,
+  DEFAULT_PHOTO_LOOK,
+  isPhotoLookEqual,
+  isPhotoLookIdentity,
+  PhotoLookState,
+  resolvePhotoLookLut,
+} from './photoLookEngine';
 
 export type PhotoColorSpace = 'srgb' | 'adobe_rgb';
 export type { PhotoInputColorSpace } from './photoColorScience';
+export type { PhotoLookState, PhotoLookKind } from './photoLookEngine';
+export { DEFAULT_PHOTO_LOOK, isPhotoLookIdentity } from './photoLookEngine';
 
 export type PhotoAspectPreset = 'free' | 'original' | '16:9' | '3:2' | '4:5' | '1:1' | '9:16';
 
@@ -113,6 +125,9 @@ export interface PhotoDevelopState {
 
   // Pack A (Fase A3): Non-destructive Crop, Straighten & 90-deg Rotation
   crop?: PhotoCropState;
+
+  // Stage D: Non-destructive Photographic Look Layer (14 Film Engine/Print profiles or external .cube LUT)
+  look?: PhotoLookState;
 }
 
 export const DEFAULT_PHOTO_DEVELOP: PhotoDevelopState = {
@@ -150,6 +165,7 @@ export function clonePhotoDevelop(state: PhotoDevelopState): PhotoDevelopState {
     hsl: JSON.parse(JSON.stringify(state.hsl ?? DEFAULT_SIX_COLOR_HUES)) as SixColorHueMap,
     raw: state.raw ? cloneRawDevelopParams(state.raw) : undefined,
     crop: state.crop ? { ...DEFAULT_PHOTO_CROP, ...state.crop } : undefined,
+    look: state.look ? clonePhotoLook(state.look) : undefined,
   };
 }
 
@@ -165,6 +181,7 @@ export function normalizePhotoDevelop(partial?: Partial<PhotoDevelopState> | nul
     } as SixColorHueMap,
     raw: partial.raw ? cloneRawDevelopParams(partial.raw) : undefined,
     crop: partial.crop ? { ...DEFAULT_PHOTO_CROP, ...partial.crop } : undefined,
+    look: partial.look ? clonePhotoLook(partial.look) : undefined,
   };
 }
 
@@ -172,9 +189,11 @@ export function isPhotoDevelopIdentity(st?: PhotoDevelopState | null): boolean {
   if (!st) return true;
   const rawNeutral = !st.raw || isRawDevelopParamsEqual(st.raw, DEFAULT_RAW_DEVELOP_PARAMS);
   const cropNeutral = isPhotoCropIdentity(st.crop);
+  const lookNeutral = isPhotoLookIdentity(st.look);
   return (
     rawNeutral &&
     cropNeutral &&
+    lookNeutral &&
     Math.abs(st.exposure) < 0.005 &&
     Math.abs(st.contrast) < 0.2 &&
     Math.abs(st.highlights) < 0.2 &&
@@ -234,6 +253,12 @@ export function inferPhotoEditMeta(
       return { label: `Enderezar ${c.straightenDeg >= 0 ? '+' : ''}${c.straightenDeg.toFixed(1)}°`, groupKey: 'p.str' };
     }
     return { label: `Recorte (${c.aspectPreset})`, groupKey: 'p.crop' };
+  }
+  if (!isPhotoLookEqual(prev.look, next.look)) {
+    const lk = next.look ?? DEFAULT_PHOTO_LOOK;
+    if (lk.kind === 'none') return { label: 'Look desactivado', groupKey: 'p.look' };
+    const name = lk.kind === 'film' ? (lk.filmProfileId || lk.printProfileId || 'Film') : (lk.cubeName || 'LUT .cube');
+    return { label: `Look: ${name} (${Math.round(lk.intensity)}%)`, groupKey: 'p.look' };
   }
   if (prev.exposure !== next.exposure) return { label: `Exposición ${fmt(next.exposure, 2, ' EV')}`, groupKey: 'p.exp' };
   if (prev.contrast !== next.contrast) return { label: `Contraste ${fmt(next.contrast)}`, groupKey: 'p.con' };
@@ -566,6 +591,7 @@ export function developPhotoBuffer(params: {
   inputLinear?: boolean;
   include16BitRgb?: boolean;
   refMaxEdge?: number;
+  lookLut?: CompiledLut3D | null;
 }): DevelopPhotoOutput {
   const {
     rgba,
@@ -578,6 +604,7 @@ export function developPhotoBuffer(params: {
     inputLinear = false,
     include16BitRgb = false,
     refMaxEdge,
+    lookLut,
   } = params;
   const n = w * h;
 
@@ -767,6 +794,27 @@ export function developPhotoBuffer(params: {
     rPlane[i] = pxOut[0];
     gPlane[i] = pxOut[1];
     bPlane[i] = pxOut[2];
+  }
+
+  // Step 3.5: Stage D Creative Look Layer (14 Film Engine/Print profiles or external .cube 3D LUT via tetrahedral interpolation)
+  const resolvedLook = resolvePhotoLookLut(st.look, lookLut);
+  if (resolvedLook) {
+    const { lut, intensity } = resolvedLook;
+    for (let i = 0; i < n; i++) {
+      const r0 = rPlane[i];
+      const g0 = gPlane[i];
+      const b0 = bPlane[i];
+      const cr = r0 < 0 ? 0 : r0 > 1 ? 1 : r0;
+      const cg = g0 < 0 ? 0 : g0 > 1 ? 1 : g0;
+      const cb = b0 < 0 ? 0 : b0 > 1 ? 1 : b0;
+      const [lr, lg, lb] = sampleLut3DTetrahedral(lut, cr, cg, cb);
+      const rOut = cr + (lr - cr) * intensity + (preserveWideGamut ? r0 - cr : 0);
+      const gOut = cg + (lg - cg) * intensity + (preserveWideGamut ? g0 - cg : 0);
+      const bOut = cb + (lb - cb) * intensity + (preserveWideGamut ? b0 - cb : 0);
+      rPlane[i] = preserveWideGamut ? rOut : clamp01(rOut);
+      gPlane[i] = preserveWideGamut ? gOut : clamp01(gOut);
+      bPlane[i] = preserveWideGamut ? bOut : clamp01(bOut);
+    }
   }
 
   // Step 4: C7 Multi-Scale Presence (2-Pass Gaussian Texture + Edge-Aware Guided Clarity) & Edge-Masked Sharpening
