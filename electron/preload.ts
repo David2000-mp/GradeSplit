@@ -99,6 +99,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   rawGetDecoderInfo: () => ipcRenderer.invoke('raw:info'),
   rawProbeFile: (filePath: string) => ipcRenderer.invoke('raw:probe', filePath),
   rawDevelopFile: (options: { filePath: string; params: unknown }) => ipcRenderer.invoke('raw:develop', options),
+  photoReadSidecar: (photoPath: string) => ipcRenderer.invoke('photo:readSidecar', photoPath),
+  photoWriteSidecar: (options: { photoPath: string; data: unknown }) =>
+    ipcRenderer.invoke('photo:writeSidecar', options),
   installDaVinciScript: (options: { fileName: string; scriptContent: string }) =>
     ipcRenderer.invoke('davinci:installScript', options),
   getDaVinciBridgeStatus: () => ipcRenderer.invoke('davinci:bridgeStatus'),

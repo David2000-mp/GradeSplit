@@ -41,6 +41,8 @@ export interface ProjectFileData {
   batchClipPaths: string[];
   watermarkDataUrl?: string;
   watermarkName?: string;
+  /** Pack A (Fase A4): Non-destructive PhotoStudio develop edits keyed by filePath or name */
+  photoDevelopByKey?: Record<string, unknown>;
 }
 
 export interface RawMetadata {
@@ -480,6 +482,21 @@ export interface ElectronAPI {
     rgb16Bytes?: Uint8Array;
     decodeMs?: number;
     halfSize?: boolean;
+    error?: string;
+  }>;
+  photoReadSidecar?: (photoPath: string) => Promise<{
+    ok: boolean;
+    found: boolean;
+    sidecarPath?: string;
+    data?: unknown;
+    error?: string;
+  }>;
+  photoWriteSidecar?: (options: {
+    photoPath: string;
+    data: unknown;
+  }) => Promise<{
+    ok: boolean;
+    sidecarPath?: string;
     error?: string;
   }>;
   installDaVinciScript: (options: {

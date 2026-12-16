@@ -2768,6 +2768,7 @@ input[type='range']::-webkit-slider-thumb:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -3679,8 +3680,10 @@ input[type='range']::-webkit-slider-thumb:hover {
 
 .pg-lut-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
+  min-width: 0;
+  width: 100%;
 }
 
 .pg-lut-card {
@@ -3688,6 +3691,8 @@ input[type='range']::-webkit-slider-thumb:hover {
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   padding: 0;
+  min-width: 0;
+  overflow: hidden;
   cursor: pointer;
   text-align: left;
   display: flex;
@@ -5387,4 +5392,72 @@ input[type='range']::-webkit-slider-thumb:hover {
   font-size: 9.5px;
   line-height: 1.3;
   color: #ffb8bd;
+}
+
+/* Pack A — Fotografía Pro (Zoom/Pan, WB Eyedropper, Hover Preview, Crop Presets, Sidecar) */
+.ps-canvas-wrap.pan-ready {
+  cursor: grab;
+}
+
+.ps-canvas-wrap.panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.ps-canvas-wrap.wb-cursor {
+  cursor: crosshair;
+}
+
+.ps-preview-canvas {
+  will-change: transform;
+  transition: none;
+}
+
+.ps-hover-preview-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(14, 14, 16, 0.88);
+  border: 1px solid rgba(255, 196, 0, 0.45);
+  color: var(--text-primary);
+  font-size: 11px;
+  backdrop-filter: blur(8px);
+  z-index: 7;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.ps-hover-preview-pill strong {
+  color: var(--intenza-yellow);
+}
+
+.ps-hover-preview-pill.wb {
+  border-color: rgba(126, 242, 166, 0.55);
+  color: #b8ffd2;
+}
+
+.ps-crop-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ps-sidecar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(95, 184, 120, 0.14);
+  border: 1px solid rgba(95, 184, 120, 0.36);
+  color: #8ce3a7;
+  font-size: 9.5px;
+  font-weight: 600;
 }

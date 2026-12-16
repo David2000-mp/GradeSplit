@@ -9,6 +9,7 @@ import { AppMenuBar, AppMenuGroup } from './components/AppMenuBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import type { PowerGradeToolCategory, StudioEditBridge } from './components/PowerGradeStudio';
 import type { PhotoEditBridge } from './components/PhotoStudio';
+import { normalizePhotoDevelop, type PhotoDevelopState } from './engine/photoDevelopEngine';
 import { PasteAttributesModal } from './components/PasteAttributesModal';
 import {
   canRedo as canRedoHistory,
@@ -214,6 +215,8 @@ export default function App() {
     )
   );
   const [showBatchSelectivePaste, setShowBatchSelectivePaste] = useState(false);
+  // Pack A (Fase A4): Persisted PhotoStudio develop map for .gradesplit project files
+  const [photoEditsMap, setPhotoEditsMap] = useState<Record<string, PhotoDevelopState>>({});
 
   interface ViewerEditableState {
     lutSettings: LutMatchSettings;
@@ -1190,7 +1193,7 @@ export default function App() {
   const handleSaveProject = useCallback(async () => {
     if (!window.electronAPI?.saveProjectDialog) return;
     const data: ProjectFileData = {
-      version: 2,
+      version: 3,
       savedAt: new Date().toISOString(),
       config,
       davinciLutDir,
@@ -1200,6 +1203,7 @@ export default function App() {
       batchClipPaths: batchClips.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
       watermarkDataUrl: watermark?.dataUrl,
       watermarkName: watermark?.name,
+      photoDevelopByKey: Object.keys(photoEditsMap).length > 0 ? photoEditsMap : undefined,
     };
     const defaultName =
       (config.metaProject.trim() || 'MiProyecto_Color').replace(/[^a-zA-Z0-9_\-]+/g, '_');
@@ -1211,7 +1215,7 @@ export default function App() {
     else if (!saved.canceled && saved.filePath) {
       showToast({ message: 'Proyecto .gradesplit guardado.', type: 'success', filePath: saved.filePath }, 5000);
     }
-  }, [config, davinciLutDir, refStill, finalStill, batchRefs, batchClips, watermark, showToast]);
+  }, [config, davinciLutDir, refStill, finalStill, batchRefs, batchClips, watermark, photoEditsMap, showToast]);
 
   const handleOpenProject = useCallback(async () => {
     if (!window.electronAPI?.openProjectDialog || !window.electronAPI?.readFileByPath) return;
@@ -1224,6 +1228,17 @@ export default function App() {
       if (data.watermarkDataUrl && data.watermarkName) {
         const wm = await loadWatermarkFromDataUrl(data.watermarkDataUrl, data.watermarkName);
         setWatermark(wm);
+      }
+      if (data.photoDevelopByKey && typeof data.photoDevelopByKey === 'object') {
+        const restored: Record<string, PhotoDevelopState> = {};
+        for (const [k, v] of Object.entries(data.photoDevelopByKey)) {
+          if (v && typeof v === 'object') {
+            restored[k] = normalizePhotoDevelop(v as Partial<PhotoDevelopState>);
+          }
+        }
+        setPhotoEditsMap(restored);
+      } else {
+        setPhotoEditsMap({});
       }
 
       const loadByPath = async (fp?: string): Promise<LoadedStill | null> => {
@@ -2659,6 +2674,8 @@ export default function App() {
             <PhotoStudio
               gallery={gallery}
               initialPhoto={finalStill ?? refStill ?? gallery[0] ?? null}
+              projectPhotoEdits={photoEditsMap}
+              onPhotoEditsMapChange={setPhotoEditsMap}
               onLoadPhotos={() => handleBrowseSlot('final')}
               onDropPhotos={(files) => handleLoadFilesForSlot('final', files)}
               onEditBridgeChange={setPhotoEditBridge}
