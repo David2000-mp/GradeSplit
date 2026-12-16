@@ -10,6 +10,7 @@ import {
   Crop,
   Download,
   Eye,
+  Flag,
   FolderPlus,
   Hand,
   History,
@@ -22,6 +23,8 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
+  Sun,
   Trash2,
   Upload,
   Wand2,
@@ -120,6 +123,8 @@ import { PhotoColorGradingPanel } from './photo/PhotoColorGradingPanel';
 import { PhotoMasksPanel } from './photo/PhotoMasksPanel';
 import { PhotoOpticsPanel } from './photo/PhotoOpticsPanel';
 import { PhotoMaskCanvasOverlay } from './photo/PhotoMaskCanvasOverlay';
+import { PhotoCropCanvasOverlay } from './photo/PhotoCropCanvasOverlay';
+import { computeAutoPhotoDevelop } from '../engine/photoAutoToneEngine';
 
 export type PhotoStudioTab = 'develop' | 'curves' | 'masks' | 'detail' | 'history';
 
@@ -324,6 +329,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [hoverLook, setHoverLook] = useState<PhotoLookState | null>(null);
   const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
   const [showMaskOverlay, setShowMaskOverlay] = useState(false);
+  // Stage F: Interactive on-canvas Crop Box (C), Clipping Warning (J), Session Culling (1-5 stars, P/X/U)
+  const [cropEditMode, setCropEditMode] = useState(false);
+  const [showClipping, setShowClipping] = useState(false);
+  const [cullByPhotoId, setCullByPhotoId] = useState<Record<string, { rating: number; flag: 'none' | 'pick' | 'reject' }>>({});
+  const [filmstripFilter, setFilmstripFilter] = useState<'all' | 'pick' | 'rated3' | 'unrejected'>('all');
   const cubeFileInputRef = useRef<HTMLInputElement>(null);
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
@@ -976,8 +986,58 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         setSpacePanMode(true);
         return;
       }
-      if (e.key === 'Escape' && wbPickMode) {
-        setWbPickMode(false);
+      if (e.key === 'Escape') {
+        if (wbPickMode) {
+          setWbPickMode(false);
+          return;
+        }
+        if (cropEditMode) {
+          setCropEditMode(false);
+          return;
+        }
+      }
+      if (!mod && e.key === 'Enter' && cropEditMode) {
+        e.preventDefault();
+        setCropEditMode(false);
+        return;
+      }
+      if (!mod && (e.key === 'j' || e.key === 'J') && activePhoto) {
+        e.preventDefault();
+        setShowClipping((v) => !v);
+        return;
+      }
+      if (!mod && (e.key === 'c' || e.key === 'C') && activePhoto) {
+        e.preventDefault();
+        setCropEditMode((v) => !v);
+        return;
+      }
+      if (!mod && activePhoto && ['1', '2', '3', '4', '5'].includes(e.key)) {
+        const star = Number(e.key);
+        setCullByPhotoId((prev) => {
+          const cur = prev[activePhoto.id] ?? { rating: 0, flag: 'none' as const };
+          return { ...prev, [activePhoto.id]: { ...cur, rating: cur.rating === star ? 0 : star } };
+        });
+        return;
+      }
+      if (!mod && activePhoto && (e.key === 'p' || e.key === 'P')) {
+        setCullByPhotoId((prev) => {
+          const cur = prev[activePhoto.id] ?? { rating: 0, flag: 'none' as const };
+          return { ...prev, [activePhoto.id]: { ...cur, flag: 'pick' } };
+        });
+        return;
+      }
+      if (!mod && activePhoto && (e.key === 'x' || e.key === 'X')) {
+        setCullByPhotoId((prev) => {
+          const cur = prev[activePhoto.id] ?? { rating: 0, flag: 'none' as const };
+          return { ...prev, [activePhoto.id]: { ...cur, flag: 'reject' } };
+        });
+        return;
+      }
+      if (!mod && activePhoto && (e.key === 'u' || e.key === 'U')) {
+        setCullByPhotoId((prev) => {
+          const cur = prev[activePhoto.id] ?? { rating: 0, flag: 'none' as const };
+          return { ...prev, [activePhoto.id]: { ...cur, flag: 'none' } };
+        });
         return;
       }
       if (!mod && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && photos.length > 1) {
@@ -1016,7 +1076,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [activePhoto?.id, photos, wbPickMode]);
+  }, [activePhoto?.id, cropEditMode, photos, wbPickMode]);
 
   // Pack A (Fase A3): Continuous cursor-centered mouse wheel zoom (1.0x .. 6.0x)
   useEffect(() => {
@@ -1360,6 +1420,53 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     [activeLook.intensity, activeLook.kind, applyParsedCubeLut, updateLook]
   );
 
+  const handleAutoTone = useCallback(() => {
+    if (!activePhoto) return;
+    const rawBuf =
+      activePhoto.isRaw && rawViewMode !== 'preview'
+        ? rawBufferCacheRef.current.get(activePhoto.id) ?? null
+        : null;
+    let res: ReturnType<typeof computeAutoPhotoDevelop>;
+    if (rawBuf) {
+      res = computeAutoPhotoDevelop({
+        rgb16: rawBuf.rgb16,
+        width: rawBuf.width,
+        height: rawBuf.height,
+        inputLinear: rawBuf.inputLinear,
+      });
+    } else {
+      const c = document.createElement('canvas');
+      const w = Math.min(320, Math.max(32, activePhoto.width));
+      const h = Math.max(32, Math.round((w * activePhoto.height) / Math.max(1, activePhoto.width)));
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(activePhoto.source, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      c.width = 0;
+      c.height = 0;
+      res = computeAutoPhotoDevelop({ rgba: data, width: w, height: h });
+    }
+    nextHistoryLabelRef.current = { label: 'Auto-revelado inteligente' };
+    setActiveDevelop((prev) => ({ ...prev, ...res.patch }), false);
+    onNotify?.(
+      `Auto-revelado aplicado (Exp ${res.patch.exposure && res.patch.exposure >= 0 ? '+' : ''}${(res.patch.exposure ?? 0).toFixed(2)} EV · Contraste ${res.patch.contrast ?? 0}).`,
+      'success'
+    );
+  }, [activePhoto, onNotify, rawViewMode, setActiveDevelop]);
+
+  const visibleFilmstripPhotos = useMemo(() => {
+    if (filmstripFilter === 'all') return photos;
+    return photos.filter((p) => {
+      const c = cullByPhotoId[p.id];
+      if (filmstripFilter === 'pick') return c?.flag === 'pick';
+      if (filmstripFilter === 'rated3') return (c?.rating ?? 0) >= 3;
+      if (filmstripFilter === 'unrejected') return c?.flag !== 'reject';
+      return true;
+    });
+  }, [cullByPhotoId, filmstripFilter, photos]);
+
   // Pack A + Stage E: Effective preview state supports Preset Hover & Live Film Look Hover without mutating Undo!
   const effectivePreviewDevelop = useMemo(() => {
     if (hoverPreset) {
@@ -1420,6 +1527,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         lookLut: activeCubeEntry?.lut ?? null,
         lookLutA: compareCubeEntryA?.lut ?? null,
         maskOverlayIdx: activeMaskOverlayIdx,
+        showClipping,
+        suppressCropPreview: cropEditMode,
         compareMode,
         splitPos,
         bypassOriginal: holdOriginal,
@@ -1468,7 +1577,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       lookLut: activeCubeEntry?.lut ?? null,
     });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(out.rgba8), w, h), 0, 0);
-  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion, activeCubeEntry, compareCubeEntryA, activeMaskOverlayIdx]);
+  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion, activeCubeEntry, compareCubeEntryA, activeMaskOverlayIdx, showClipping, cropEditMode]);
 
   // Preset Handlers (preserves existing crop/rotation just like Lightroom!)
   const handleApplyPresetToCurrent = useCallback(
@@ -2247,6 +2356,36 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
             <button
               type="button"
+              className="btn btn-sm"
+              disabled={!activePhoto}
+              onClick={handleAutoTone}
+              title="Auto-revelado inteligente basado en histograma (Exposición, Contraste, Altas Luces, Sombras y WB)"
+            >
+              <Sparkles size={12} /> Auto
+            </button>
+
+            <button
+              type="button"
+              className={`btn btn-sm ${cropEditMode ? 'btn-active' : ''}`}
+              disabled={!activePhoto}
+              onClick={() => setCropEditMode((v) => !v)}
+              title="Recorte interactivo sobre el visor (tecla C · Enter para confirmar)"
+            >
+              <Crop size={12} />
+            </button>
+
+            <button
+              type="button"
+              className={`btn btn-sm ${showClipping ? 'btn-active' : ''}`}
+              disabled={!activePhoto}
+              onClick={() => setShowClipping((v) => !v)}
+              title="Avisos de recorte: azul en negros aplastados, rojo en altas luces quemadas (tecla J)"
+            >
+              <Sun size={12} />
+            </button>
+
+            <button
+              type="button"
               className={`btn btn-sm ${wbPickMode ? 'btn-active' : ''}`}
               disabled={!activePhoto}
               onClick={() => setWbPickMode((v) => !v)}
@@ -2425,7 +2564,17 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 }}
               >
                 <canvas ref={canvasRef} className="ps-preview-canvas" />
-                {rightTab === 'masks' && selectedMask && selectedMask.enabled && !holdOriginal && (
+                {cropEditMode && !holdOriginal && (
+                  <PhotoCropCanvasOverlay
+                    crop={activeCrop}
+                    imageWidth={activePhoto.width}
+                    imageHeight={activePhoto.height}
+                    canvasRef={canvasRef}
+                    onChangeCrop={(nextCrop) => updateCrop(nextCrop)}
+                    onDone={() => setCropEditMode(false)}
+                  />
+                )}
+                {!cropEditMode && rightTab === 'masks' && selectedMask && selectedMask.enabled && !holdOriginal && (
                   <PhotoMaskCanvasOverlay
                     mask={selectedMask}
                     canvasRef={canvasRef}
@@ -2490,8 +2639,29 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         <div className="ps-filmstrip">
           <div className="ps-filmstrip-controls">
             <span className="ps-filmstrip-count">
-              {photos.length} foto{photos.length === 1 ? '' : 's'}
+              {visibleFilmstripPhotos.length}/{photos.length} foto{photos.length === 1 ? '' : 's'}
             </span>
+            {photos.length > 0 && (
+              <div className="ps-cull-filters" title="Atajos de selección: 1–5 estrellas · P Pick · X Rechazar · U Limpiar">
+                {(
+                  [
+                    ['all', 'Todas'],
+                    ['pick', 'Pick'],
+                    ['rated3', '≥3★'],
+                    ['unrejected', 'Sin X'],
+                  ] as const
+                ).map(([fid, flbl]) => (
+                  <button
+                    key={fid}
+                    type="button"
+                    className={`ps-cull-pill ${filmstripFilter === fid ? 'active' : ''}`}
+                    onClick={() => setFilmstripFilter(fid)}
+                  >
+                    {flbl}
+                  </button>
+                ))}
+              </div>
+            )}
             {photos.length > 1 && (
               <>
                 <button
@@ -2537,19 +2707,31 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
           </div>
 
           <div className="ps-filmstrip-scroll">
-            {photos.map((ph) => {
+            {visibleFilmstripPhotos.map((ph) => {
               const isCurrent = ph.id === activePhoto?.id;
               const hasEdits = !isPhotoDevelopIdentity(developByPhotoId[ph.id]);
               const isChecked = Boolean(selectedBatchIds[ph.id]);
+              const cull = cullByPhotoId[ph.id];
               return (
                 <div
                   key={ph.id}
-                  className={`ps-thumb-item ${isCurrent ? 'active' : ''}`}
+                  className={`ps-thumb-item ${isCurrent ? 'active' : ''} ${cull?.flag === 'reject' ? 'rejected' : ''}`}
                   onClick={() => setActivePhotoId(ph.id)}
-                  title={`${ph.name} (${ph.width}×${ph.height})`}
+                  title={`${ph.name} (${ph.width}×${ph.height}) · 1-5★ · P Pick · X Rechazar`}
                 >
                   <img src={ph.thumbUrl} alt={ph.name} />
                   {hasEdits && <span className="ps-thumb-edited-dot" title="Revelado activo" />}
+                  {cull?.flag && cull.flag !== 'none' && (
+                    <span className={`ps-thumb-flag ${cull.flag}`} title={cull.flag === 'pick' ? 'Pick (P)' : 'Rechazada (X)'}>
+                      <Flag size={8} />
+                    </span>
+                  )}
+                  {(cull?.rating ?? 0) > 0 && (
+                    <span className="ps-thumb-stars" title={`${cull?.rating} estrellas`}>
+                      {cull?.rating}
+                      <Star size={7} fill="currentColor" />
+                    </span>
+                  )}
                   <button
                     type="button"
                     className={`ps-thumb-check ${isChecked ? 'on' : ''}`}

@@ -164,10 +164,13 @@ uniform vec2 uCgParams; // (pivot, blendWidth)
 // Stage E: Local Masks (up to 4 simultaneous Linear / Radial / Luminance masks)
 uniform int uMaskCount;
 uniform int uMaskOverlayIdx;
+uniform int uShowClipping;
 uniform vec4 uMaskMeta[4]; // (kind: 0=linear,1=radial,2=luma; invert; opacity01; feather)
 uniform vec4 uMaskGeom[4]; // linear:(x1,y1,x2,y2), radial:(cx,cy,rx,ry), luma:(min,max,0,0)
 uniform vec4 uMaskAdjA[4]; // (expMul, contrast, highlights, shadows)
 uniform vec4 uMaskAdjB[4]; // (temp, tint, saturation, clarity)
+uniform mat3 uMaskWbMat[4];
+uniform int uMaskHasWb[4];
 
 // Stage E: Optics, Film Grain, Halation, Vignette & Lens Corrections
 uniform vec4 uOpticsGrain;    // (amount, size, roughness, resScale)
@@ -345,12 +348,12 @@ vec3 applyLocalMasksPoint(vec3 col, vec2 suv) {
     vec4 adjA = uMaskAdjA[i];
     vec4 adjB = uMaskAdjB[i];
     vec3 mcol = col;
-    if (abs(adjA.x - 1.0) > 0.002 || abs(adjB.x) > 0.2 || abs(adjB.y) > 0.2) {
+    if (abs(adjA.x - 1.0) > 0.002 || uMaskHasWb[i] == 1) {
       vec3 lin = srgbToLinear(mcol);
-      // Fast local WB tilt aligned with Bradford directionality
-      float t = adjB.x / 100.0;
-      float ti = adjB.y / 100.0;
-      lin *= vec3(1.0 + t * 0.26 + ti * 0.08, 1.0 - ti * 0.16, 1.0 - t * 0.26 + ti * 0.08);
+      // Stage F: Exact CIE Bradford 3x3 chromatic adaptation matching CPU photoMasksEngine 1:1
+      if (uMaskHasWb[i] == 1) {
+        lin = uMaskWbMat[i] * lin;
+      }
       lin *= adjA.x;
       lin = applyHighlightShoulderLinear(lin);
       mcol = linearToSrgb(lin);
@@ -567,6 +570,36 @@ vec3 sampleRing9(vec2 uv, float radPx) {
   return acc;
 }
 
+// Stage F: Post-develop 2-ring Film Halation scatter (reacts dynamically to Exposure/Highlights/Look!)
+float samplePostDevelopHalation(vec2 suv, float thr, float invSpan, float spread) {
+  vec2 r1 = uTexelSize * (spread * 0.48);
+  vec2 r2 = uTexelSize * (spread * 1.08);
+  const vec2 DIRS[8] = vec2[8](
+    vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
+    vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071), vec2(0.7071, -0.7071), vec2(-0.7071, -0.7071)
+  );
+  float acc = 0.0;
+  float wSum = 0.0;
+  // Center + inner ring (higher weight) + outer ring (wider warm bleed)
+  for (int i = 0; i < 8; i++) {
+    vec3 c1 = evalPointDevelop(decodeInputToSrgb(texture(uPhotoTex, clamp(suv + DIRS[i] * r1, vec2(0.0), vec2(1.0))).rgb));
+    float p1 = max(c1.r, max(c1.g, c1.b));
+    if (p1 > thr) {
+      float ex = (p1 - thr) * invSpan;
+      acc += ex * ex * 1.4;
+    }
+    wSum += 1.4;
+    vec3 c2 = evalPointDevelop(decodeInputToSrgb(texture(uPhotoTex, clamp(suv + DIRS[i] * r2, vec2(0.0), vec2(1.0))).rgb));
+    float p2 = max(c2.r, max(c2.g, c2.b));
+    if (p2 > thr) {
+      float ex = (p2 - thr) * invSpan;
+      acc += ex * ex * 0.65;
+    }
+    wSum += 0.65;
+  }
+  return acc / max(1.0, wSum);
+}
+
 vec3 developAtUv(vec2 uv) {
   vec2 suv = mapOutputUvToSource(uv);
   if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
@@ -689,18 +722,14 @@ vec3 developAtUv(vec2 uv) {
 
   col = clamp(col + vec3(yDelta), 0.0, 1.0);
 
-  // Step 4.5: Stage E Film Halation, Post-Crop Vignette & Organic Film Grain
+  // Step 4.5: Stage F Post-Develop Film Halation, Post-Crop Vignette & Organic Film Grain
   if (uOpticsHalation.x > 0.25) {
     float thr = clamp(uOpticsHalation.y, 0.5, 0.98);
     float invSpan = 1.0 / max(0.02, 1.0 - thr);
     float spread = uOpticsHalation.z * 6.5 * max(0.6, uOpticsGrain.w);
-    vec3 wGlow = uUseSeparableBlur == 1 ? blurWide : sampleRing9(suv, spread);
-    vec3 ringGlow = sampleRing9(suv, spread);
-    vec3 hMix = mix(ringGlow, wGlow, 0.55);
-    float pk = max(hMix.r, max(hMix.g, hMix.b));
-    if (pk > thr) {
-      float ex = (pk - thr) * invSpan;
-      float gVal = ex * ex * (uOpticsHalation.x / 100.0) * 0.65;
+    float glow = samplePostDevelopHalation(suv, thr, invSpan, spread);
+    float gVal = glow * (uOpticsHalation.x / 100.0) * 0.65;
+    if (gVal > 0.00005) {
       vec3 lin = srgbToLinear(col) + vec3(gVal * 1.0, gVal * 0.24, gVal * 0.05);
       col = linearToSrgb(lin);
     }
@@ -720,6 +749,17 @@ vec3 developAtUv(vec2 uv) {
   if (uMaskOverlayIdx >= 0 && uMaskOverlayIdx < uMaskCount) {
     float ovW = evalMaskWeight(uMaskOverlayIdx, suv, clamp(dot(col, LUMA_W), 0.0, 1.0));
     col = mix(col, vec3(0.95, 0.16, 0.22), ovW * 0.42);
+  }
+
+  // Stage F: Highlight / Shadow Clipping Warning Overlay (key J)
+  if (uShowClipping == 1) {
+    float hiPeak = max(col.r, max(col.g, col.b));
+    float loMin = min(col.r, min(col.g, col.b));
+    if (hiPeak >= 0.992) {
+      col = vec3(1.0, 0.16, 0.16);
+    } else if (loMin <= 0.008) {
+      col = vec3(0.14, 0.48, 1.0);
+    }
   }
 
   return col;
@@ -832,7 +872,7 @@ export class PhotoWebGLRenderer {
       'uSharpenAmount', 'uSharpenRadius', 'uSharpenMasking', 'uDenoiseLuma', 'uDenoiseChroma',
       'uHsl', 'uHasHsl', 'uHasCurves',
       'uHasCg', 'uCgSh', 'uCgMid', 'uCgHi', 'uCgParams',
-      'uMaskCount', 'uMaskOverlayIdx', 'uMaskMeta', 'uMaskGeom', 'uMaskAdjA', 'uMaskAdjB',
+      'uMaskCount', 'uMaskOverlayIdx', 'uShowClipping', 'uMaskMeta', 'uMaskGeom', 'uMaskAdjA', 'uMaskAdjB', 'uMaskWbMat', 'uMaskHasWb',
       'uOpticsGrain', 'uOpticsHalation', 'uOpticsVignette', 'uOpticsLens', 'uPhotoDims',
     ];
     for (const name of uNames) {
@@ -1137,17 +1177,32 @@ export class PhotoWebGLRenderer {
     const evalR = buildToneCurveEvaluator(curves.r);
     const evalG = buildToneCurveEvaluator(curves.g);
     const evalB = buildToneCurveEvaluator(curves.b);
-    const lut = new Uint8Array(256 * 4);
-    for (let i = 0; i < 256; i++) {
-      const x = i / 255;
-      lut[i * 4] = Math.round(evalR(x) * 255);
-      lut[i * 4 + 1] = Math.round(evalG(x) * 255);
-      lut[i * 4 + 2] = Math.round(evalB(x) * 255);
-      lut[i * 4 + 3] = Math.round(evalY(x) * 255);
-    }
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.curveTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut);
+    if (this.hasFloatLinear) {
+      // Stage F: 1024-step RGBA32F float tone curves eliminate 8-bit quantization on 16-bit RAW gradients
+      const steps = 1024;
+      const fLut = new Float32Array(steps * 4);
+      const inv = 1 / (steps - 1);
+      for (let i = 0; i < steps; i++) {
+        const x = i * inv;
+        fLut[i * 4] = evalR(x);
+        fLut[i * 4 + 1] = evalG(x);
+        fLut[i * 4 + 2] = evalB(x);
+        fLut[i * 4 + 3] = evalY(x);
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, steps, 1, 0, gl.RGBA, gl.FLOAT, fLut);
+    } else {
+      const lut = new Uint8Array(256 * 4);
+      for (let i = 0; i < 256; i++) {
+        const x = i / 255;
+        lut[i * 4] = Math.round(evalR(x) * 255);
+        lut[i * 4 + 1] = Math.round(evalG(x) * 255);
+        lut[i * 4 + 2] = Math.round(evalB(x) * 255);
+        lut[i * 4 + 3] = Math.round(evalY(x) * 255);
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lut);
+    }
     this.uploadedCurveSig = sig;
   }
 
@@ -1185,7 +1240,8 @@ export class PhotoWebGLRenderer {
     inputLinear: boolean,
     externalLookLut?: CompiledLut3D | null,
     lookSlot: 'main' | 'a' = 'main',
-    maskOverlayIdx = -1
+    maskOverlayIdx = -1,
+    showClipping = false
   ) {
     this.uploadCurvesIfNeeded(st);
     const activeTex = lookSlot === 'a' ? this.lookTexA : this.lookTex;
@@ -1275,6 +1331,14 @@ export class PhotoWebGLRenderer {
     const geomFlat = new Float32Array(16);
     const adjAFlat = new Float32Array(16);
     const adjBFlat = new Float32Array(16);
+    const maskWbFlat = new Float32Array(36);
+    const maskHasWb = new Int32Array(4);
+    for (let i = 0; i < 4; i++) {
+      // Default identity matrix per slot
+      maskWbFlat[i * 9] = 1;
+      maskWbFlat[i * 9 + 4] = 1;
+      maskWbFlat[i * 9 + 8] = 1;
+    }
     for (let i = 0; i < activeMasks.length; i++) {
       const m = activeMasks[i];
       const o4 = i * 4;
@@ -1298,13 +1362,20 @@ export class PhotoWebGLRenderer {
       adjBFlat[o4 + 1] = m.tint;
       adjBFlat[o4 + 2] = m.saturation;
       adjBFlat[o4 + 3] = m.clarity;
+      if (Math.abs(m.temp) > 0.2 || Math.abs(m.tint) > 0.2) {
+        maskHasWb[i] = 1;
+        maskWbFlat.set(toGlMat3(buildBradfordWbMatrix(m.temp, m.tint)), i * 9);
+      }
     }
     gl.uniform1i(this.uniforms.uMaskCount, activeMasks.length);
     gl.uniform1i(this.uniforms.uMaskOverlayIdx, maskOverlayIdx);
+    gl.uniform1i(this.uniforms.uShowClipping, showClipping ? 1 : 0);
     gl.uniform4fv(this.uniforms.uMaskMeta, metaFlat);
     gl.uniform4fv(this.uniforms.uMaskGeom, geomFlat);
     gl.uniform4fv(this.uniforms.uMaskAdjA, adjAFlat);
     gl.uniform4fv(this.uniforms.uMaskAdjB, adjBFlat);
+    gl.uniformMatrix3fv(this.uniforms.uMaskWbMat, false, maskWbFlat);
+    gl.uniform1iv(this.uniforms.uMaskHasWb, maskHasWb);
 
     // Stage E: Optics, Grain, Halation, Vignette & Lens Corrections
     const opt = st.optics ?? DEFAULT_PHOTO_OPTICS;
@@ -1333,6 +1404,10 @@ export class PhotoWebGLRenderer {
     lookLutA?: CompiledLut3D | null;
     /** Optional active mask index (0..3) to draw rubylith mask overlay on canvas */
     maskOverlayIdx?: number;
+    /** Stage F: Highlight/Shadow clipping warning overlay (key J) */
+    showClipping?: boolean;
+    /** Stage F: When editing crop interactively on-canvas, show full rotated frame under Crop Box overlay */
+    suppressCropPreview?: boolean;
     compareMode: PhotoCompareMode;
     splitPos: number;
     bypassOriginal?: boolean;
@@ -1360,10 +1435,13 @@ export class PhotoWebGLRenderer {
       this.ensureBlurPyramids(gl);
     }
 
-    const crop = params.develop.crop ?? DEFAULT_PHOTO_CROP;
-    const swap = crop.rotate90 === 90 || crop.rotate90 === 270;
-    const baseW = Math.max(16, Math.round((swap ? this.photoH : this.photoW) * crop.w));
-    const baseH = Math.max(16, Math.round((swap ? this.photoW : this.photoH) * crop.h));
+    const rawCrop = params.develop.crop ?? DEFAULT_PHOTO_CROP;
+    const effectiveCrop = params.suppressCropPreview
+      ? { ...DEFAULT_PHOTO_CROP, rotate90: rawCrop.rotate90, straightenDeg: rawCrop.straightenDeg }
+      : rawCrop;
+    const swap = effectiveCrop.rotate90 === 90 || effectiveCrop.rotate90 === 270;
+    const baseW = Math.max(16, Math.round((swap ? this.photoH : this.photoW) * effectiveCrop.w));
+    const baseH = Math.max(16, Math.round((swap ? this.photoW : this.photoH) * effectiveCrop.h));
 
     const targetW = params.compareMode === 'split-side' ? Math.min(2400, baseW * 2) : baseW;
     const targetH = baseH;
@@ -1396,7 +1474,7 @@ export class PhotoWebGLRenderer {
     }
 
     gl.uniform2f(this.uniforms.uTexelSize, 1 / Math.max(1, this.photoW), 1 / Math.max(1, this.photoH));
-    this.bindGeometryUniforms(gl, params.develop.crop);
+    this.bindGeometryUniforms(gl, effectiveCrop);
 
     if (params.compareMode === 'ab-wipe' && params.compareDevelopA && !params.bypassOriginal) {
       const splitPx = Math.max(1, Math.min(targetW - 1, Math.round(params.splitPos * targetW)));
@@ -1411,13 +1489,23 @@ export class PhotoWebGLRenderer {
         inputLinear,
         params.lookLutA ?? params.lookLut,
         'a',
-        -1
+        -1,
+        Boolean(params.showClipping)
       );
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       gl.scissor(splitPx, 0, targetW - splitPx, targetH);
       gl.uniform1i(this.uniforms.uCompareMode, 0);
-      this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut, 'main', params.maskOverlayIdx ?? -1);
+      this.bindDevelopUniforms(
+        gl,
+        params.develop,
+        inputColorSpace,
+        inputLinear,
+        params.lookLut,
+        'main',
+        params.maskOverlayIdx ?? -1,
+        Boolean(params.showClipping)
+      );
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       gl.disable(gl.SCISSOR_TEST);
@@ -1434,7 +1522,16 @@ export class PhotoWebGLRenderer {
 
     gl.uniform1i(this.uniforms.uCompareMode, modeInt);
     gl.uniform1f(this.uniforms.uSplitPos, params.splitPos);
-    this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut, 'main', params.maskOverlayIdx ?? -1);
+    this.bindDevelopUniforms(
+      gl,
+      params.develop,
+      inputColorSpace,
+      inputLinear,
+      params.lookLut,
+      'main',
+      params.maskOverlayIdx ?? -1,
+      Boolean(params.showClipping)
+    );
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 

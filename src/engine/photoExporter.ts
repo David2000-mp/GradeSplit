@@ -54,10 +54,14 @@ export function encodeRgb16Tiff(params: {
   colorSpace: PhotoColorSpace;
   software?: string;
   description?: string;
+  cameraMake?: string;
+  cameraModel?: string;
 }): Uint8Array {
   const { rgb16, width, height, colorSpace } = params;
   const softwareStr = `${params.software ?? 'INTENZA Color Photo Studio'}\0`;
   const descStr = `${params.description ?? (colorSpace === 'adobe_rgb' ? 'ColorSpace: Adobe RGB (1998) 16-bit' : 'ColorSpace: sRGB IEC61966-2.1 16-bit')}\0`;
+  const makeStr = params.cameraMake ? `${params.cameraMake.trim()}\0` : null;
+  const modelStr = params.cameraModel ? `${params.cameraModel.trim()}\0` : null;
   const now = new Date();
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const dateStr = `${now.getFullYear()}:${pad2(now.getMonth() + 1)}:${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}\0`;
@@ -65,17 +69,15 @@ export function encodeRgb16Tiff(params: {
   const enc = new TextEncoder();
   const swBytes = enc.encode(softwareStr);
   const descBytes = enc.encode(descStr);
+  const makeBytes = makeStr ? enc.encode(makeStr) : null;
+  const modelBytes = modelStr ? enc.encode(modelStr) : null;
   const dateBytes = enc.encode(dateStr);
   const iccBytes = buildBinaryIccProfile(colorSpace);
 
   const pixelByteLength = width * height * 3 * 2; // 3 channels * 2 bytes (uint16)
 
-  // IFD layout:
-  // Header: 8 bytes ("II", 42, IFD offset = 8)
-  // IFD: 2 bytes (count) + count * 12 bytes + 4 bytes (next IFD = 0)
-  // Extra data block: BitsPerSample (6B), XRes (8B), YRes (8B), Software, Desc, DateTime, ICCProfile (Tag 34675)
-  // Pixel strip: follows extra data (4-byte aligned)
-  const tagCount = 15;
+  // IFD layout: strictly ascending TIFF 6.0 tags (+ optional Tag 271 Make & Tag 272 Model)
+  const tagCount = 15 + (makeBytes ? 1 : 0) + (modelBytes ? 1 : 0);
   const ifdOffset = 8;
   const ifdSize = 2 + tagCount * 12 + 4;
   let cursor = ifdOffset + ifdSize;
@@ -90,6 +92,16 @@ export function encodeRgb16Tiff(params: {
   cursor += swBytes.byteLength + (swBytes.byteLength % 2);
   const descOffset = cursor;
   cursor += descBytes.byteLength + (descBytes.byteLength % 2);
+  let makeOffset = 0;
+  if (makeBytes) {
+    makeOffset = cursor;
+    cursor += makeBytes.byteLength + (makeBytes.byteLength % 2);
+  }
+  let modelOffset = 0;
+  if (modelBytes) {
+    modelOffset = cursor;
+    cursor += modelBytes.byteLength + (modelBytes.byteLength % 2);
+  }
   const dateOffset = cursor;
   cursor += dateBytes.byteLength + (dateBytes.byteLength % 2);
   const iccOffset = cursor;
@@ -130,6 +142,8 @@ export function encodeRgb16Tiff(params: {
   writeTag(259, 3, 1, 1); // Compression = 1 (None / Uncompressed)
   writeTag(262, 3, 1, 2); // PhotometricInterpretation = 2 (RGB)
   writeTag(270, 2, descBytes.byteLength, descOffset); // ImageDescription
+  if (makeBytes) writeTag(271, 2, makeBytes.byteLength, makeOffset); // Make
+  if (modelBytes) writeTag(272, 2, modelBytes.byteLength, modelOffset); // Model
   writeTag(273, 4, 1, stripOffset); // StripOffsets
   writeTag(277, 3, 1, 3); // SamplesPerPixel = 3 (RGB)
   writeTag(278, 4, 1, height); // RowsPerStrip = height (single contiguous strip)
@@ -154,6 +168,8 @@ export function encodeRgb16Tiff(params: {
 
   u8.set(swBytes, swOffset);
   u8.set(descBytes, descOffset);
+  if (makeBytes) u8.set(makeBytes, makeOffset);
+  if (modelBytes) u8.set(modelBytes, modelOffset);
   u8.set(dateBytes, dateOffset);
   u8.set(iccBytes, iccOffset);
 
@@ -358,6 +374,8 @@ export async function exportDevelopedPhotoBytes(params: {
       width: w,
       height: h,
       colorSpace: settings.colorSpace,
+      cameraMake: settings.preserveMetadata ? still.rawMeta?.cameraMake : undefined,
+      cameraModel: settings.preserveMetadata ? still.rawMeta?.cameraModel : undefined,
       description: `${camTag}ColorSpace: ${settings.colorSpace === 'adobe_rgb' ? 'Adobe RGB (1998)' : 'sRGB IEC61966-2.1'} 16-bit`,
     });
     return { bytes: tiffBytes, ext: 'tif', width: w, height: h, bitDepth: 16 };

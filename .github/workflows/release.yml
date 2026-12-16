@@ -1,0 +1,47 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run sync:check
+      - run: npx tsc --noEmit
+      - run: npx tsc -p tsconfig.electron.json --noEmit
+      - run: npm run test:stagec
+      - run: npm run test:staged
+      - run: npm run test:stagee
+      - run: npm run test:stagef
+      - run: npm run dist:win
+      - name: Upload Release Assets (idempotent)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $ver = $tag.TrimStart('v')
+          $assets = @(
+            "release/latest.yml",
+            "release/GradeSplit-Setup-$ver.exe",
+            "release/GradeSplit-Setup-$ver.exe.blockmap",
+            "release/GradeSplit-Portable-$ver.exe"
+          ) | Where-Object { Test-Path $_ }
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "INTENZA Color $tag" --generate-notes --latest
+          }

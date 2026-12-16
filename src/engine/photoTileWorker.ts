@@ -27,6 +27,7 @@ export interface PhotoTileWorkerRequest {
   refMaxEdge: number;
   globalYOffset: number;
   fullHeight: number;
+  lookLutKey?: string;
   lookLutSize?: number;
   lookLutData?: ArrayBuffer;
 }
@@ -38,14 +39,22 @@ export interface PhotoTileWorkerResponse {
   rgb16?: ArrayBuffer;
 }
 
+// Stage F: Persistent per-worker .cube LUT cache avoids re-transferring 33³ LUT buffers across batch exports!
+let cachedCubeKey: string | null = null;
+let cachedCubeLut: { size: number; data: Float32Array } | null = null;
+
 self.onmessage = (ev: MessageEvent<PhotoTileWorkerRequest>) => {
   const req = ev.data;
   const rgbaIn = req.rgba ? new Uint8ClampedArray(req.rgba) : undefined;
   const rgb16In = req.rgb16 ? new Uint16Array(req.rgb16) : undefined;
 
+  if (req.lookLutSize && req.lookLutData) {
+    cachedCubeKey = req.lookLutKey ?? '__inline__';
+    cachedCubeLut = { size: req.lookLutSize, data: new Float32Array(req.lookLutData) };
+  }
   const lookLut =
-    req.lookLutSize && req.lookLutData
-      ? { size: req.lookLutSize, data: new Float32Array(req.lookLutData) }
+    req.lookLutKey && cachedCubeKey === req.lookLutKey && cachedCubeLut
+      ? cachedCubeLut
       : null;
 
   const fullTile = developPhotoBuffer({
