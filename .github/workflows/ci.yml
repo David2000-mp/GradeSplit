@@ -21,6 +21,7 @@ jobs:
       - run: npx tsc -p tsconfig.electron.json --noEmit
       - run: npm run test:film
       - run: npm run test:optics
+      - run: npm run test:history
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build

@@ -28,11 +28,14 @@ const SHORTCUT_GROUPS: Array<{ title: string; rows: Array<{ keys: string; desc: 
     ],
   },
   {
-    title: 'Próximamente (Etapa 2)',
+    title: 'Edición, Historial y Portapapeles de Ajustes',
     rows: [
-      { keys: 'Ctrl + Z / Ctrl + Shift + Z', desc: 'Deshacer y rehacer ediciones con historial navegable' },
-      { keys: 'Ctrl + C / Ctrl + V', desc: 'Copiar y pegar ajustes de color en PowerGrade y Lote' },
-      { keys: 'Ctrl + Shift + C', desc: 'Copiar ajustes de color desde el Visor' },
+      { keys: 'Ctrl + Z', desc: 'Deshacer última modificación (Visor, PowerGrade y Lote)' },
+      { keys: 'Ctrl + Shift + Z / Ctrl + Y', desc: 'Rehacer modificación' },
+      { keys: 'Ctrl + C (PowerGrade / Lote)', desc: 'Copiar ajustes de color al portapapeles compartido' },
+      { keys: 'Ctrl + Shift + C (Visor)', desc: 'Copiar ajustes de color desde el Visor' },
+      { keys: 'Ctrl + V', desc: 'Pegar ajustes con protección automática de espacio de color y Foto↔Video' },
+      { keys: 'Ctrl + Shift + V', desc: 'Pegado selectivo: elegir módulos de color a aplicar' },
     ],
   },
 ];

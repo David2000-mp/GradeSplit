@@ -1,6 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ClipboardCopy,
+  ClipboardPaste,
   Download,
   Eye,
   Film,
@@ -9,12 +11,15 @@ import {
   FolderPlus,
   LayoutGrid,
   Layers,
+  Redo2,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import { LoadedStill, TimelineFrameItem } from '../types';
 import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
+import type { GradeAdjustmentPacket } from '../engine/gradeClipboard';
 
 interface BatchMatchViewProps {
   clientRefs: LoadedStill[];
@@ -46,6 +51,17 @@ interface BatchMatchViewProps {
   /** by clip id */
   pgSuggestions?: Record<string, { label: string; album: string; score: number }>;
   onApplyPowerGrade?: (match: BatchClipMatch) => void;
+  selectedClipId?: string | null;
+  onSelectClip?: (clipId: string) => void;
+  pastedGradesByClip?: Record<string, GradeAdjustmentPacket>;
+  hasClipboard?: boolean;
+  canUndoBatch?: boolean;
+  canRedoBatch?: boolean;
+  onUndoBatch?: () => void;
+  onRedoBatch?: () => void;
+  onCopyClipGrade?: (clipId: string) => void;
+  onPasteToClip?: (clipId: string) => void;
+  onPasteToAllClips?: () => void;
 }
 
 type SortMode = 'worst-first' | 'best-first' | 'original';
@@ -85,6 +101,17 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onReadPowerGrades,
   pgSuggestions = {},
   onApplyPowerGrade,
+  selectedClipId = null,
+  onSelectClip,
+  pastedGradesByClip = {},
+  hasClipboard = false,
+  canUndoBatch = false,
+  canRedoBatch = false,
+  onUndoBatch,
+  onRedoBatch,
+  onCopyClipGrade,
+  onPasteToClip,
+  onPasteToAllClips,
 }) => {
   const [sortMode, setSortMode] = useState<SortMode>('worst-first');
   const [dragRefOver, setDragRefOver] = useState(false);
@@ -360,6 +387,39 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                 {isBatchExporting ? 'Exportando...' : 'Exportar Lote'}
               </button>
 
+              {onUndoBatch && (
+                <button
+                  className="btn btn-sm btn-ghost"
+                  disabled={!canUndoBatch}
+                  onClick={onUndoBatch}
+                  title="Deshacer en Lote (Ctrl+Z)"
+                >
+                  <Undo2 size={13} />
+                </button>
+              )}
+
+              {onRedoBatch && (
+                <button
+                  className="btn btn-sm btn-ghost"
+                  disabled={!canRedoBatch}
+                  onClick={onRedoBatch}
+                  title="Rehacer en Lote (Ctrl+Shift+Z)"
+                >
+                  <Redo2 size={13} />
+                </button>
+              )}
+
+              {onPasteToAllClips && hasClipboard && (
+                <button
+                  className="btn btn-sm"
+                  onClick={onPasteToAllClips}
+                  title="Pegar los ajustes copiados a todos los clips del lote (Ctrl+V)"
+                >
+                  <ClipboardPaste size={13} />
+                  Pegar a todo el lote
+                </button>
+              )}
+
               <button
                 className="btn btn-sm"
                 onClick={onExportBatchReport}
@@ -399,12 +459,15 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
               const pg = pgSuggestions[item.clip.id];
               // suggest a PowerGrade only when its look is clearly closer to the reference than the clip is now
               const showPg = pg && pg.score >= 65 && pg.score >= score + 5;
+              const pasted = pastedGradesByClip[item.clip.id];
               const isSelected =
-                activeFinalId === item.clip.id && activeRefId === item.bestRef.id;
+                selectedClipId === item.clip.id ||
+                (!selectedClipId && activeFinalId === item.clip.id && activeRefId === item.bestRef.id);
               return (
                 <div
                   key={item.clip.id}
                   className={`batch-match-row ${isSelected ? 'selected' : ''}`}
+                  onClick={() => onSelectClip?.(item.clip.id)}
                 >
                   {/* Pair Preview: Clip -> Best Matching Ref */}
                   <div className="batch-pair-thumbs">
@@ -429,6 +492,37 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                         emparejado con <strong>{item.bestRef.name}</strong> · luz {item.affinityPct}%
                         {tl && !tl.hasGrade ? ' · sin grade' : ''}
                       </span>
+                      {pasted && (
+                        <span className="batch-pasted-pill" title={`Ajustes pegados desde ${pasted.sourceLabel}`}>
+                          Ajustes: {pasted.sourceLabel}
+                        </span>
+                      )}
+                      {onCopyClipGrade && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-xs"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCopyClipGrade(item.clip.id);
+                          }}
+                          title="Copiar ajustes de este clip (Ctrl+C)"
+                        >
+                          <ClipboardCopy size={11} />
+                        </button>
+                      )}
+                      {onPasteToClip && hasClipboard && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-xs"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPasteToClip(item.clip.id);
+                          }}
+                          title="Pegar ajustes copiados en este clip (Ctrl+V)"
+                        >
+                          <ClipboardPaste size={11} />
+                        </button>
+                      )}
                     </div>
                     <div className="batch-row-sub">
                       ADN Look: {item.bestReport.gradingDnaScore}% · Split {item.bestReport.splitToneScore}% · Balance{' '}

@@ -7,7 +7,27 @@ import { ResolveIndicator } from './components/ResolveIndicator';
 import { IntenzaMark } from './components/IntenzaMark';
 import { AppMenuBar, AppMenuGroup } from './components/AppMenuBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
-import type { PowerGradeToolCategory } from './components/PowerGradeStudio';
+import type { PowerGradeToolCategory, StudioEditBridge } from './components/PowerGradeStudio';
+import { PasteAttributesModal } from './components/PasteAttributesModal';
+import {
+  canRedo as canRedoHistory,
+  canUndo as canUndoHistory,
+  createHistoryStore,
+  deepCloneState,
+  ensureTimeline,
+  HistoryStore,
+  pushHistoryState,
+  redoHistory,
+  undoHistory,
+} from './engine/editHistoryEngine';
+import {
+  adaptGradePacketForViewerLut,
+  GRADE_CLIPBOARD_EVENT,
+  GradeAdjustmentPacket,
+  GradeAttributeSelection,
+  readGradeClipboardPacket,
+  saveGradeClipboardPacket,
+} from './engine/gradeClipboard';
 import {
   Copy,
   Download,
@@ -166,6 +186,41 @@ export default function App() {
   const [appVersion, setAppVersion] = useState<string>('3.2.1');
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
   const [studioCategoryReq, setStudioCategoryReq] = useState<{ tab: PowerGradeToolCategory; nonce: number } | null>(null);
+  const [studioEditBridge, setStudioEditBridge] = useState<StudioEditBridge | null>(null);
+  const studioEditBridgeRef = useRef<StudioEditBridge | null>(null);
+  studioEditBridgeRef.current = studioEditBridge;
+
+  // Stage 2: Shared Grade Clipboard + Independent Undo/Redo for Visor & Lote
+  const [sharedClipboard, setSharedClipboard] = useState<GradeAdjustmentPacket | null>(() =>
+    readGradeClipboardPacket()
+  );
+  const [selectedBatchClipId, setSelectedBatchClipId] = useState<string | null>(null);
+  const [batchPastedGrades, setBatchPastedGrades] = useState<Record<string, GradeAdjustmentPacket>>({});
+  const [batchHistoryStore, setBatchHistoryStore] = useState<
+    HistoryStore<Record<string, GradeAdjustmentPacket>>
+  >(() =>
+    ensureTimeline(
+      createHistoryStore<Record<string, GradeAdjustmentPacket>>({ maxEntries: 60, maxMedia: 4 }),
+      'batch:workspace',
+      {},
+      'Lote inicial'
+    )
+  );
+  const [showBatchSelectivePaste, setShowBatchSelectivePaste] = useState(false);
+
+  interface ViewerEditableState {
+    lutSettings: LutMatchSettings;
+    externalLutStrength: number;
+    previewLutActive: boolean;
+    config: ComparisonConfig;
+  }
+  const viewerMediaKey = `viewer:${refStill?.id ?? 'none'}:${finalStill?.id ?? 'none'}`;
+  const [viewerHistoryStore, setViewerHistoryStore] = useState<HistoryStore<ViewerEditableState>>(() =>
+    createHistoryStore<ViewerEditableState>({ maxEntries: 80, maxMedia: 24 })
+  );
+  const viewerApplyingHistoryRef = useRef(false);
+  const viewerPrevKeyRef = useRef('');
+  const viewerPrevStateRef = useRef<ViewerEditableState | null>(null);
   const [hotUpdateReady, setHotUpdateReady] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{
     latestVersion: string;
@@ -636,7 +691,223 @@ export default function App() {
     }
   }, [displayedRefStill, displayedFinalStill, watermark, config, postLutScore, similarityReport, showToast]);
 
-  // Keyboard shortcuts
+  // Sync shared grade clipboard across Visor / PowerGrade / Lote
+  useEffect(() => {
+    const onClip = (ev: Event) => {
+      const detail = (ev as CustomEvent<GradeAdjustmentPacket>).detail;
+      setSharedClipboard(detail ?? readGradeClipboardPacket());
+    };
+    window.addEventListener(GRADE_CLIPBOARD_EVENT, onClip);
+    return () => window.removeEventListener(GRADE_CLIPBOARD_EVENT, onClip);
+  }, []);
+
+  // Track Visor Undo/Redo history independently per (Ref, Final) pair
+  useEffect(() => {
+    const snapshot: ViewerEditableState = {
+      lutSettings,
+      externalLutStrength,
+      previewLutActive,
+      config,
+    };
+    if (viewerPrevKeyRef.current !== viewerMediaKey) {
+      viewerPrevKeyRef.current = viewerMediaKey;
+      viewerPrevStateRef.current = deepCloneState(snapshot);
+      setViewerHistoryStore((prev) =>
+        ensureTimeline(prev, viewerMediaKey, snapshot, 'Estado inicial (Visor)')
+      );
+      return;
+    }
+    if (viewerApplyingHistoryRef.current) {
+      viewerApplyingHistoryRef.current = false;
+      viewerPrevStateRef.current = deepCloneState(snapshot);
+      return;
+    }
+    const prevSt = viewerPrevStateRef.current;
+    const isLutChange = prevSt && JSON.stringify(prevSt.lutSettings) !== JSON.stringify(lutSettings);
+    const label = isLutChange ? 'Ajuste de LUT / Match (Visor)' : 'Ajuste de comparativa (Visor)';
+    const groupKey = isLutChange ? 'viewer.lut' : 'viewer.config';
+    viewerPrevStateRef.current = deepCloneState(snapshot);
+    setViewerHistoryStore((prev) =>
+      pushHistoryState(prev, viewerMediaKey, snapshot, label, {
+        groupKey,
+        coalesceMs: 550,
+        baselineState: prevSt ?? snapshot,
+      })
+    );
+  }, [viewerMediaKey, lutSettings, externalLutStrength, previewLutActive, config]);
+
+  const viewerCanUndo = useMemo(
+    () => canUndoHistory(viewerHistoryStore, viewerMediaKey),
+    [viewerHistoryStore, viewerMediaKey]
+  );
+  const viewerCanRedo = useMemo(
+    () => canRedoHistory(viewerHistoryStore, viewerMediaKey),
+    [viewerHistoryStore, viewerMediaKey]
+  );
+  const batchCanUndo = useMemo(
+    () => canUndoHistory(batchHistoryStore, 'batch:workspace'),
+    [batchHistoryStore]
+  );
+  const batchCanRedo = useMemo(
+    () => canRedoHistory(batchHistoryStore, 'batch:workspace'),
+    [batchHistoryStore]
+  );
+
+  const handleViewerUndo = useCallback(() => {
+    setViewerHistoryStore((prev) => {
+      const res = undoHistory(prev, viewerMediaKey);
+      if (res.entry) {
+        viewerApplyingHistoryRef.current = true;
+        setLutSettings(deepCloneState(res.entry.state.lutSettings));
+        setExternalLutStrength(res.entry.state.externalLutStrength);
+        setPreviewLutActive(res.entry.state.previewLutActive);
+        setConfig(deepCloneState(res.entry.state.config));
+        showToast({ message: `Deshacer: ${res.entry.label}`, type: 'info' }, 2200);
+      }
+      return res.store;
+    });
+  }, [showToast, viewerMediaKey]);
+
+  const handleViewerRedo = useCallback(() => {
+    setViewerHistoryStore((prev) => {
+      const res = redoHistory(prev, viewerMediaKey);
+      if (res.entry) {
+        viewerApplyingHistoryRef.current = true;
+        setLutSettings(deepCloneState(res.entry.state.lutSettings));
+        setExternalLutStrength(res.entry.state.externalLutStrength);
+        setPreviewLutActive(res.entry.state.previewLutActive);
+        setConfig(deepCloneState(res.entry.state.config));
+        showToast({ message: `Rehacer: ${res.entry.label}`, type: 'info' }, 2200);
+      }
+      return res.store;
+    });
+  }, [showToast, viewerMediaKey]);
+
+  const handleViewerCopyAdjustments = useCallback(() => {
+    const packet: GradeAdjustmentPacket = {
+      schema: 'intenza-grade-clipboard-v1',
+      copiedAt: Date.now(),
+      sourceLabel: finalStill?.name ?? 'Visor',
+      sourceMediaType: 'viewer',
+      sourceInputSpace: 'rec709',
+      workingSpace: 'dwg',
+      lutSettings: deepCloneState(lutSettings),
+    };
+    saveGradeClipboardPacket(packet);
+    setSharedClipboard(packet);
+    showToast({ message: 'Ajustes de color del Visor copiados (Ctrl+Shift+C).', type: 'success' }, 2800);
+  }, [finalStill?.name, lutSettings, showToast]);
+
+  const handleViewerPasteAdjustments = useCallback(() => {
+    const pkt = sharedClipboard ?? readGradeClipboardPacket();
+    if (!pkt) {
+      showToast({ message: 'No hay ajustes copiados en el portapapeles.', type: 'info' }, 2600);
+      return;
+    }
+    const { nextLut, adaptations } = adaptGradePacketForViewerLut(pkt, lutSettings);
+    setLutSettings(nextLut);
+    if (refStill && finalStill) setPreviewLutActive(true);
+    const msg =
+      adaptations.length > 0
+        ? adaptations[0]
+        : `Ajustes pegados en el Visor desde "${pkt.sourceLabel}".`;
+    showToast({ message: msg, type: 'success' }, 3200);
+  }, [finalStill, lutSettings, refStill, sharedClipboard, showToast]);
+
+  const commitBatchGrades = useCallback(
+    (nextMap: Record<string, GradeAdjustmentPacket>, label: string) => {
+      setBatchPastedGrades(nextMap);
+      setBatchHistoryStore((prev) =>
+        pushHistoryState(prev, 'batch:workspace', nextMap, label, {
+          baselineState: batchPastedGrades,
+        })
+      );
+    },
+    [batchPastedGrades]
+  );
+
+  const handleBatchUndo = useCallback(() => {
+    setBatchHistoryStore((prev) => {
+      const res = undoHistory(prev, 'batch:workspace');
+      if (res.entry) {
+        setBatchPastedGrades(deepCloneState(res.entry.state));
+        showToast({ message: `Deshacer en Lote: ${res.entry.label}`, type: 'info' }, 2200);
+      }
+      return res.store;
+    });
+  }, [showToast]);
+
+  const handleBatchRedo = useCallback(() => {
+    setBatchHistoryStore((prev) => {
+      const res = redoHistory(prev, 'batch:workspace');
+      if (res.entry) {
+        setBatchPastedGrades(deepCloneState(res.entry.state));
+        showToast({ message: `Rehacer en Lote: ${res.entry.label}`, type: 'info' }, 2200);
+      }
+      return res.store;
+    });
+  }, [showToast]);
+
+  const handleBatchCopyGrade = useCallback(
+    (explicitClipId?: string) => {
+      const cid = explicitClipId ?? selectedBatchClipId ?? batchClips[0]?.id ?? null;
+      const existing = cid ? batchPastedGrades[cid] : null;
+      if (existing) {
+        saveGradeClipboardPacket(existing);
+        setSharedClipboard(existing);
+        showToast({ message: `Ajustes del clip copiados (${existing.sourceLabel}).`, type: 'success' }, 2600);
+        return;
+      }
+      const clipName = batchClips.find((c) => c.id === cid)?.name ?? 'Lote';
+      const pkt: GradeAdjustmentPacket = {
+        schema: 'intenza-grade-clipboard-v1',
+        copiedAt: Date.now(),
+        sourceLabel: clipName,
+        sourceMediaType: 'batch',
+        sourceInputSpace: 'rec709',
+        workingSpace: 'dwg',
+        lutSettings: deepCloneState(lutSettings),
+      };
+      saveGradeClipboardPacket(pkt);
+      setSharedClipboard(pkt);
+      showToast({ message: `Ajustes copiados desde "${clipName}".`, type: 'success' }, 2600);
+    },
+    [batchClips, batchPastedGrades, lutSettings, selectedBatchClipId, showToast]
+  );
+
+  const handleBatchPasteToTargets = useCallback(
+    (clipIds: string[], selection?: Partial<GradeAttributeSelection>) => {
+      const pkt = sharedClipboard ?? readGradeClipboardPacket();
+      if (!pkt) {
+        showToast({ message: 'No hay ajustes copiados en el portapapeles.', type: 'info' }, 2600);
+        return;
+      }
+      if (clipIds.length === 0) {
+        showToast({ message: 'Carga o selecciona al menos un clip en el Lote.', type: 'info' }, 2600);
+        return;
+      }
+      const filteredPacket: GradeAdjustmentPacket = deepCloneState(pkt);
+      if (selection && filteredPacket.grade && !selection.colorSpace) {
+        filteredPacket.sourceInputSpace = 'rec709';
+      }
+      const next = { ...batchPastedGrades };
+      for (const id of clipIds) {
+        next[id] = filteredPacket;
+      }
+      if (pkt.lutSettings && (!selection || selection.matchAndLut !== false)) {
+        setLutSettings(deepCloneState(pkt.lutSettings));
+      }
+      const label =
+        clipIds.length === 1
+          ? `Pegar ajustes en clip (${pkt.sourceLabel})`
+          : `Pegar ajustes en ${clipIds.length} clips (${pkt.sourceLabel})`;
+      commitBatchGrades(next, label);
+      showToast({ message: `${label}.`, type: 'success' }, 3000);
+    },
+    [batchPastedGrades, commitBatchGrades, sharedClipboard, showToast]
+  );
+
+  // Context-aware global keyboard shortcuts (Visor · PowerGrade · Lote)
   useEffect(() => {
     const isTyping = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
@@ -647,17 +918,78 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
       const key = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
 
-      if ((e.ctrlKey || e.metaKey) && key === 'c') {
+      // Undo: Ctrl+Z
+      if (mod && !e.shiftKey && key === 'z') {
         e.preventDefault();
-        handleCopyClipboard();
+        if (workspaceView === 'powergrade') studioEditBridgeRef.current?.undo();
+        else if (workspaceView === 'batch') handleBatchUndo();
+        else handleViewerUndo();
+        return;
+      }
+
+      // Redo: Ctrl+Y or Ctrl+Shift+Z
+      if ((mod && key === 'y') || (mod && e.shiftKey && key === 'z')) {
+        e.preventDefault();
+        if (workspaceView === 'powergrade') studioEditBridgeRef.current?.redo();
+        else if (workspaceView === 'batch') handleBatchRedo();
+        else handleViewerRedo();
+        return;
+      }
+
+      // Copy (contextual):
+      // - Visor: Ctrl+C copies comparative PNG; Ctrl+Shift+C copies color adjustments
+      // - PowerGrade & Lote: Ctrl+C (and Ctrl+Shift+C) copies color adjustments
+      if (mod && key === 'c') {
+        e.preventDefault();
+        if (workspaceView === 'powergrade') {
+          studioEditBridgeRef.current?.copyGrade();
+        } else if (workspaceView === 'batch') {
+          handleBatchCopyGrade();
+        } else if (e.shiftKey) {
+          handleViewerCopyAdjustments();
+        } else {
+          handleCopyClipboard();
+        }
+        return;
+      }
+
+      // Paste (contextual): Ctrl+V smart paste, Ctrl+Shift+V selective paste modal
+      if (mod && key === 'v') {
+        e.preventDefault();
+        if (workspaceView === 'powergrade') {
+          if (e.shiftKey) studioEditBridgeRef.current?.openSelectivePaste();
+          else studioEditBridgeRef.current?.pasteGrade();
+        } else if (workspaceView === 'batch') {
+          if (e.shiftKey) {
+            if (!sharedClipboard && !readGradeClipboardPacket()) {
+              showToast({ message: 'No hay ajustes copiados en el portapapeles.', type: 'info' }, 2600);
+            } else {
+              setShowBatchSelectivePaste(true);
+            }
+          } else {
+            const ids = selectedBatchClipId
+              ? [selectedBatchClipId]
+              : batchClips.map((c) => c.id);
+            handleBatchPasteToTargets(ids);
+          }
+        } else {
+          handleViewerPasteAdjustments();
+        }
         return;
       }
 
       if (e.key === 'Tab') {
         e.preventDefault();
         setZenMode((prev) => !prev);
-      } else if (key === 'a') {
+        return;
+      }
+
+      // Single-key Visor comparison & QC shortcuts only apply when Visor is active
+      if (workspaceView !== 'viewer' || mod || e.altKey) return;
+
+      if (key === 'a') {
         setQuickPeek('ref');
       } else if (key === 'b') {
         setQuickPeek('final');
@@ -699,7 +1031,23 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [updateConfig, handleCopyClipboard]);
+  }, [
+    batchClips,
+    handleBatchCopyGrade,
+    handleBatchPasteToTargets,
+    handleBatchRedo,
+    handleBatchUndo,
+    handleCopyClipboard,
+    handleViewerCopyAdjustments,
+    handleViewerPasteAdjustments,
+    handleViewerRedo,
+    handleViewerUndo,
+    selectedBatchClipId,
+    sharedClipboard,
+    showToast,
+    updateConfig,
+    workspaceView,
+  ]);
 
   // DaVinci LUT folder picker & smart saver
   const handlePickDaVinciLutDir = useCallback(async () => {
@@ -1743,9 +2091,92 @@ export default function App() {
         label: 'Edición',
         items: [
           {
+            id: 'undo-active',
+            label: 'Deshacer',
+            shortcut: 'Ctrl+Z',
+            disabled:
+              workspaceView === 'powergrade'
+                ? !studioEditBridge?.canUndo
+                : workspaceView === 'batch'
+                  ? !batchCanUndo
+                  : !viewerCanUndo,
+            onSelect: () => {
+              if (workspaceView === 'powergrade') studioEditBridge?.undo();
+              else if (workspaceView === 'batch') handleBatchUndo();
+              else handleViewerUndo();
+            },
+          },
+          {
+            id: 'redo-active',
+            label: 'Rehacer',
+            shortcut: 'Ctrl+Shift+Z',
+            disabled:
+              workspaceView === 'powergrade'
+                ? !studioEditBridge?.canRedo
+                : workspaceView === 'batch'
+                  ? !batchCanRedo
+                  : !viewerCanRedo,
+            onSelect: () => {
+              if (workspaceView === 'powergrade') studioEditBridge?.redo();
+              else if (workspaceView === 'batch') handleBatchRedo();
+              else handleViewerRedo();
+            },
+          },
+          { type: 'separator', id: 'sep-e0' },
+          {
+            id: 'copy-grade',
+            label: 'Copiar ajustes de color',
+            shortcut: workspaceView === 'viewer' ? 'Ctrl+Shift+C' : 'Ctrl+C',
+            onSelect: () => {
+              if (workspaceView === 'powergrade') studioEditBridge?.copyGrade();
+              else if (workspaceView === 'batch') handleBatchCopyGrade();
+              else handleViewerCopyAdjustments();
+            },
+          },
+          {
+            id: 'paste-grade',
+            label: 'Pegar ajustes de color',
+            shortcut: 'Ctrl+V',
+            disabled: !sharedClipboard,
+            onSelect: () => {
+              if (workspaceView === 'powergrade') studioEditBridge?.pasteGrade();
+              else if (workspaceView === 'batch') {
+                const ids = selectedBatchClipId
+                  ? [selectedBatchClipId]
+                  : batchClips.map((c) => c.id);
+                handleBatchPasteToTargets(ids);
+              } else {
+                handleViewerPasteAdjustments();
+              }
+            },
+          },
+          {
+            id: 'paste-selective',
+            label: 'Pegado selectivo de ajustes…',
+            shortcut: 'Ctrl+Shift+V',
+            disabled: !sharedClipboard || workspaceView === 'viewer',
+            onSelect: () => {
+              if (workspaceView === 'powergrade') studioEditBridge?.openSelectivePaste();
+              else if (workspaceView === 'batch') setShowBatchSelectivePaste(true);
+            },
+          },
+          { type: 'separator', id: 'sep-e0b' },
+          {
+            id: 'save-snapshot',
+            label: 'Guardar instantánea (Snapshot)',
+            disabled: workspaceView !== 'powergrade',
+            onSelect: () => studioEditBridge?.saveQuickSnapshot(),
+          },
+          {
+            id: 'open-history',
+            label: 'Abrir Historial e Instantáneas',
+            onSelect: () => openStudioCategory('history'),
+          },
+          { type: 'separator', id: 'sep-e0c' },
+          {
             id: 'copy-comp',
-            label: 'Copiar comparativa PNG',
-            shortcut: 'Ctrl+C',
+            label: 'Copiar comparativa PNG (Visor)',
+            shortcut: workspaceView === 'viewer' ? 'Ctrl+C' : undefined,
             disabled: !canExport,
             onSelect: () => void handleCopyClipboard(),
           },
@@ -1799,6 +2230,7 @@ export default function App() {
           { id: 'cat-curves', label: 'Curvas Tonales y 6 Colores HSL', onSelect: () => openStudioCategory('curves') },
           { id: 'cat-film', label: 'Film Engine (14 perfiles .gsfilm)', onSelect: () => openStudioCategory('film') },
           { id: 'cat-optics', label: 'Óptica GPU (Grano, Halation, Bloom)', onSelect: () => openStudioCategory('optics') },
+          { id: 'cat-history', label: 'Historial e Instantáneas', onSelect: () => openStudioCategory('history') },
         ],
       },
       {
@@ -1859,11 +2291,18 @@ export default function App() {
     ],
     [
       appVersion,
+      batchCanRedo,
+      batchCanUndo,
+      batchClips,
       canExport,
       config.mode,
       finalStill,
       followResolve,
       gallery.length,
+      handleBatchCopyGrade,
+      handleBatchPasteToTargets,
+      handleBatchRedo,
+      handleBatchUndo,
       handleBrowseSlot,
       handleCheckUpdatesClick,
       handleCopyClipboard,
@@ -1877,6 +2316,10 @@ export default function App() {
       handlePickDaVinciLutDir,
       handlePullResolveFrame,
       handleSaveProject,
+      handleViewerCopyAdjustments,
+      handleViewerPasteAdjustments,
+      handleViewerRedo,
+      handleViewerUndo,
       isExporting,
       ofxStatus,
       openStudioCategory,
@@ -1884,13 +2327,18 @@ export default function App() {
       qcViewMode,
       refStill,
       roi,
+      selectedBatchClipId,
+      sharedClipboard,
       showClipping,
       showLeftPanel,
       showRightPanel,
       showScopes,
       showToast,
+      studioEditBridge,
       updateConfig,
       videoProgress,
+      viewerCanRedo,
+      viewerCanUndo,
       workspaceView,
       zenMode,
     ]
@@ -2187,6 +2635,8 @@ export default function App() {
               onExportPowerGrade={handleExportPowerGrade}
               onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
               requestedCategory={studioCategoryReq}
+              onEditBridgeChange={setStudioEditBridge}
+              onNotify={(msg, type) => showToast({ message: msg, type: type ?? 'info' }, 3000)}
             />
           </Suspense>
         ) : (
@@ -2270,6 +2720,17 @@ export default function App() {
                   onReadPowerGrades={window.electronAPI?.listDaVinciPowerGrades ? handleReadPowerGrades : undefined}
                   pgSuggestions={pgSuggestions}
                   onApplyPowerGrade={handleApplyPowerGrade}
+                  selectedClipId={selectedBatchClipId}
+                  onSelectClip={setSelectedBatchClipId}
+                  pastedGradesByClip={batchPastedGrades}
+                  hasClipboard={Boolean(sharedClipboard)}
+                  canUndoBatch={batchCanUndo}
+                  canRedoBatch={batchCanRedo}
+                  onUndoBatch={handleBatchUndo}
+                  onRedoBatch={handleBatchRedo}
+                  onCopyClipGrade={(cid) => handleBatchCopyGrade(cid)}
+                  onPasteToClip={(cid) => handleBatchPasteToTargets([cid])}
+                  onPasteToAllClips={() => handleBatchPasteToTargets(batchClips.map((c) => c.id))}
                 />
               </Suspense>
             ) : (
@@ -2454,6 +2915,24 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <PasteAttributesModal
+        open={showBatchSelectivePaste}
+        packet={sharedClipboard}
+        target={{ mediaType: 'batch', inputSpace: 'rec709' }}
+        targetLabel={
+          selectedBatchClipId
+            ? batchClips.find((c) => c.id === selectedBatchClipId)?.name ?? 'Clip seleccionado'
+            : `Todo el lote (${batchClips.length} clips)`
+        }
+        onClose={() => setShowBatchSelectivePaste(false)}
+        onConfirm={(sel) => {
+          const ids = selectedBatchClipId
+            ? [selectedBatchClipId]
+            : batchClips.map((c) => c.id);
+          handleBatchPasteToTargets(ids, sel);
+        }}
+      />
 
       <ShortcutsModal open={showShortcutsModal} onClose={() => setShowShortcutsModal(false)} />
 

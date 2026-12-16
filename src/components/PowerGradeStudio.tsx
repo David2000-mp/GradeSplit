@@ -15,6 +15,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  History,
   ImagePlus,
   Layers,
   Pause,
@@ -146,6 +147,34 @@ import { FilmStudioDeck } from './studio/FilmStudioDeck';
 import { MatchForensicsPanel } from './MatchForensicsPanel';
 import { ScopesDock } from './ScopesDock';
 import { DaVinciBridgeBar } from './DaVinciBridgeBar';
+import { HistorySnapshotsPanel } from './HistorySnapshotsPanel';
+import { PasteAttributesModal } from './PasteAttributesModal';
+import {
+  canRedo as canRedoHistory,
+  canUndo as canUndoHistory,
+  createHistoryStore,
+  createSnapshot as createHistorySnapshot,
+  deepCloneState,
+  deleteSnapshot as deleteHistorySnapshot,
+  ensureTimeline,
+  getActiveTimeline,
+  HistoryStore,
+  jumpToHistoryIndex,
+  listSnapshots,
+  pushHistoryState,
+  redoHistory,
+  SnapshotItem,
+  undoHistory,
+} from '../engine/editHistoryEngine';
+import {
+  adaptGradePacketForTarget,
+  FullGradeEditableState,
+  GRADE_CLIPBOARD_EVENT,
+  GradeAdjustmentPacket,
+  GradeAttributeSelection,
+  readGradeClipboardPacket,
+  saveGradeClipboardPacket,
+} from '../engine/gradeClipboard';
 
 interface PowerGradeStudioProps {
   gallery: LoadedStill[];
@@ -178,9 +207,26 @@ interface PowerGradeStudioProps {
     directToDaVinci: boolean;
   }) => void;
   requestedCategory?: { tab: PowerGradeToolCategory; nonce: number } | null;
+  onEditBridgeChange?: (bridge: StudioEditBridge | null) => void;
+  onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
 
-export type PowerGradeToolCategory = 'match' | 'color' | 'curves' | 'film' | 'optics';
+export type PowerGradeToolCategory = 'match' | 'color' | 'curves' | 'film' | 'optics' | 'history';
+
+export interface StudioEditBridge {
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  copyGrade: () => void;
+  pasteGrade: () => void;
+  openSelectivePaste: () => void;
+  saveQuickSnapshot: () => void;
+  openHistoryTab: () => void;
+  hasClipboard: boolean;
+  historyCount: number;
+  snapshotCount: number;
+}
 
 type StageCompareView = 'before-after' | 'ref-after' | 'after-only';
 type LutCategoryFilter = 'favs' | 'film' | 'creative' | 'igualar' | 'conversion' | 'all';
@@ -241,7 +287,67 @@ interface LoadedVideoState {
 
 const FAV_LUTS_KEY = 'gradesplit_fav_luts_v1';
 const SAVED_PGS_KEY = 'gradesplit_saved_pgs_v1';
+const STUDIO_SNAPSHOTS_KEY = 'intenza_snapshots_v1';
 const parsedLutCache = new Map<string, CompiledLut3D>();
+
+function inferGradeEditMeta(
+  prev: FullGradeEditableState | null,
+  next: FullGradeEditableState
+): { label: string; groupKey?: string } {
+  if (!prev) return { label: 'Estado inicial' };
+  if (prev.inputSpace !== next.inputSpace || prev.workingSpace !== next.workingSpace) {
+    return { label: `Espacio: ${next.inputSpace} → ${next.workingSpace}`, groupKey: 'colorSpace' };
+  }
+  if (prev.primary.exposure !== next.primary.exposure) {
+    return {
+      label: `Exposición ${next.primary.exposure >= 0 ? '+' : ''}${next.primary.exposure.toFixed(2)} EV`,
+      groupKey: 'primary.exposure',
+    };
+  }
+  if (prev.primary.contrast !== next.primary.contrast) {
+    return {
+      label: `Contraste ${next.primary.contrast >= 0 ? '+' : ''}${Math.round(next.primary.contrast * 100)}%`,
+      groupKey: 'primary.contrast',
+    };
+  }
+  if (prev.primary.temp !== next.primary.temp || prev.primary.tint !== next.primary.tint) {
+    return {
+      label: `Balance WB (${Math.round(next.primary.temp * 100)} / ${Math.round(next.primary.tint * 100)})`,
+      groupKey: 'primary.wb',
+    };
+  }
+  if (prev.primary.saturation !== next.primary.saturation) {
+    return {
+      label: `Saturación ${next.primary.saturation >= 0 ? '+' : ''}${Math.round(next.primary.saturation * 100)}%`,
+      groupKey: 'primary.sat',
+    };
+  }
+  if (JSON.stringify(prev.primary.wheels) !== JSON.stringify(next.primary.wheels)) {
+    return { label: 'Ruedas 3-Way (Lift/Gamma/Gain)', groupKey: 'primary.wheels' };
+  }
+  if (JSON.stringify(prev.hdrZones) !== JSON.stringify(next.hdrZones)) {
+    return { label: 'Ruedas HDR zonales', groupKey: 'hdrZones' };
+  }
+  if (JSON.stringify(prev.toneCurve) !== JSON.stringify(next.toneCurve)) {
+    return { label: 'Curva Tonal', groupKey: 'toneCurve' };
+  }
+  if (JSON.stringify(prev.sixColorHues) !== JSON.stringify(next.sixColorHues)) {
+    return { label: '6 Colores HSL', groupKey: 'sixColorHues' };
+  }
+  if (JSON.stringify(prev.photochemicalLab) !== JSON.stringify(next.photochemicalLab)) {
+    return { label: 'Film Engine (H&D / CMY / Print)', groupKey: 'photochemicalLab' };
+  }
+  if (JSON.stringify(prev.filmTexture) !== JSON.stringify(next.filmTexture)) {
+    return { label: 'Óptica y Grano GPU', groupKey: 'filmTexture' };
+  }
+  if (prev.refMatchStrength !== next.refMatchStrength || prev.lookLutIntensity !== next.lookLutIntensity) {
+    return { label: 'Intensidad Match / LUT', groupKey: 'matchIntensity' };
+  }
+  if (JSON.stringify(prev.disabledNodes) !== JSON.stringify(next.disabledNodes)) {
+    return { label: 'Activar / desactivar nodo', groupKey: 'disabledNodes' };
+  }
+  return { label: 'Ajuste de color', groupKey: 'grade' };
+}
 
 function fmtTimecode(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00.0';
@@ -271,6 +377,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   onExportPowerGrade,
   onSaveMasterCubeOnly,
   requestedCategory,
+  onEditBridgeChange,
+  onNotify,
 }) => {
   const [clipId, setClipId] = useState<string>(initialClipStill?.id ?? gallery[0]?.id ?? '');
   const [refId, setRefId] = useState<string>(initialRefStill?.id ?? '');
@@ -372,6 +480,361 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [filmTexture, setFilmTexture] = useState<FilmTextureSettings>(DEFAULT_FILM_TEXTURE);
   const [disabledNodes, setDisabledNodes] = useState<Partial<Record<PowerGradeNodeId, boolean>>>({});
   const [selectedNodeId, setSelectedNodeId] = useState<PowerGradeNodeId>('balance');
+
+  // Stage 2: Per-Media Undo/Redo History, Snapshots & Smart Clipboard
+  const [historyStore, setHistoryStore] = useState<HistoryStore<FullGradeEditableState>>(() => {
+    const base = createHistoryStore<FullGradeEditableState>({ maxEntries: 80, maxMedia: 24 });
+    try {
+      const raw = localStorage.getItem(STUDIO_SNAPSHOTS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, SnapshotItem<FullGradeEditableState>[]>;
+        if (parsed && typeof parsed === 'object') {
+          return { ...base, snapshots: parsed };
+        }
+      }
+    } catch {
+      // ignore malformed localStorage
+    }
+    return base;
+  });
+  const [clipboardPacket, setClipboardPacket] = useState<GradeAdjustmentPacket | null>(() =>
+    readGradeClipboardPacket()
+  );
+  const [showSelectivePasteModal, setShowSelectivePasteModal] = useState(false);
+  const [comparingSnapshotId, setComparingSnapshotId] = useState<string | null>(null);
+  const preCompareStateRef = useRef<FullGradeEditableState | null>(null);
+  const isApplyingHistoryRef = useRef(false);
+  const nextHistoryLabelRef = useRef<{ label: string; groupKey?: string } | null>(null);
+  const prevRecordedStateRef = useRef<FullGradeEditableState | null>(null);
+  const prevMediaKeyRef = useRef<string>('');
+
+  const activeMediaKey = useMemo(() => {
+    if (videoState) return `video:${videoState.filePath || videoState.name}`;
+    if (clipStill) return `photo:${clipStill.filePath || clipStill.id}`;
+    return 'studio:default';
+  }, [videoState, clipStill]);
+
+  const activeMediaType: 'photo' | 'video' = videoState ? 'video' : 'photo';
+  const activeMediaLabel = videoState?.name ?? clipStill?.name ?? 'Sesión actual';
+
+  const currentGradeState: FullGradeEditableState = useMemo(
+    () => ({
+      sourceMode,
+      inputSpace,
+      workingSpace,
+      lookLutIntensity,
+      refMatchStrength,
+      primary,
+      hdrZones,
+      toneCurve,
+      sixColorHues,
+      photochemicalLab,
+      filmTexture,
+      disabledNodes,
+    }),
+    [
+      sourceMode,
+      inputSpace,
+      workingSpace,
+      lookLutIntensity,
+      refMatchStrength,
+      primary,
+      hdrZones,
+      toneCurve,
+      sixColorHues,
+      photochemicalLab,
+      filmTexture,
+      disabledNodes,
+    ]
+  );
+
+  const applyFullGradeState = useCallback((st: FullGradeEditableState, silentFromHistory = true) => {
+    if (silentFromHistory) {
+      isApplyingHistoryRef.current = true;
+    }
+    setSourceMode(st.sourceMode);
+    setInputSpace(st.inputSpace);
+    setWorkingSpace(st.workingSpace);
+    setLookLutIntensity(st.lookLutIntensity);
+    setRefMatchStrength(st.refMatchStrength);
+    setPrimary(deepCloneState(st.primary));
+    setHdrZones(deepCloneState(st.hdrZones));
+    setToneCurve(deepCloneState(st.toneCurve));
+    setSixColorHues(deepCloneState(st.sixColorHues));
+    setPhotochemicalLab(deepCloneState(st.photochemicalLab));
+    setFilmTexture(deepCloneState(st.filmTexture));
+    setDisabledNodes(deepCloneState(st.disabledNodes));
+  }, []);
+
+  // Sync shared clipboard updates across Visor / Lote / PowerGrade
+  useEffect(() => {
+    const onClipChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<GradeAdjustmentPacket>).detail;
+      setClipboardPacket(detail ?? readGradeClipboardPacket());
+    };
+    window.addEventListener(GRADE_CLIPBOARD_EVENT, onClipChanged);
+    return () => window.removeEventListener(GRADE_CLIPBOARD_EVENT, onClipChanged);
+  }, []);
+
+  // Persist snapshots whenever they change
+  useEffect(() => {
+    try {
+      localStorage.setItem(STUDIO_SNAPSHOTS_KEY, JSON.stringify(historyStore.snapshots));
+    } catch {
+      // ignore quota errors
+    }
+  }, [historyStore.snapshots]);
+
+  // Initialize timeline when switching photo/video & record every edit cleanly
+  useEffect(() => {
+    if (prevMediaKeyRef.current !== activeMediaKey) {
+      prevMediaKeyRef.current = activeMediaKey;
+      setComparingSnapshotId(null);
+      preCompareStateRef.current = null;
+      prevRecordedStateRef.current = deepCloneState(currentGradeState);
+      setHistoryStore((prev) =>
+        ensureTimeline(prev, activeMediaKey, currentGradeState, `Inicio · ${activeMediaLabel}`)
+      );
+      return;
+    }
+    if (isApplyingHistoryRef.current) {
+      isApplyingHistoryRef.current = false;
+      prevRecordedStateRef.current = deepCloneState(currentGradeState);
+      return;
+    }
+    if (comparingSnapshotId) {
+      // User made an explicit edit while comparing -> exit compare mode and record the edit
+      setComparingSnapshotId(null);
+      preCompareStateRef.current = null;
+    }
+    const meta =
+      nextHistoryLabelRef.current ?? inferGradeEditMeta(prevRecordedStateRef.current, currentGradeState);
+    nextHistoryLabelRef.current = null;
+    const baseline = prevRecordedStateRef.current ?? currentGradeState;
+    prevRecordedStateRef.current = deepCloneState(currentGradeState);
+    setHistoryStore((prev) =>
+      pushHistoryState(prev, activeMediaKey, currentGradeState, meta.label, {
+        groupKey: meta.groupKey,
+        coalesceMs: 550,
+        baselineState: baseline,
+      })
+    );
+  }, [activeMediaKey, activeMediaLabel, currentGradeState, comparingSnapshotId]);
+
+  const activeTimeline = useMemo(
+    () => getActiveTimeline(historyStore, activeMediaKey),
+    [historyStore, activeMediaKey]
+  );
+  const activeSnapshots = useMemo(
+    () => listSnapshots(historyStore, activeMediaKey),
+    [historyStore, activeMediaKey]
+  );
+  const studioCanUndo = useMemo(
+    () => canUndoHistory(historyStore, activeMediaKey),
+    [historyStore, activeMediaKey]
+  );
+  const studioCanRedo = useMemo(
+    () => canRedoHistory(historyStore, activeMediaKey),
+    [historyStore, activeMediaKey]
+  );
+
+  const handleStudioUndo = useCallback(() => {
+    setComparingSnapshotId(null);
+    preCompareStateRef.current = null;
+    setHistoryStore((prev) => {
+      const res = undoHistory(prev, activeMediaKey);
+      if (res.entry) {
+        applyFullGradeState(res.entry.state, true);
+        onNotify?.(`Deshacer: ${res.entry.label}`, 'info');
+      }
+      return res.store;
+    });
+  }, [activeMediaKey, applyFullGradeState, onNotify]);
+
+  const handleStudioRedo = useCallback(() => {
+    setComparingSnapshotId(null);
+    preCompareStateRef.current = null;
+    setHistoryStore((prev) => {
+      const res = redoHistory(prev, activeMediaKey);
+      if (res.entry) {
+        applyFullGradeState(res.entry.state, true);
+        onNotify?.(`Rehacer: ${res.entry.label}`, 'info');
+      }
+      return res.store;
+    });
+  }, [activeMediaKey, applyFullGradeState, onNotify]);
+
+  const handleJumpHistory = useCallback(
+    (index: number) => {
+      setComparingSnapshotId(null);
+      preCompareStateRef.current = null;
+      setHistoryStore((prev) => {
+        const res = jumpToHistoryIndex(prev, activeMediaKey, index);
+        if (res.entry) {
+          applyFullGradeState(res.entry.state, true);
+          onNotify?.(`Estado restaurado: ${res.entry.label}`, 'info');
+        }
+        return res.store;
+      });
+    },
+    [activeMediaKey, applyFullGradeState, onNotify]
+  );
+
+  const handleSaveSnapshot = useCallback(
+    (name: string) => {
+      const stateToSave =
+        comparingSnapshotId && preCompareStateRef.current
+          ? preCompareStateRef.current
+          : currentGradeState;
+      setHistoryStore((prev) => {
+        const { store, snapshot } = createHistorySnapshot(prev, activeMediaKey, name, stateToSave);
+        onNotify?.(`Instantánea guardada: ${snapshot.name}`, 'success');
+        return store;
+      });
+    },
+    [activeMediaKey, comparingSnapshotId, currentGradeState, onNotify]
+  );
+
+  const handleToggleCompareSnapshot = useCallback(
+    (snap: SnapshotItem<FullGradeEditableState>) => {
+      if (comparingSnapshotId === snap.id) {
+        setComparingSnapshotId(null);
+        if (preCompareStateRef.current) {
+          applyFullGradeState(preCompareStateRef.current, true);
+          preCompareStateRef.current = null;
+        }
+        return;
+      }
+      if (!comparingSnapshotId) {
+        preCompareStateRef.current = deepCloneState(currentGradeState);
+      }
+      setComparingSnapshotId(snap.id);
+      applyFullGradeState(snap.state, true);
+    },
+    [applyFullGradeState, comparingSnapshotId, currentGradeState]
+  );
+
+  const handleRestoreSnapshot = useCallback(
+    (snap: SnapshotItem<FullGradeEditableState>) => {
+      setComparingSnapshotId(null);
+      preCompareStateRef.current = null;
+      nextHistoryLabelRef.current = { label: `Instantánea: ${snap.name}` };
+      applyFullGradeState(snap.state, false);
+      onNotify?.(`Instantánea restaurada: ${snap.name}`, 'success');
+    },
+    [applyFullGradeState, onNotify]
+  );
+
+  const handleDeleteSnapshot = useCallback(
+    (snapshotId: string) => {
+      if (comparingSnapshotId === snapshotId) {
+        setComparingSnapshotId(null);
+        if (preCompareStateRef.current) {
+          applyFullGradeState(preCompareStateRef.current, true);
+          preCompareStateRef.current = null;
+        }
+      }
+      setHistoryStore((prev) => deleteHistorySnapshot(prev, activeMediaKey, snapshotId));
+    },
+    [activeMediaKey, applyFullGradeState, comparingSnapshotId]
+  );
+
+  const handleCopyGradeAdjustments = useCallback(() => {
+    const packet: GradeAdjustmentPacket = {
+      schema: 'intenza-grade-clipboard-v1',
+      copiedAt: Date.now(),
+      sourceLabel: activeMediaLabel,
+      sourceMediaType: activeMediaType,
+      sourceInputSpace: inputSpace,
+      workingSpace,
+      grade: deepCloneState(currentGradeState),
+      lutSettings: deepCloneState(baseLutSettings),
+    };
+    saveGradeClipboardPacket(packet);
+    setClipboardPacket(packet);
+    onNotify?.(`Ajustes copiados (${activeMediaType === 'video' ? 'Video' : 'Foto'} · ${inputSpace})`, 'success');
+  }, [activeMediaLabel, activeMediaType, baseLutSettings, currentGradeState, inputSpace, onNotify, workingSpace]);
+
+  const applyPastedSelection = useCallback(
+    (selection?: Partial<GradeAttributeSelection>) => {
+      const pkt = clipboardPacket ?? readGradeClipboardPacket();
+      if (!pkt) {
+        onNotify?.('No hay ajustes copiados en el portapapeles (usa Ctrl+C primero).', 'info');
+        return;
+      }
+      setComparingSnapshotId(null);
+      preCompareStateRef.current = null;
+      const adapted = adaptGradePacketForTarget(
+        pkt,
+        currentGradeState,
+        { mediaType: activeMediaType, inputSpace, workingSpace },
+        selection
+      );
+      nextHistoryLabelRef.current = { label: `Pegar ajustes (${pkt.sourceLabel})` };
+      applyFullGradeState(adapted.nextGrade, false);
+      if (adapted.nextLutSettings && onLutSettingsChange) {
+        onLutSettingsChange(adapted.nextLutSettings);
+      }
+      const note =
+        adapted.adaptations.length > 0
+          ? `Ajustes pegados · ${adapted.adaptations[0]}`
+          : `Ajustes pegados desde "${pkt.sourceLabel}" (${adapted.appliedGroups.length} grupos).`;
+      onNotify?.(note, 'success');
+    },
+    [
+      activeMediaType,
+      applyFullGradeState,
+      clipboardPacket,
+      currentGradeState,
+      inputSpace,
+      onLutSettingsChange,
+      onNotify,
+      workingSpace,
+    ]
+  );
+
+  const handleOpenSelectivePaste = useCallback(() => {
+    const pkt = clipboardPacket ?? readGradeClipboardPacket();
+    if (!pkt) {
+      onNotify?.('No hay ajustes copiados en el portapapeles (usa Ctrl+C primero).', 'info');
+      return;
+    }
+    setClipboardPacket(pkt);
+    setShowSelectivePasteModal(true);
+  }, [clipboardPacket, onNotify]);
+
+  // Publish live edit bridge to App.tsx so AppMenuBar & global Ctrl+Z/Y/C/V work seamlessly
+  useEffect(() => {
+    if (!onEditBridgeChange) return;
+    onEditBridgeChange({
+      undo: handleStudioUndo,
+      redo: handleStudioRedo,
+      canUndo: studioCanUndo,
+      canRedo: studioCanRedo,
+      copyGrade: handleCopyGradeAdjustments,
+      pasteGrade: () => applyPastedSelection(),
+      openSelectivePaste: handleOpenSelectivePaste,
+      saveQuickSnapshot: () => handleSaveSnapshot(`Instantánea ${activeSnapshots.length + 1}`),
+      openHistoryTab: () => setRightTab('history'),
+      hasClipboard: Boolean(clipboardPacket),
+      historyCount: activeTimeline?.entries.length ?? 0,
+      snapshotCount: activeSnapshots.length,
+    });
+    return () => onEditBridgeChange(null);
+  }, [
+    activeSnapshots.length,
+    activeTimeline?.entries.length,
+    applyPastedSelection,
+    clipboardPacket,
+    handleCopyGradeAdjustments,
+    handleOpenSelectivePaste,
+    handleSaveSnapshot,
+    handleStudioRedo,
+    handleStudioUndo,
+    onEditBridgeChange,
+    studioCanRedo,
+    studioCanUndo,
+  ]);
 
   // WB Eyedropper, Auto-Log, Optimizer, Scientific Validation Modal
   const [wbPickMode, setWbPickMode] = useState(false);
@@ -3117,9 +3580,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         </div>
       </section>
 
-      {/* RIGHT PANEL: Categorized 5-Tool Studio Rail (Match · Luz · Curvas/HSL · Film · Óptica) */}
+      {/* RIGHT PANEL: Categorized 6-Tool Studio Rail (Match · Luz · Curvas · Film · Óptica · Historial) */}
       <aside className="pg-right">
-        <div className="pg-right-tabs pg-right-tabs-5" role="tablist" aria-label="Categorías de herramientas">
+        <div className="pg-right-tabs pg-right-tabs-6" role="tablist" aria-label="Categorías de herramientas">
           {(
             [
               { id: 'match', lbl: 'Match', Icon: Sparkles, activeDot: false },
@@ -3127,6 +3590,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               { id: 'curves', lbl: 'Curvas', Icon: Activity, activeDot: curveEdited || huesEdited },
               { id: 'film', lbl: 'Film', Icon: Film, activeDot: filmLabActive },
               { id: 'optics', lbl: 'Óptica', Icon: Aperture, activeDot: filmTexActive },
+              { id: 'history', lbl: 'Hist.', Icon: History, activeDot: activeSnapshots.length > 0 || studioCanUndo },
             ] as const
           ).map(({ id, lbl, Icon, activeDot }) => (
             <button
@@ -3492,6 +3956,30 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           {rightTab === 'optics' && (
             <OpticalEffectsTab ft={filmTexture} onChange={setFilmTexture} />
           )}
+
+          {rightTab === 'history' && (
+            <HistorySnapshotsPanel
+              mediaLabel={activeMediaLabel}
+              entries={activeTimeline?.entries ?? []}
+              currentIndex={activeTimeline?.index ?? 0}
+              canUndo={studioCanUndo}
+              canRedo={studioCanRedo}
+              snapshots={activeSnapshots}
+              comparingSnapshotId={comparingSnapshotId}
+              hasClipboard={Boolean(clipboardPacket)}
+              clipboardSourceLabel={clipboardPacket?.sourceLabel}
+              onUndo={handleStudioUndo}
+              onRedo={handleStudioRedo}
+              onJumpToIndex={handleJumpHistory}
+              onSaveSnapshot={handleSaveSnapshot}
+              onToggleCompareSnapshot={handleToggleCompareSnapshot}
+              onRestoreSnapshot={handleRestoreSnapshot}
+              onDeleteSnapshot={handleDeleteSnapshot}
+              onCopyGrade={handleCopyGradeAdjustments}
+              onPasteGrade={() => applyPastedSelection()}
+              onOpenSelectivePaste={handleOpenSelectivePaste}
+            />
+          )}
           </div>
         </div>
 
@@ -3574,6 +4062,16 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           </button>
         </div>
       </aside>
+
+      {/* Stage 2: Selective Paste Attributes Modal (Ctrl+Shift+V) */}
+      <PasteAttributesModal
+        open={showSelectivePasteModal}
+        packet={clipboardPacket}
+        target={{ mediaType: activeMediaType, inputSpace, workingSpace }}
+        targetLabel={activeMediaLabel}
+        onClose={() => setShowSelectivePasteModal(false)}
+        onConfirm={(sel) => applyPastedSelection(sel)}
+      />
 
       {/* Guardar PowerGrade en DaVinci (AUTOMATCH) Modal */}
       {showSavePgModal && blueprint && (
