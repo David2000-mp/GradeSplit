@@ -160,7 +160,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.2.0');
+  const [appVersion, setAppVersion] = useState<string>('3.2.1');
   const [hotUpdateReady, setHotUpdateReady] = useState<boolean>(false);
   const [updateInfo, setUpdateInfo] = useState<{
     latestVersion: string;
