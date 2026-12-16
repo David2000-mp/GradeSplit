@@ -405,19 +405,23 @@ function detectDaVinciLutDir(): string | null {
 
 function createWindow() {
   const iconCandidates = [
+    path.join(process.resourcesPath || '', 'build', 'icon.ico'),
     path.join(process.resourcesPath || '', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
     path.join(__dirname, '..', 'build', 'icon.png'),
   ];
   const appIconPath = iconCandidates.find((p) => p && fs.existsSync(p));
+  const appIcon = appIconPath ? nativeImage.createFromPath(appIconPath) : undefined;
+  const windowIcon = appIcon && !appIcon.isEmpty() ? appIcon : appIconPath;
 
   mainWindow = new BrowserWindow({
     width: 1460,
     height: 920,
     minWidth: 1024,
     minHeight: 680,
-    backgroundColor: '#111111',
-    title: 'GradeSplit — Comparador de Corrección de Color',
-    icon: appIconPath,
+    backgroundColor: '#0F0F10',
+    title: 'INTENZA Color',
+    icon: windowIcon,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -426,6 +430,9 @@ function createWindow() {
       sandbox: false,
     },
   });
+  if (appIcon && !appIcon.isEmpty()) {
+    mainWindow.setIcon(appIcon);
+  }
 
   const isDev = process.argv.includes('--dev');
   if (isDev) {
@@ -480,6 +487,10 @@ function createWindow() {
 process.on('uncaughtException', (err) => {
   console.error('[GradeSplit] Uncaught exception:', err);
 });
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.gradesplit.app');
+}
 
 // One GradeSplit at a time: several instances each polled Resolve and made it refuse scripting calls
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
