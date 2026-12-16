@@ -25,6 +25,8 @@ export interface PhotoTileWorkerRequest {
   inputLinear?: boolean;
   include16BitRgb: boolean;
   refMaxEdge: number;
+  globalYOffset: number;
+  fullHeight: number;
   lookLutSize?: number;
   lookLutData?: ArrayBuffer;
 }
@@ -57,6 +59,8 @@ self.onmessage = (ev: MessageEvent<PhotoTileWorkerRequest>) => {
     inputLinear: req.inputLinear,
     include16BitRgb: req.include16BitRgb,
     refMaxEdge: req.refMaxEdge,
+    globalYOffset: req.globalYOffset,
+    fullHeight: req.fullHeight,
     lookLut,
   });
 

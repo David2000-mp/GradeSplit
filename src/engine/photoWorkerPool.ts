@@ -13,6 +13,7 @@ import {
   PhotoDevelopState,
   PhotoInputColorSpace,
 } from './photoDevelopEngine';
+import { hasActiveMaskClarity } from './photoMasksEngine';
 import type { CompiledLut3D } from './lutGenerator';
 import type { PhotoTileWorkerRequest, PhotoTileWorkerResponse } from './photoTileWorker';
 
@@ -20,12 +21,20 @@ export function computeTileOverlapPad(width: number, height: number, st: PhotoDe
   const resScale = Math.max(0.6, Math.min(3.0, Math.max(width, height) / 1400));
   let maxRad = 0;
   if (Math.abs(st.dehaze) > 0.5) maxRad = Math.max(maxRad, Math.round(14 * resScale));
-  if (Math.abs(st.clarity) > 0.5) maxRad = Math.max(maxRad, Math.round(10 * resScale));
+  if (Math.abs(st.clarity) > 0.5 || hasActiveMaskClarity(st.masks)) maxRad = Math.max(maxRad, Math.round(10 * resScale));
+  if (st.optics && st.optics.halationAmount > 0.25) {
+    maxRad = Math.max(maxRad, Math.round(st.optics.halationSpread * 6.5 * resScale));
+  }
+  if (st.optics && (Math.abs(st.optics.caRedCyan) > 0.25 || Math.abs(st.optics.caBlueYellow) > 0.25)) {
+    const caShift = Math.ceil(Math.max(Math.abs(st.optics.caRedCyan), Math.abs(st.optics.caBlueYellow)) / 100 * 0.012 * height * 0.5);
+    maxRad = Math.max(maxRad, Math.min(36, caShift + 2));
+  }
+  if (st.optics && st.optics.defringeAmount > 0.25) maxRad = Math.max(maxRad, 2);
   if (st.denoiseChroma > 0.5) maxRad = Math.max(maxRad, Math.round(5 * resScale));
   if (st.denoiseLuma > 0.5) maxRad = Math.max(maxRad, Math.round(3.5 * resScale));
   if (st.sharpenAmount > 0.5) maxRad = Math.max(maxRad, Math.round(st.sharpenRadius * resScale));
   if (Math.abs(st.texture) > 0.5) maxRad = Math.max(maxRad, Math.round(2 * resScale));
-  return maxRad > 0 ? Math.min(84, maxRad * 2 + 8) : 0;
+  return maxRad > 0 ? Math.min(96, maxRad * 2 + 8) : 0;
 }
 
 export async function developPhotoTiledParallel(params: {
@@ -141,6 +150,8 @@ export async function developPhotoTiledParallel(params: {
         inputLinear,
         include16BitRgb,
         refMaxEdge: Math.max(width, height),
+        globalYOffset: extStart,
+        fullHeight: height,
         lookLutSize: lookLut?.size,
         lookLutData: lookLutBuf,
       };

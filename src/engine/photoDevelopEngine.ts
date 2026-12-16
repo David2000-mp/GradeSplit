@@ -37,7 +37,7 @@ import {
   isRawDevelopParamsEqual,
 } from './rawEngine';
 import type { CompiledLut3D } from './lutGenerator';
-import { sampleLut3DTetrahedral } from './colorSpaceEngine';
+import { sampleLut3DTetrahedralInto } from './colorSpaceEngine';
 import {
   clonePhotoLook,
   DEFAULT_PHOTO_LOOK,
@@ -46,11 +46,46 @@ import {
   PhotoLookState,
   resolvePhotoLookLut,
 } from './photoLookEngine';
+import {
+  applyColorGradingPixelInto,
+  clonePhotoColorGrading,
+  DEFAULT_PHOTO_COLOR_GRADING,
+  isPhotoColorGradingEqual,
+  isPhotoColorGradingIdentity,
+  PhotoColorGradingState,
+  prepareColorGrading,
+} from './photoColorGradingEngine';
+import {
+  applySingleLocalMaskPixelInto,
+  clonePhotoMasks,
+  evaluatePhotoMaskWeight,
+  hasActiveMaskClarity,
+  isPhotoMasksEqual,
+  isPhotoMasksIdentity,
+  PhotoLocalMask,
+  prepareActiveLocalMasks,
+} from './photoMasksEngine';
+import {
+  applyHalationCpu,
+  applyLensCorrectionsCpu,
+  applyVignetteAndGrainCpu,
+  clonePhotoOptics,
+  DEFAULT_PHOTO_OPTICS,
+  isPhotoOpticsEqual,
+  isPhotoOpticsIdentity,
+  PhotoOpticsState,
+} from './photoOpticsEngine';
 
 export type PhotoColorSpace = 'srgb' | 'adobe_rgb';
 export type { PhotoInputColorSpace } from './photoColorScience';
 export type { PhotoLookState, PhotoLookKind } from './photoLookEngine';
 export { DEFAULT_PHOTO_LOOK, isPhotoLookIdentity } from './photoLookEngine';
+export type { PhotoColorGradingState, PhotoColorWheel } from './photoColorGradingEngine';
+export { DEFAULT_PHOTO_COLOR_GRADING, isPhotoColorGradingIdentity } from './photoColorGradingEngine';
+export type { PhotoLocalMask, PhotoMaskKind } from './photoMasksEngine';
+export { createDefaultPhotoMask, isPhotoMasksIdentity, MAX_PHOTO_MASKS } from './photoMasksEngine';
+export type { PhotoOpticsState } from './photoOpticsEngine';
+export { DEFAULT_PHOTO_OPTICS, isPhotoOpticsIdentity } from './photoOpticsEngine';
 
 export type PhotoAspectPreset = 'free' | 'original' | '16:9' | '3:2' | '4:5' | '1:1' | '9:16';
 
@@ -128,6 +163,11 @@ export interface PhotoDevelopState {
 
   // Stage D: Non-destructive Photographic Look Layer (14 Film Engine/Print profiles or external .cube LUT)
   look?: PhotoLookState;
+
+  // Stage E: 3-Way Color Grading, Non-Destructive Local Masks (Linear/Radial/Luma), and Film Optics/Lens Corrections
+  colorGrading?: PhotoColorGradingState;
+  masks?: PhotoLocalMask[];
+  optics?: PhotoOpticsState;
 }
 
 export const DEFAULT_PHOTO_DEVELOP: PhotoDevelopState = {
@@ -166,6 +206,9 @@ export function clonePhotoDevelop(state: PhotoDevelopState): PhotoDevelopState {
     raw: state.raw ? cloneRawDevelopParams(state.raw) : undefined,
     crop: state.crop ? { ...DEFAULT_PHOTO_CROP, ...state.crop } : undefined,
     look: state.look ? clonePhotoLook(state.look) : undefined,
+    colorGrading: state.colorGrading ? clonePhotoColorGrading(state.colorGrading) : undefined,
+    masks: clonePhotoMasks(state.masks),
+    optics: state.optics ? clonePhotoOptics(state.optics) : undefined,
   };
 }
 
@@ -182,6 +225,9 @@ export function normalizePhotoDevelop(partial?: Partial<PhotoDevelopState> | nul
     raw: partial.raw ? cloneRawDevelopParams(partial.raw) : undefined,
     crop: partial.crop ? { ...DEFAULT_PHOTO_CROP, ...partial.crop } : undefined,
     look: partial.look ? clonePhotoLook(partial.look) : undefined,
+    colorGrading: partial.colorGrading ? clonePhotoColorGrading(partial.colorGrading) : undefined,
+    masks: clonePhotoMasks(partial.masks),
+    optics: partial.optics ? clonePhotoOptics(partial.optics) : undefined,
   };
 }
 
@@ -190,10 +236,16 @@ export function isPhotoDevelopIdentity(st?: PhotoDevelopState | null): boolean {
   const rawNeutral = !st.raw || isRawDevelopParamsEqual(st.raw, DEFAULT_RAW_DEVELOP_PARAMS);
   const cropNeutral = isPhotoCropIdentity(st.crop);
   const lookNeutral = isPhotoLookIdentity(st.look);
+  const cgNeutral = isPhotoColorGradingIdentity(st.colorGrading);
+  const masksNeutral = isPhotoMasksIdentity(st.masks);
+  const opticsNeutral = isPhotoOpticsIdentity(st.optics);
   return (
     rawNeutral &&
     cropNeutral &&
     lookNeutral &&
+    cgNeutral &&
+    masksNeutral &&
+    opticsNeutral &&
     Math.abs(st.exposure) < 0.005 &&
     Math.abs(st.contrast) < 0.2 &&
     Math.abs(st.highlights) < 0.2 &&
@@ -259,6 +311,27 @@ export function inferPhotoEditMeta(
     if (lk.kind === 'none') return { label: 'Look desactivado', groupKey: 'p.look' };
     const name = lk.kind === 'film' ? (lk.filmProfileId || lk.printProfileId || 'Film') : (lk.cubeName || 'LUT .cube');
     return { label: `Look: ${name} (${Math.round(lk.intensity)}%)`, groupKey: 'p.look' };
+  }
+  if (!isPhotoColorGradingEqual(prev.colorGrading, next.colorGrading)) {
+    return { label: 'Color Grading (3 vías)', groupKey: 'p.cg' };
+  }
+  if (!isPhotoMasksEqual(prev.masks, next.masks)) {
+    const cnt = next.masks?.length ?? 0;
+    return { label: cnt > 0 ? `Máscaras locales (${cnt})` : 'Máscaras borradas', groupKey: 'p.masks' };
+  }
+  if (!isPhotoOpticsEqual(prev.optics, next.optics)) {
+    const po = prev.optics ?? DEFAULT_PHOTO_OPTICS;
+    const no = next.optics ?? DEFAULT_PHOTO_OPTICS;
+    if (po.grainAmount !== no.grainAmount || po.grainSize !== no.grainSize || po.grainRoughness !== no.grainRoughness) {
+      return { label: `Grano fílmico (${Math.round(no.grainAmount)})`, groupKey: 'p.grain' };
+    }
+    if (po.halationAmount !== no.halationAmount || po.halationThreshold !== no.halationThreshold || po.halationSpread !== no.halationSpread) {
+      return { label: `Halación (${Math.round(no.halationAmount)})`, groupKey: 'p.hal' };
+    }
+    if (po.vignetteAmount !== no.vignetteAmount || po.vignetteMidpoint !== no.vignetteMidpoint || po.vignetteFeather !== no.vignetteFeather) {
+      return { label: `Viñeta (${fmt(no.vignetteAmount)})`, groupKey: 'p.vig' };
+    }
+    return { label: 'Corrección óptica / CA', groupKey: 'p.lens' };
   }
   if (prev.exposure !== next.exposure) return { label: `Exposición ${fmt(next.exposure, 2, ' EV')}`, groupKey: 'p.exp' };
   if (prev.contrast !== next.contrast) return { label: `Contraste ${fmt(next.contrast)}`, groupKey: 'p.con' };
@@ -592,6 +665,10 @@ export function developPhotoBuffer(params: {
   include16BitRgb?: boolean;
   refMaxEdge?: number;
   lookLut?: CompiledLut3D | null;
+  /** Row offset of this tile inside the full image (0 for full-frame) so masks/grain/vignette/CA stay 100% seam-free */
+  globalYOffset?: number;
+  /** Full image height in pixels (defaults to `height` for full-frame) */
+  fullHeight?: number;
 }): DevelopPhotoOutput {
   const {
     rgba,
@@ -605,6 +682,8 @@ export function developPhotoBuffer(params: {
     include16BitRgb = false,
     refMaxEdge,
     lookLut,
+    globalYOffset = 0,
+    fullHeight = h,
   } = params;
   const n = w * h;
 
@@ -684,7 +763,22 @@ export function developPhotoBuffer(params: {
   }
 
   // Scale blur radii proportionally to full-image resolution so tiles and full-frame match 100% (even on portrait photos!)
-  const resScale = Math.max(0.6, Math.min(3.0, (refMaxEdge ?? Math.max(w, h)) / 1400));
+  const resScale = Math.max(0.6, Math.min(3.0, (refMaxEdge ?? Math.max(w, fullHeight)) / 1400));
+
+  // Step 0.5: Stage E Lens Corrections (Radial CA Red-Cyan/Blue-Yellow, Purple/Green Defringe & Lens Vignette)
+  if (st.optics && !isPhotoOpticsIdentity(st.optics)) {
+    applyLensCorrectionsCpu(
+      rPlane,
+      gPlane,
+      bPlane,
+      w,
+      h,
+      globalYOffset,
+      fullHeight,
+      st.optics,
+      preserveWideGamut
+    );
+  }
 
   // Step 1: C7 Noise Reduction (2-Pass Gaussian YCbCr Chroma + Edge-Preserving Luma)
   if (st.denoiseChroma > 0.5 || st.denoiseLuma > 0.5) {
@@ -776,6 +870,7 @@ export function developPhotoBuffer(params: {
   const hasHsl = !isSixColorIdentity(st.hsl);
   const wbMat = Math.abs(st.temp) > 0.1 || Math.abs(st.tint) > 0.1 ? buildBradfordWbMatrix(st.temp, st.tint) : undefined;
   const expMul = Math.abs(st.exposure) > 0.001 ? Math.pow(2, st.exposure) : 1;
+  const preparedCg = prepareColorGrading(st.colorGrading);
   const pxOut = new Float64Array(3);
 
   for (let i = 0; i < n; i++) {
@@ -791,12 +886,15 @@ export function developPhotoBuffer(params: {
       pxOut,
       expMul
     );
+    if (preparedCg) {
+      applyColorGradingPixelInto(pxOut[0], pxOut[1], pxOut[2], preparedCg, preserveWideGamut, pxOut);
+    }
     rPlane[i] = pxOut[0];
     gPlane[i] = pxOut[1];
     bPlane[i] = pxOut[2];
   }
 
-  // Step 3.5: Stage D Creative Look Layer (14 Film Engine/Print profiles or external .cube 3D LUT via tetrahedral interpolation)
+  // Step 3.5: Stage D Creative Look Layer (14 Film Engine/Print profiles or external .cube 3D LUT via zero-alloc tetrahedral interpolation)
   const resolvedLook = resolvePhotoLookLut(st.look, lookLut);
   if (resolvedLook) {
     const { lut, intensity } = resolvedLook;
@@ -807,19 +905,48 @@ export function developPhotoBuffer(params: {
       const cr = r0 < 0 ? 0 : r0 > 1 ? 1 : r0;
       const cg = g0 < 0 ? 0 : g0 > 1 ? 1 : g0;
       const cb = b0 < 0 ? 0 : b0 > 1 ? 1 : b0;
-      const [lr, lg, lb] = sampleLut3DTetrahedral(lut, cr, cg, cb);
-      const rOut = cr + (lr - cr) * intensity + (preserveWideGamut ? r0 - cr : 0);
-      const gOut = cg + (lg - cg) * intensity + (preserveWideGamut ? g0 - cg : 0);
-      const bOut = cb + (lb - cb) * intensity + (preserveWideGamut ? b0 - cb : 0);
+      sampleLut3DTetrahedralInto(lut, cr, cg, cb, pxOut);
+      const rOut = cr + (pxOut[0] - cr) * intensity + (preserveWideGamut ? r0 - cr : 0);
+      const gOut = cg + (pxOut[1] - cg) * intensity + (preserveWideGamut ? g0 - cg : 0);
+      const bOut = cb + (pxOut[2] - cb) * intensity + (preserveWideGamut ? b0 - cb : 0);
       rPlane[i] = preserveWideGamut ? rOut : clamp01(rOut);
       gPlane[i] = preserveWideGamut ? gOut : clamp01(gOut);
       bPlane[i] = preserveWideGamut ? bOut : clamp01(bOut);
     }
   }
 
-  // Step 4: C7 Multi-Scale Presence (2-Pass Gaussian Texture + Edge-Aware Guided Clarity) & Edge-Masked Sharpening
+  // Step 3.7: Stage E Non-Destructive Local Masks (Linear Gradient, Radial Gradient, Luminance Range)
+  const preparedMasks = prepareActiveLocalMasks(st.masks);
+  if (preparedMasks.length > 0) {
+    const invW = 1 / Math.max(1, w - 1);
+    const invFullH = 1 / Math.max(1, fullHeight - 1);
+    for (let mi = 0; mi < preparedMasks.length; mi++) {
+      const pm = preparedMasks[mi];
+      if (!pm.hasWb && pm.expMul === 1 && !pm.hasTone && !pm.hasContrast && !pm.hasSat) continue;
+      for (let y = 0; y < h; y++) {
+        const v = (y + globalYOffset) * invFullH;
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          const i = row + x;
+          const r0 = rPlane[i];
+          const g0 = gPlane[i];
+          const b0 = bPlane[i];
+          const yLum = clamp01(0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0);
+          const mw = evaluatePhotoMaskWeight(pm.mask, x * invW, v, yLum);
+          if (mw <= 1e-4) continue;
+          applySingleLocalMaskPixelInto(r0, g0, b0, pm, mw, preserveWideGamut, pxOut);
+          rPlane[i] = pxOut[0];
+          gPlane[i] = pxOut[1];
+          bPlane[i] = pxOut[2];
+        }
+      }
+    }
+  }
+
+  // Step 4: C7 Multi-Scale Presence (2-Pass Gaussian Texture + Edge-Aware Guided Clarity + Local Mask Clarity) & Edge-Masked Sharpening
   const needTexture = Math.abs(st.texture) > 0.5;
-  const needClarity = Math.abs(st.clarity) > 0.5;
+  const needMaskClarity = hasActiveMaskClarity(st.masks);
+  const needClarity = Math.abs(st.clarity) > 0.5 || needMaskClarity;
   const needSharpen = st.sharpenAmount > 0.5;
 
   if (needTexture || needClarity || needSharpen) {
@@ -843,12 +970,35 @@ export function developPhotoBuffer(params: {
     if (needClarity) {
       // C7: Edge-preserving Guided Filter eliminates bright/dark halos around high-contrast edges!
       const blurMid = guidedFilterPlane(yOrig, yOrig, w, h, Math.max(3, Math.round(9 * resScale)), 0.015);
-      const claAmt = (st.clarity / 100) * 0.72;
-      for (let i = 0; i < n; i++) {
-        const y = yOrig[i];
-        const midMask = 4 * y * (1 - y);
-        const detail = y - blurMid[i];
-        yDelta[i] += detail * claAmt * midMask;
+      const globalClaAmt = Math.abs(st.clarity) > 0.5 ? (st.clarity / 100) * 0.72 : 0;
+      if (globalClaAmt !== 0) {
+        for (let i = 0; i < n; i++) {
+          const y = yOrig[i];
+          const midMask = 4 * y * (1 - y);
+          const detail = y - blurMid[i];
+          yDelta[i] += detail * globalClaAmt * midMask;
+        }
+      }
+      if (needMaskClarity) {
+        const invW = 1 / Math.max(1, w - 1);
+        const invFullH = 1 / Math.max(1, fullHeight - 1);
+        for (let mi = 0; mi < preparedMasks.length; mi++) {
+          const pm = preparedMasks[mi];
+          if (!pm.hasClarity) continue;
+          const localClaAmt = (pm.mask.clarity / 100) * 0.72;
+          for (let y = 0; y < h; y++) {
+            const v = (y + globalYOffset) * invFullH;
+            const row = y * w;
+            for (let x = 0; x < w; x++) {
+              const i = row + x;
+              const yv = yOrig[i];
+              const mw = evaluatePhotoMaskWeight(pm.mask, x * invW, v, yv);
+              if (mw <= 1e-4) continue;
+              const midMask = 4 * yv * (1 - yv);
+              yDelta[i] += (yv - blurMid[i]) * localClaAmt * midMask * mw;
+            }
+          }
+        }
       }
     }
 
@@ -873,6 +1023,33 @@ export function developPhotoBuffer(params: {
       gPlane[i] = preserveWideGamut ? gPlane[i] + dy : clamp01(gPlane[i] + dy);
       bPlane[i] = preserveWideGamut ? bPlane[i] + dy : clamp01(bPlane[i] + dy);
     }
+  }
+
+  // Step 4.5: Stage E Film Halation, Post-Crop Vignette & Deterministic Organic Film Grain
+  if (st.optics && !isPhotoOpticsIdentity(st.optics)) {
+    applyHalationCpu(
+      rPlane,
+      gPlane,
+      bPlane,
+      w,
+      h,
+      resScale,
+      st.optics,
+      gaussianBlurPlane,
+      preserveWideGamut
+    );
+    applyVignetteAndGrainCpu(
+      rPlane,
+      gPlane,
+      bPlane,
+      w,
+      h,
+      globalYOffset,
+      fullHeight,
+      resScale,
+      st.optics,
+      preserveWideGamut
+    );
   }
 
   // Step 5: C2 Final Color Space Encoding (sRGB or true wide-gamut Adobe RGB 1998) -> 8-bit + optional 16-bit

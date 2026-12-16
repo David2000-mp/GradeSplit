@@ -339,39 +339,47 @@ export function rec709WorkToDwgWork(r: number, g: number, b: number): [number, n
 // 6-tetrahedra cube decomposition along neutral diagonal R = G = B
 // ============================================================================
 
-export function sampleLut3DTetrahedral(
+/** Zero-allocation Sakamoto 6-tetrahedra 3D LUT lookup writing directly into `out[0..2]` */
+export function sampleLut3DTetrahedralInto(
   lut: CompiledLut3D,
   r: number,
   g: number,
-  b: number
-): [number, number, number] {
-  const { size, data } = lut;
+  b: number,
+  out: Float64Array | Float32Array | number[]
+): void {
+  const size = lut.size;
+  const data = lut.data;
   const maxIdx = size - 1;
-  const rf = clamp01(r) * maxIdx;
-  const gf = clamp01(g) * maxIdx;
-  const bf = clamp01(b) * maxIdx;
+  const rc = r < 0 ? 0 : r > 1 ? 1 : r;
+  const gc = g < 0 ? 0 : g > 1 ? 1 : g;
+  const bc = b < 0 ? 0 : b > 1 ? 1 : b;
+  const rf = rc * maxIdx;
+  const gf = gc * maxIdx;
+  const bf = bc * maxIdx;
 
-  const r0 = Math.min(maxIdx - 1, rf | 0);
-  const g0 = Math.min(maxIdx - 1, gf | 0);
-  const b0 = Math.min(maxIdx - 1, bf | 0);
+  let r0 = rf | 0;
+  let g0 = gf | 0;
+  let b0 = bf | 0;
+  if (r0 >= maxIdx) r0 = maxIdx - 1;
+  if (g0 >= maxIdx) g0 = maxIdx - 1;
+  if (b0 >= maxIdx) b0 = maxIdx - 1;
 
   const dr = rf - r0;
   const dg = gf - g0;
   const db = bf - b0;
 
-  const strideG = size;
-  const strideB = size * size;
+  const strideG3 = size * 3;
+  const strideB3 = size * strideG3;
 
-  const idx000 = (b0 * strideB + g0 * strideG + r0) * 3;
+  const idx000 = b0 * strideB3 + g0 * strideG3 + r0 * 3;
   const idx100 = idx000 + 3;
-  const idx010 = idx000 + strideG * 3;
+  const idx010 = idx000 + strideG3;
   const idx110 = idx010 + 3;
-  const idx001 = idx000 + strideB * 3;
+  const idx001 = idx000 + strideB3;
   const idx101 = idx001 + 3;
-  const idx011 = idx001 + strideG * 3;
+  const idx011 = idx001 + strideG3;
   const idx111 = idx011 + 3;
 
-  // Sakamoto 6-tetrahedra interpolation
   let c1: number;
   let c2: number;
   let w1: number;
@@ -380,34 +388,40 @@ export function sampleLut3DTetrahedral(
 
   if (dr > dg) {
     if (dg > db) {
-      // dr > dg > db -> (000, 100, 110, 111)
       c1 = idx100; c2 = idx110; w1 = dr - dg; w2 = dg - db; w3 = db;
     } else if (dr > db) {
-      // dr > db >= dg -> (000, 100, 101, 111)
       c1 = idx100; c2 = idx101; w1 = dr - db; w2 = db - dg; w3 = dg;
     } else {
-      // db >= dr > dg -> (000, 001, 101, 111)
       c1 = idx001; c2 = idx101; w1 = db - dr; w2 = dr - dg; w3 = dg;
     }
   } else {
     if (db > dg) {
-      // db > dg >= dr -> (000, 001, 011, 111)
       c1 = idx001; c2 = idx011; w1 = db - dg; w2 = dg - dr; w3 = dr;
     } else if (db > dr) {
-      // dg >= db > dr -> (000, 010, 011, 111)
       c1 = idx010; c2 = idx011; w1 = dg - db; w2 = db - dr; w3 = dr;
     } else {
-      // dg >= dr >= db -> (000, 010, 110, 111)
       c1 = idx010; c2 = idx110; w1 = dg - dr; w2 = dr - db; w3 = db;
     }
   }
 
   const w0 = 1 - w1 - w2 - w3;
-  return [
-    clamp01(w0 * data[idx000] + w1 * data[c1] + w2 * data[c2] + w3 * data[idx111]),
-    clamp01(w0 * data[idx000 + 1] + w1 * data[c1 + 1] + w2 * data[c2 + 1] + w3 * data[idx111 + 1]),
-    clamp01(w0 * data[idx000 + 2] + w1 * data[c1 + 2] + w2 * data[c2 + 2] + w3 * data[idx111 + 2]),
-  ];
+  const rOut = w0 * data[idx000] + w1 * data[c1] + w2 * data[c2] + w3 * data[idx111];
+  const gOut = w0 * data[idx000 + 1] + w1 * data[c1 + 1] + w2 * data[c2 + 1] + w3 * data[idx111 + 1];
+  const bOut = w0 * data[idx000 + 2] + w1 * data[c1 + 2] + w2 * data[c2 + 2] + w3 * data[idx111 + 2];
+  out[0] = rOut < 0 ? 0 : rOut > 1 ? 1 : rOut;
+  out[1] = gOut < 0 ? 0 : gOut > 1 ? 1 : gOut;
+  out[2] = bOut < 0 ? 0 : bOut > 1 ? 1 : bOut;
+}
+
+export function sampleLut3DTetrahedral(
+  lut: CompiledLut3D,
+  r: number,
+  g: number,
+  b: number
+): [number, number, number] {
+  const out: [number, number, number] = [0, 0, 0];
+  sampleLut3DTetrahedralInto(lut, r, g, b, out);
+  return out;
 }
 
 // Backward-compatible alias that now uses exact tetrahedral interpolation!

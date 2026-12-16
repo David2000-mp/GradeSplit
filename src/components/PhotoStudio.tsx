@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -11,8 +10,6 @@ import {
   Crop,
   Download,
   Eye,
-  Film,
-  FolderOpen,
   FolderPlus,
   Hand,
   History,
@@ -35,11 +32,13 @@ import { LoadedStill, LocalLutItem, RawDevelopParams } from '../types';
 import type { CompiledLut3D } from '../engine/lutGenerator';
 import {
   DEFAULT_PHOTO_LOOK,
-  getPhotoFilmCatalog,
   isPhotoLookIdentity,
   parseAndAuditPhotoCubeLut,
   PhotoLookState,
 } from '../engine/photoLookEngine';
+import { isPhotoColorGradingIdentity } from '../engine/photoColorGradingEngine';
+import { isPhotoMasksIdentity, PhotoLocalMask } from '../engine/photoMasksEngine';
+import { isPhotoOpticsIdentity } from '../engine/photoOpticsEngine';
 import { solveWhiteBalanceFromRgb } from '../engine/colorSpaceEngine';
 import {
   bytesToRgb16,
@@ -116,8 +115,13 @@ import {
 import { ScopesDock } from './ScopesDock';
 import { HistorySnapshotsPanel } from './HistorySnapshotsPanel';
 import { PhotoExportModal } from './PhotoExportModal';
+import { PhotoLookPanel } from './photo/PhotoLookPanel';
+import { PhotoColorGradingPanel } from './photo/PhotoColorGradingPanel';
+import { PhotoMasksPanel } from './photo/PhotoMasksPanel';
+import { PhotoOpticsPanel } from './photo/PhotoOpticsPanel';
+import { PhotoMaskCanvasOverlay } from './photo/PhotoMaskCanvasOverlay';
 
-export type PhotoStudioTab = 'develop' | 'curves' | 'detail' | 'history';
+export type PhotoStudioTab = 'develop' | 'curves' | 'masks' | 'detail' | 'history';
 
 export interface PhotoEditBridge {
   undo: () => void;
@@ -232,9 +236,13 @@ const PHOTO_ATTR_LABELS: Array<{ key: keyof PhotoAttributeSelection; title: stri
   { key: 'light', title: 'Luz y Tono', desc: 'Exposición, Contraste, Altas Luces, Sombras, Blancos y Negros' },
   { key: 'color', title: 'Color y WB', desc: 'Temperatura, Matiz, Intensidad (Vibrance) y Saturación' },
   { key: 'presence', title: 'Presencia', desc: 'Textura, Claridad y Eliminación de neblina' },
+  { key: 'look', title: 'Look (Film / LUT .cube)', desc: 'Emulsiones Film Engine, Film Print y LUTs .cube' },
   { key: 'curves', title: 'Curvas RGB', desc: 'Curvas tonales Y / R / G / B' },
   { key: 'hsl', title: 'Mezclador HSL', desc: 'Tono, Saturación y Luminancia en 6 bandas' },
+  { key: 'colorGrading', title: 'Color Grading (3 vías)', desc: 'Ruedas de Sombras, Medios y Luces + Balance' },
+  { key: 'masks', title: 'Máscaras Locales', desc: 'Gradientes lineales, radiales y rangos de luminancia' },
   { key: 'detail', title: 'Detalle', desc: 'Enfoque (Cantidad/Radio/Máscara) y Reducción de ruido' },
+  { key: 'optics', title: 'Óptica y Fílmico', desc: 'Grano PCG32, Halación, Viñeta y Corrección AC/Defringe' },
 ];
 
 export const PhotoStudio: React.FC<PhotoStudioProps> = ({
@@ -307,13 +315,15 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [wbPickMode, setWbPickMode] = useState(false);
   const [hoverPreset, setHoverPreset] = useState<PhotoPreset | null>(null);
   const [sidecarSavedByPhotoId, setSidecarSavedByPhotoId] = useState<Record<string, boolean>>({});
-  // Stage D: Photographic Look Layer (14 Film Engine/Print profiles + PC/External .cube LUTs + Log-LUT guard)
-  const filmCatalog = useMemo(() => getPhotoFilmCatalog(), []);
+  // Stage D & E: Photographic Look Layer + Hover Look Preview + Local Masks Selection/Overlay
   const cubeLutsByKeyRef = useRef<Map<string, { lut: CompiledLut3D; warning: string | null }>>(new Map());
   const [cubeLutVersion, setCubeLutVersion] = useState(0);
   const [localPcLuts, setLocalPcLuts] = useState<LocalLutItem[]>([]);
   const [localLutSearch, setLocalLutSearch] = useState('');
   const [scanningLocalLuts, setScanningLocalLuts] = useState(false);
+  const [hoverLook, setHoverLook] = useState<PhotoLookState | null>(null);
+  const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
+  const [showMaskOverlay, setShowMaskOverlay] = useState(false);
   const cubeFileInputRef = useRef<HTMLInputElement>(null);
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
@@ -1182,6 +1192,35 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     return activeCubeKey ? cubeLutsByKeyRef.current.get(activeCubeKey) ?? null : null;
   }, [activeCubeKey, cubeLutVersion]);
 
+  // Stage E: Independent `.cube` LUT resolution for Snapshot A in A/B split comparison
+  const compareCubeKeyA =
+    compareStateA?.look?.kind === 'cube'
+      ? (compareStateA.look.cubePath || compareStateA.look.cubeName || '')
+      : '';
+  const compareCubeEntryA = useMemo(() => {
+    void cubeLutVersion;
+    return compareCubeKeyA ? cubeLutsByKeyRef.current.get(compareCubeKeyA) ?? null : null;
+  }, [compareCubeKeyA, cubeLutVersion]);
+
+  useEffect(() => {
+    const p = compareStateA?.look?.kind === 'cube' ? compareStateA.look.cubePath : undefined;
+    if (!p || cubeLutsByKeyRef.current.has(p) || !window.electronAPI?.readLutTextByPath) return;
+    let cancelled = false;
+    void window.electronAPI.readLutTextByPath(p).then((res) => {
+      if (cancelled || !res?.content) return;
+      try {
+        const audited = parseAndAuditPhotoCubeLut(res.content, { name: res.name, relPath: res.filePath });
+        cubeLutsByKeyRef.current.set(p, { lut: audited.lut, warning: audited.warningMessage });
+        setCubeLutVersion((v) => v + 1);
+      } catch {
+        // ignore
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [compareStateA?.look?.kind, compareStateA?.look?.cubePath]);
+
   // Auto-load saved .cube LUT from disk when reopening a photo via sidecar `.intenza.json` or `.gradesplit` project
   useEffect(() => {
     if (activeLook.kind !== 'cube' || !activeLook.cubePath) return;
@@ -1321,23 +1360,32 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     [activeLook.intensity, activeLook.kind, applyParsedCubeLut, updateLook]
   );
 
-  const filteredLocalPcLuts = useMemo(() => {
-    const q = localLutSearch.trim().toLowerCase();
-    const list = q
-      ? localPcLuts.filter((l) => l.name.toLowerCase().includes(q) || l.pack.toLowerCase().includes(q))
-      : localPcLuts;
-    return list.slice(0, 120);
-  }, [localLutSearch, localPcLuts]);
-
-  // Pack A (Fase A4): Effective preview state supports Preset Hover Preview without mutating activeDevelop or Undo!
+  // Pack A + Stage E: Effective preview state supports Preset Hover & Live Film Look Hover without mutating Undo!
   const effectivePreviewDevelop = useMemo(() => {
-    if (!hoverPreset) return activeDevelop;
-    return normalizePhotoDevelop({
-      ...hoverPreset.develop,
-      raw: activeDevelop.raw,
-      crop: activeDevelop.crop,
-    });
-  }, [hoverPreset, activeDevelop]);
+    if (hoverPreset) {
+      return normalizePhotoDevelop({
+        ...hoverPreset.develop,
+        raw: activeDevelop.raw,
+        crop: activeDevelop.crop,
+      });
+    }
+    if (hoverLook) {
+      return normalizePhotoDevelop({
+        ...activeDevelop,
+        look: hoverLook,
+      });
+    }
+    return activeDevelop;
+  }, [hoverPreset, hoverLook, activeDevelop]);
+
+  const activeMasksList: PhotoLocalMask[] = useMemo(() => activeDevelop.masks ?? [], [activeDevelop.masks]);
+  const selectedMaskIndex = useMemo(() => {
+    if (activeMasksList.length === 0) return -1;
+    const idx = activeMasksList.findIndex((m) => m.id === selectedMaskId);
+    return idx >= 0 ? idx : 0;
+  }, [activeMasksList, selectedMaskId]);
+  const selectedMask = selectedMaskIndex >= 0 ? activeMasksList[selectedMaskIndex] : null;
+  const activeMaskOverlayIdx = rightTab === 'masks' && showMaskOverlay ? selectedMaskIndex : -1;
 
   // Init WebGL2 Photo Renderer
   useEffect(() => {
@@ -1370,6 +1418,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         develop: effectivePreviewDevelop,
         compareDevelopA: compareStateA,
         lookLut: activeCubeEntry?.lut ?? null,
+        lookLutA: compareCubeEntryA?.lut ?? null,
+        maskOverlayIdx: activeMaskOverlayIdx,
         compareMode,
         splitPos,
         bypassOriginal: holdOriginal,
@@ -1418,7 +1468,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       lookLut: activeCubeEntry?.lut ?? null,
     });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(out.rgba8), w, h), 0, 0);
-  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion, activeCubeEntry]);
+  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion, activeCubeEntry, compareCubeEntryA, activeMaskOverlayIdx]);
 
   // Preset Handlers (preserves existing crop/rotation just like Lightroom!)
   const handleApplyPresetToCurrent = useCallback(
@@ -1787,9 +1837,16 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         : { width: 0, height: 0 },
     [activePhoto, activeDevelop.crop]
   );
-  const curvesOrHslEdited = !isRgbCurvesIdentity(activeDevelop.rgbCurves) || !isSixColorIdentity(activeDevelop.hsl);
+  const curvesOrHslEdited =
+    !isRgbCurvesIdentity(activeDevelop.rgbCurves) ||
+    !isSixColorIdentity(activeDevelop.hsl) ||
+    !isPhotoColorGradingIdentity(activeDevelop.colorGrading);
+  const masksEdited = !isPhotoMasksIdentity(activeDevelop.masks);
   const detailEdited =
-    activeDevelop.sharpenAmount > 0.5 || activeDevelop.denoiseLuma > 0.5 || activeDevelop.denoiseChroma > 0.5;
+    activeDevelop.sharpenAmount > 0.5 ||
+    activeDevelop.denoiseLuma > 0.5 ||
+    activeDevelop.denoiseChroma > 0.5 ||
+    !isPhotoOpticsIdentity(activeDevelop.optics);
 
   const selectedBatchCount = photos.filter((p) => selectedBatchIds[p.id]).length;
 
@@ -2360,14 +2417,27 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             </div>
           ) : (
             <>
-              <canvas
-                ref={canvasRef}
-                className="ps-preview-canvas"
+              <div
+                className="ps-canvas-stage-inner"
                 style={{
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
                   transformOrigin: 'center center',
                 }}
-              />
+              >
+                <canvas ref={canvasRef} className="ps-preview-canvas" />
+                {rightTab === 'masks' && selectedMask && selectedMask.enabled && !holdOriginal && (
+                  <PhotoMaskCanvasOverlay
+                    mask={selectedMask}
+                    canvasRef={canvasRef}
+                    onUpdateMask={(patch) =>
+                      setActiveDevelop((prev) => ({
+                        ...prev,
+                        masks: (prev.masks ?? []).map((m) => (m.id === selectedMask.id ? { ...m, ...patch } : m)),
+                      }))
+                    }
+                  />
+                )}
+              </div>
 
               {hoverPreset && (
                 <div className="ps-hover-preview-pill">
@@ -2501,11 +2571,12 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
       {/* RIGHT PANEL: Categorized Photographic Controls */}
       <aside className="pg-right ps-right">
-        <div className="pg-right-tabs" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} role="tablist">
+        <div className="pg-right-tabs" style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }} role="tablist">
           {(
             [
               { id: 'develop', lbl: 'Revelado', Icon: SlidersHorizontal, dot: lightEdited || colorEdited || presenceEdited || cropEdited || lookEdited },
-              { id: 'curves', lbl: 'Curvas/HSL', Icon: Activity, dot: curvesOrHslEdited },
+              { id: 'curves', lbl: 'Color', Icon: Activity, dot: curvesOrHslEdited },
+              { id: 'masks', lbl: 'Máscaras', Icon: Layers, dot: masksEdited },
               { id: 'detail', lbl: 'Detalle', Icon: Wand2, dot: detailEdited },
               { id: 'history', lbl: 'Historial', Icon: History, dot: activeSnapshots.length > 0 || canUndo },
             ] as const
@@ -2879,211 +2950,22 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                   </div>
                 </details>
 
-                {/* Stage D Accordion: Look (14 Film Engine / Print Profiles + PC / External .cube LUTs) */}
-                <details className="ps-accordion" open={lookEdited}>
-                  <summary className="ps-accordion-head">
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <Film size={11} /> Look (Film / LUT .cube) {lookEdited && <em className="pg-dot-ind">●</em>}
-                    </span>
-                    <ChevronDown size={12} className="ps-acc-chev" />
-                  </summary>
-                  <div className="ps-accordion-body">
-                    <div className="seg-group" style={{ width: '100%' }}>
-                      {(
-                        [
-                          ['none', 'Sin Look'],
-                          ['film', 'Film (14)'],
-                          ['cube', 'LUT .cube'],
-                        ] as const
-                      ).map(([kindId, lbl]) => (
-                        <button
-                          key={kindId}
-                          type="button"
-                          className={`seg-btn ${activeLook.kind === kindId ? 'active' : ''}`}
-                          style={{ flex: 1, fontSize: 10 }}
-                          disabled={!activePhoto}
-                          onClick={() => {
-                            if (kindId === 'none') {
-                              updateLook({ kind: 'none' }, 'Look desactivado');
-                            } else if (kindId === 'film') {
-                              updateLook(
-                                {
-                                  kind: 'film',
-                                  filmProfileId: activeLook.filmProfileId || filmCatalog.films[1]?.id || 'gs-daylight-250d',
-                                  printProfileId: activeLook.printProfileId || 'none',
-                                },
-                                'Look Film Engine'
-                              );
-                            } else {
-                              updateLook({ kind: 'cube' });
-                              if (localPcLuts.length === 0 && window.electronAPI?.scanLocalLuts) {
-                                void handleScanLocalPcLuts();
-                              }
-                            }
-                          }}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                    </div>
-
-                    {activeLook.kind === 'film' && (
-                      <>
-                        <div className="field-row">
-                          <span className="field-label-row">Emulsión Film Engine (10 perfiles)</span>
-                          <select
-                            className="select-input"
-                            value={activeLook.filmProfileId || 'none'}
-                            onChange={(e) => updateLook({ kind: 'film', filmProfileId: e.target.value })}
-                          >
-                            <option value="none">Sin emulsión (solo Print)</option>
-                            <optgroup label="Negativo Color">
-                              {filmCatalog.films
-                                .filter((p) => p.category === 'negative-color')
-                                .map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name}
-                                  </option>
-                                ))}
-                            </optgroup>
-                            <optgroup label="Diapositiva (Slide)">
-                              {filmCatalog.films
-                                .filter((p) => p.category === 'slide')
-                                .map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name}
-                                  </option>
-                                ))}
-                            </optgroup>
-                            <optgroup label="Blanco y Negro">
-                              {filmCatalog.films
-                                .filter((p) => p.category === 'negative-bw')
-                                .map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name}
-                                  </option>
-                                ))}
-                            </optgroup>
-                          </select>
-                        </div>
-
-                        <div className="field-row">
-                          <span className="field-label-row">Papel / Film Print (4 perfiles)</span>
-                          <select
-                            className="select-input"
-                            value={activeLook.printProfileId || 'none'}
-                            onChange={(e) => updateLook({ kind: 'film', printProfileId: e.target.value })}
-                          >
-                            <option value="none">Sin Film Print</option>
-                            {filmCatalog.prints.map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </>
-                    )}
-
-                    {activeLook.kind === 'cube' && (
-                      <>
-                        <div style={{ display: 'flex', gap: 5 }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            style={{ flex: 1, fontSize: 10.5 }}
-                            disabled={!activePhoto}
-                            onClick={() => void handleBrowseCubeLut()}
-                          >
-                            <FolderOpen size={11} /> Cargar .cube…
-                          </button>
-                          {window.electronAPI?.scanLocalLuts && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{ fontSize: 10.5 }}
-                              disabled={scanningLocalLuts}
-                              onClick={() => void handleScanLocalPcLuts()}
-                              title="Escanear LUTs .cube instaladas en tu PC / DaVinci"
-                            >
-                              {scanningLocalLuts ? '…' : `PC (${localPcLuts.length})`}
-                            </button>
-                          )}
-                        </div>
-
-                        {activeLook.cubeName && (
-                          <div className="ps-look-active-name" title={activeLook.cubePath || activeLook.cubeName}>
-                            LUT activa: <strong>{activeLook.cubeName}</strong>
-                          </div>
-                        )}
-
-                        {activeCubeEntry?.warning && (
-                          <div className="ps-look-warning">
-                            <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
-                            <span>{activeCubeEntry.warning}</span>
-                          </div>
-                        )}
-
-                        {localPcLuts.length > 0 && (
-                          <div className="field-row">
-                            <span className="field-label-row">LUTs de tu PC ({localPcLuts.length})</span>
-                            <input
-                              type="text"
-                              className="text-input"
-                              placeholder="Filtrar LUTs locales…"
-                              value={localLutSearch}
-                              onChange={(e) => setLocalLutSearch(e.target.value)}
-                              style={{ marginBottom: 4 }}
-                            />
-                            <select
-                              className="select-input"
-                              value={activeLook.cubePath || ''}
-                              onChange={(e) => {
-                                const found = localPcLuts.find((l) => l.filePath === e.target.value);
-                                if (found) void handleSelectLocalPcLut(found);
-                              }}
-                            >
-                              <option value="">Elegir LUT local…</option>
-                              {filteredLocalPcLuts.map((l) => (
-                                <option key={l.filePath} value={l.filePath}>
-                                  [{l.pack}] {l.name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {activeLook.kind !== 'none' && (
-                      <>
-                        <div className="slider-row">
-                          <div className="slider-head">
-                            <span>Intensidad Look</span>
-                            <span className="slider-val">{Math.round(activeLook.intensity)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            className="range-input"
-                            min={0}
-                            max={100}
-                            value={Math.round(activeLook.intensity)}
-                            onChange={(e) => updateLook({ intensity: Number(e.target.value) })}
-                            onDoubleClick={() => updateLook({ intensity: 75 })}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ width: '100%' }}
-                          onClick={() => updateLook({ ...DEFAULT_PHOTO_LOOK }, 'Look desactivado')}
-                        >
-                          <RotateCcw size={10} /> Quitar Look
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </details>
+                {/* Stage D + E Modular Look Panel with Live 14-Profile Film Thumbnails & .cube LUTs */}
+                <PhotoLookPanel
+                  activePhoto={activePhoto}
+                  activeLook={activeLook}
+                  lookEdited={lookEdited}
+                  activeCubeWarning={activeCubeEntry?.warning ?? null}
+                  localPcLuts={localPcLuts}
+                  localLutSearch={localLutSearch}
+                  scanningLocalLuts={scanningLocalLuts}
+                  onLocalLutSearchChange={setLocalLutSearch}
+                  onUpdateLook={updateLook}
+                  onHoverLook={setHoverLook}
+                  onBrowseCubeLut={() => void handleBrowseCubeLut()}
+                  onScanLocalPcLuts={() => void handleScanLocalPcLuts()}
+                  onSelectLocalPcLut={(entry) => void handleSelectLocalPcLut(entry)}
+                />
 
                 {/* Pack A (Fase A3) Accordion 4: Recorte, Enderezamiento y Rotación no destructiva */}
                 <details className="ps-accordion" open={cropEdited}>
@@ -3282,7 +3164,32 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     onChange={(nextHsl) => updateField('hsl', nextHsl)}
                   />
                 </div>
+
+                {/* Stage E: 3-Way Photographic Color Grading (Shadows / Midtones / Highlights) */}
+                <PhotoColorGradingPanel
+                  value={activeDevelop.colorGrading}
+                  disabled={!activePhoto}
+                  onChange={(nextCg) => updateField('colorGrading', nextCg)}
+                />
               </>
+            )}
+
+            {rightTab === 'masks' && (
+              <PhotoMasksPanel
+                masks={activeMasksList}
+                selectedMaskId={selectedMask?.id ?? null}
+                showOverlay={showMaskOverlay}
+                disabled={!activePhoto}
+                onSelectMask={setSelectedMaskId}
+                onToggleOverlay={() => setShowMaskOverlay((v) => !v)}
+                onChangeMasks={(nextMasks, label) => {
+                  if (label) nextHistoryLabelRef.current = { label };
+                  setActiveDevelop((prev) => ({
+                    ...prev,
+                    masks: nextMasks.length > 0 ? nextMasks : undefined,
+                  }));
+                }}
+              />
             )}
 
             {rightTab === 'detail' && (
@@ -3380,6 +3287,13 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     </div>
                   </div>
                 </details>
+
+                {/* Stage E: Film Grain (PCG32), Halation, Post-Crop Vignette & Lens Corrections (CA/Defringe) */}
+                <PhotoOpticsPanel
+                  value={activeDevelop.optics}
+                  disabled={!activePhoto}
+                  onChange={(nextOptics) => updateField('optics', nextOptics)}
+                />
               </>
             )}
 
