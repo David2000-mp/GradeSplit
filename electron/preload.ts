@@ -79,6 +79,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   extractVideoFrameFfmpeg: (options: { filePath: string; timeSec: number; maxWidth?: number }) =>
     ipcRenderer.invoke('video:extractFrameFfmpeg', options),
   probeVideoFfmpeg: (filePath: string) => ipcRenderer.invoke('video:probeFfmpeg', filePath),
+  exportGradedVideoFfmpeg: (options: {
+    sourcePath: string;
+    cubeText: string;
+    defaultName: string;
+    codec: 'h264' | 'hevc' | 'prores_422_hq';
+    container: 'mp4' | 'mov';
+    quality: 'master' | 'high' | 'web';
+    bitrateMbps?: number;
+    keepAudio?: boolean;
+  }) => ipcRenderer.invoke('video:exportGradedFfmpeg', options),
+  cancelVideoExportFfmpeg: () => ipcRenderer.invoke('video:cancelExport'),
+  onVideoExportProgress: (callback: (payload: { percent: number; speed: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { percent: number; speed: string }) =>
+      callback(payload);
+    ipcRenderer.on('video:exportProgress', listener);
+    return () => ipcRenderer.removeListener('video:exportProgress', listener);
+  },
   installDaVinciScript: (options: { fileName: string; scriptContent: string }) =>
     ipcRenderer.invoke('davinci:installScript', options),
   getDaVinciBridgeStatus: () => ipcRenderer.invoke('davinci:bridgeStatus'),

@@ -19,7 +19,7 @@
 import type { InputColorSpaceId, WorkingColorSpaceId } from './colorSpaceEngine';
 import type { PowerGradeNodeId, PowerGradePrimaryAdjust, PowerGradeSourceMode } from './powerGradeEngine';
 import type { HdrZoneWheelsState } from '../components/ColorWheelsMini';
-import type { ToneCurvePoints } from '../components/ToneCurveEditor';
+import type { RgbCurvesState, ToneCurvePoints } from '../components/ToneCurveEditor';
 import type { SixColorHueMap } from '../components/HueVectorsMini';
 import type { PhotochemicalLabState } from './photochemicalEngine';
 import type { FilmTextureSettings } from './webglLutRenderer';
@@ -73,6 +73,7 @@ export interface FullGradeEditableState {
   primary: PowerGradePrimaryAdjust;
   hdrZones: HdrZoneWheelsState;
   toneCurve: ToneCurvePoints;
+  rgbCurves?: RgbCurvesState;
   sixColorHues: SixColorHueMap;
   photochemicalLab: PhotochemicalLabState;
   filmTexture: FilmTextureSettings;
@@ -161,6 +162,7 @@ export function adaptGradePacketForTarget(
 
     if (sel.toneCurve) {
       next.toneCurve = deepCloneState(src.toneCurve);
+      if (src.rgbCurves) next.rgbCurves = deepCloneState(src.rgbCurves);
       appliedGroups.push('toneCurve');
     }
 

@@ -129,13 +129,18 @@ import {
   DEFAULT_THREE_WAY_WHEELS,
   HdrZoneWheelsState,
   isHdrZonesIdentity,
+  isThreeWayWheelsIdentity,
 } from './ColorWheelsMini';
 import {
+  DEFAULT_RGB_CURVES,
   DEFAULT_TONE_CURVE,
-  isToneCurveIdentity,
+  isRgbCurvesIdentity,
+  normalizeRgbCurves,
+  RgbCurvesState,
   ToneCurveEditor,
   ToneCurvePoints,
 } from './ToneCurveEditor';
+import { VideoExportModal, VideoExportOptions } from './VideoExportModal';
 import {
   DEFAULT_SIX_COLOR_HUES,
   HueVectorsMini,
@@ -244,6 +249,7 @@ interface LookSnapshot {
   primary: PowerGradePrimaryAdjust;
   hdrZones: HdrZoneWheelsState;
   toneCurve: ToneCurvePoints;
+  rgbCurves?: RgbCurvesState;
   sixColorHues: SixColorHueMap;
   photochemicalLab: PhotochemicalLabState;
   filmTexture: FilmTextureSettings;
@@ -263,6 +269,7 @@ interface SavedPowerGradePreset {
   primary: PowerGradePrimaryAdjust;
   hdrZones?: HdrZoneWheelsState;
   toneCurve: ToneCurvePoints;
+  rgbCurves?: RgbCurvesState;
   sixColorHues: SixColorHueMap;
   photochemicalLab?: PhotochemicalLabState;
   filmTexture: FilmTextureSettings;
@@ -310,6 +317,20 @@ function inferGradeEditMeta(
       groupKey: 'primary.contrast',
     };
   }
+  if ((prev.primary.highlights ?? 0) !== (next.primary.highlights ?? 0)) {
+    const v = next.primary.highlights ?? 0;
+    return {
+      label: `Altas Luces ${v >= 0 ? '+' : ''}${Math.round(v * 100)}`,
+      groupKey: 'primary.highlights',
+    };
+  }
+  if ((prev.primary.shadows ?? 0) !== (next.primary.shadows ?? 0)) {
+    const v = next.primary.shadows ?? 0;
+    return {
+      label: `Sombras ${v >= 0 ? '+' : ''}${Math.round(v * 100)}`,
+      groupKey: 'primary.shadows',
+    };
+  }
   if (prev.primary.temp !== next.primary.temp || prev.primary.tint !== next.primary.tint) {
     return {
       label: `Balance WB (${Math.round(next.primary.temp * 100)} / ${Math.round(next.primary.tint * 100)})`,
@@ -323,13 +344,16 @@ function inferGradeEditMeta(
     };
   }
   if (JSON.stringify(prev.primary.wheels) !== JSON.stringify(next.primary.wheels)) {
-    return { label: 'Ruedas 3-Way (Lift/Gamma/Gain)', groupKey: 'primary.wheels' };
+    return { label: 'Ruedas 4-Way (Lift/Gamma/Gain/Offset)', groupKey: 'primary.wheels' };
   }
   if (JSON.stringify(prev.hdrZones) !== JSON.stringify(next.hdrZones)) {
     return { label: 'Ruedas HDR zonales', groupKey: 'hdrZones' };
   }
-  if (JSON.stringify(prev.toneCurve) !== JSON.stringify(next.toneCurve)) {
-    return { label: 'Curva Tonal', groupKey: 'toneCurve' };
+  if (
+    JSON.stringify(prev.rgbCurves ?? null) !== JSON.stringify(next.rgbCurves ?? null) ||
+    JSON.stringify(prev.toneCurve) !== JSON.stringify(next.toneCurve)
+  ) {
+    return { label: 'Curvas RGB (Y/R/G/B)', groupKey: 'toneCurve' };
   }
   if (JSON.stringify(prev.sixColorHues) !== JSON.stringify(next.sixColorHues)) {
     return { label: '6 Colores HSL', groupKey: 'sixColorHues' };
@@ -472,8 +496,18 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [refMatchStrength, setRefMatchStrength] = useState<number>(0.85);
   const [primary, setPrimary] = useState<PowerGradePrimaryAdjust>(DEFAULT_PRIMARY_ADJUST);
   const [hdrZones, setHdrZones] = useState<HdrZoneWheelsState>(DEFAULT_HDR_ZONES);
-  const [toneCurve, setToneCurve] = useState<ToneCurvePoints>(DEFAULT_TONE_CURVE);
+  const [rgbCurves, setRgbCurves] = useState<RgbCurvesState>(DEFAULT_RGB_CURVES);
+  const toneCurve = rgbCurves.y;
+  const setToneCurve = useCallback((pts: ToneCurvePoints) => {
+    setRgbCurves((prev) => ({ ...prev, y: pts }));
+  }, []);
   const [sixColorHues, setSixColorHues] = useState<SixColorHueMap>(DEFAULT_SIX_COLOR_HUES);
+
+  // Stage 3: FFmpeg Direct Video Export State
+  const [showVideoExportModal, setShowVideoExportModal] = useState(false);
+  const [videoExporting, setVideoExporting] = useState(false);
+  const [videoExportPct, setVideoExportPct] = useState(0);
+  const [videoExportSpeed, setVideoExportSpeed] = useState('');
   const [photochemicalLab, setPhotochemicalLab] = useState<PhotochemicalLabState>(
     DEFAULT_PHOTOCHEMICAL_LAB
   );
@@ -527,6 +561,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       primary,
       hdrZones,
       toneCurve,
+      rgbCurves,
       sixColorHues,
       photochemicalLab,
       filmTexture,
@@ -541,6 +576,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       primary,
       hdrZones,
       toneCurve,
+      rgbCurves,
       sixColorHues,
       photochemicalLab,
       filmTexture,
@@ -557,9 +593,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     setWorkingSpace(st.workingSpace);
     setLookLutIntensity(st.lookLutIntensity);
     setRefMatchStrength(st.refMatchStrength);
-    setPrimary(deepCloneState(st.primary));
+    setPrimary(deepCloneState({ ...DEFAULT_PRIMARY_ADJUST, ...st.primary }));
     setHdrZones(deepCloneState(st.hdrZones));
-    setToneCurve(deepCloneState(st.toneCurve));
+    setRgbCurves(deepCloneState(normalizeRgbCurves(st.toneCurve, st.rgbCurves)));
     setSixColorHues(deepCloneState(st.sixColorHues));
     setPhotochemicalLab(deepCloneState(st.photochemicalLab));
     setFilmTexture(deepCloneState(st.filmTexture));
@@ -1402,6 +1438,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       primary,
       hdrZones,
       toneCurve,
+      rgbCurves,
       sixColorHues,
       photochemicalLab,
       filmTexture,
@@ -1421,6 +1458,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     primary,
     hdrZones,
     toneCurve,
+    rgbCurves,
     sixColorHues,
     photochemicalLab,
     filmTexture,
@@ -1436,9 +1474,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       setWorkingSpace(preset.workingSpace);
       setLookLutIntensity(preset.lookLutIntensity);
       setRefMatchStrength(preset.refMatchStrength);
-      setPrimary(preset.primary);
+      setPrimary({ ...DEFAULT_PRIMARY_ADJUST, ...preset.primary });
       setHdrZones(preset.hdrZones ?? DEFAULT_HDR_ZONES);
-      setToneCurve(preset.toneCurve ?? DEFAULT_TONE_CURVE);
+      setRgbCurves(normalizeRgbCurves(preset.toneCurve ?? DEFAULT_TONE_CURVE, preset.rgbCurves));
       setSixColorHues(preset.sixColorHues ?? DEFAULT_SIX_COLOR_HUES);
       setPhotochemicalLab(preset.photochemicalLab ?? DEFAULT_PHOTOCHEMICAL_LAB);
       setFilmTexture({ ...DEFAULT_FILM_TEXTURE, ...(preset.filmTexture ?? {}) });
@@ -1612,6 +1650,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       primary,
       hdrZones,
       toneCurve,
+      rgbCurves,
       sixColorHues,
       photochemicalLab,
       filmTexture,
@@ -1633,6 +1672,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       primary,
       hdrZones,
       toneCurve,
+      rgbCurves,
       sixColorHues,
       photochemicalLab,
       filmTexture,
@@ -1800,8 +1840,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
   const gradedAnalysisStill = useMemo(() => {
     if (!clipStill || !liveComposedLut17) return null;
-    if (!showScopes && !refStill && gpuActive) return null;
-    return applyLut3DToStill(clipStill, liveComposedLut17, showScopes ? 720 : 380);
+    // Live ScopesDock samples the GPU WebGL2 canvas directly at 15 Hz, so no CPU LUT pass is needed when GPU is active
+    if (!refStill && gpuActive) return null;
+    return applyLut3DToStill(clipStill, liveComposedLut17, showScopes && !gpuActive ? 720 : 380);
   }, [clipStill, liveComposedLut17, showScopes, refStill, gpuActive]);
 
   // Live Reference Scorecard & Forensics Detector (Glow, Halation, Power Windows, Color Nodes)
@@ -1833,7 +1874,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const handleResetAllLayers = useCallback(() => {
     setPrimary(DEFAULT_PRIMARY_ADJUST);
     setHdrZones(DEFAULT_HDR_ZONES);
-    setToneCurve(DEFAULT_TONE_CURVE);
+    setRgbCurves(DEFAULT_RGB_CURVES);
     setSixColorHues(DEFAULT_SIX_COLOR_HUES);
     setPhotochemicalLab(DEFAULT_PHOTOCHEMICAL_LAB);
     setFilmTexture((prev) => ({ ...DEFAULT_FILM_TEXTURE, frameIndex: prev.frameIndex }));
@@ -2128,6 +2169,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           primary: JSON.parse(JSON.stringify(primary)),
           hdrZones: JSON.parse(JSON.stringify(hdrZones)),
           toneCurve: [...toneCurve] as ToneCurvePoints,
+          rgbCurves: JSON.parse(JSON.stringify(rgbCurves)),
           sixColorHues: JSON.parse(JSON.stringify(sixColorHues)),
           photochemicalLab: JSON.parse(JSON.stringify(photochemicalLab)),
           filmTexture: { ...filmTexture },
@@ -2147,6 +2189,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       primary,
       hdrZones,
       toneCurve,
+      rgbCurves,
       sixColorHues,
       photochemicalLab,
       filmTexture,
@@ -2168,9 +2211,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       setLookLut(existing.lookLut);
       setLookLutIntensity(existing.lookLutIntensity);
       setRefMatchStrength(existing.refMatchStrength);
-      setPrimary(existing.primary);
+      setPrimary({ ...DEFAULT_PRIMARY_ADJUST, ...existing.primary });
       setHdrZones(existing.hdrZones);
-      setToneCurve(existing.toneCurve);
+      setRgbCurves(normalizeRgbCurves(existing.toneCurve, existing.rgbCurves));
       setSixColorHues(existing.sixColorHues);
       setPhotochemicalLab(existing.photochemicalLab);
       setFilmTexture(existing.filmTexture);
@@ -2201,10 +2244,100 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
   const spaceSpec = getColorSpaceSpec(inputSpace);
   const isLogMode = inputSpace !== 'rec709';
-  const curveEdited = !isToneCurveIdentity(toneCurve);
+  const curveEdited = !isRgbCurvesIdentity(rgbCurves);
   const huesEdited = !isSixColorIdentity(sixColorHues);
   const filmLabActive = isPhotochemicalLabActive(photochemicalLab);
   const filmTexActive = isFilmTextureActive(filmTexture);
+
+  // Stage 3: Subscribe to FFmpeg graded video export progress
+  useEffect(() => {
+    const unsub = window.electronAPI?.onVideoExportProgress?.((payload) => {
+      setVideoExportPct(payload.percent);
+      setVideoExportSpeed(payload.speed || '');
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
+  const handleStartVideoExport = useCallback(
+    async (opts: VideoExportOptions) => {
+      if (!videoState?.filePath || !blueprint || !window.electronAPI?.exportGradedVideoFfmpeg) {
+        onNotify?.('Carga un archivo de video local antes de exportar.', 'error');
+        return;
+      }
+      setVideoExporting(true);
+      setVideoExportPct(0);
+      setVideoExportSpeed('');
+      try {
+        const masterLut65 = compileComposedPowerGradeLut({
+          blueprint,
+          config: pgConfig,
+          refNodeLuts:
+            refStill && (sourceMode === 'reference' || sourceMode === 'hybrid')
+              ? compileReferenceNodeLuts({
+                  sourceStill: cstNormalizedClip ?? blueprint.sourceStill,
+                  targetStill: refStill,
+                  strength: refMatchStrength,
+                  baseSettings: baseLutSettings,
+                  size: 65,
+                  roi,
+                  activeLookLut: sourceMode === 'hybrid' && !disabledNodes.looklut ? lookLut : null,
+                  activeLookLutIntensity: lookLutIntensity,
+                })
+              : { curveLut: null, splitLut: null, huesLut: null },
+          size: 65,
+        });
+        const baseVideoName = videoState.name.replace(/\.[^.]+$/, '');
+        const safeName = `${baseVideoName}_INTENZA_Rec709`;
+        const cubeText = serializeLut3DToCube(masterLut65, safeName, {
+          ...baseLutSettings,
+          cubeSize: 65,
+        });
+        const res = await window.electronAPI.exportGradedVideoFfmpeg({
+          sourcePath: videoState.filePath,
+          cubeText,
+          defaultName: safeName,
+          codec: opts.codec,
+          container: opts.container,
+          quality: opts.quality,
+          bitrateMbps: opts.bitrateMbps,
+          keepAudio: opts.keepAudio,
+        });
+        if (res.canceled) {
+          onNotify?.('Exportación de video cancelada.', 'info');
+        } else if (res.ok && res.filePath) {
+          setShowVideoExportModal(false);
+          onNotify?.(`Video gradado exportado: ${res.filePath}`, 'success');
+        } else {
+          onNotify?.(res.error || 'No se pudo exportar el video.', 'error');
+        }
+      } catch (err) {
+        onNotify?.(err instanceof Error ? err.message : 'Error exportando video.', 'error');
+      } finally {
+        setVideoExporting(false);
+      }
+    },
+    [
+      videoState,
+      blueprint,
+      pgConfig,
+      refStill,
+      sourceMode,
+      cstNormalizedClip,
+      refMatchStrength,
+      baseLutSettings,
+      roi,
+      disabledNodes.looklut,
+      lookLut,
+      lookLutIntensity,
+      onNotify,
+    ]
+  );
+
+  const handleCancelVideoExport = useCallback(() => {
+    void window.electronAPI?.cancelVideoExportFfmpeg?.();
+  }, []);
 
   const handleOpenResolveValidation = useCallback(async () => {
     setShowResolveValModal(true);
@@ -3464,16 +3597,28 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               }}
             />
             <span className="pg-video-tc">{fmtTimecode(videoState.duration)}</span>
+            {videoState.filePath && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ padding: '3px 9px', fontSize: 10.5 }}
+                onClick={() => setShowVideoExportModal(true)}
+                title="Exportar este video gradado en Rec.709 mediante FFmpeg (LUT 65³)"
+              >
+                <Download size={11} /> Exportar Video
+              </button>
+            )}
             <button className="btn btn-ghost btn-icon" onClick={handleCloseVideo}>
               <X size={13} />
             </button>
           </div>
         )}
 
-        {showScopes && gradedAnalysisStill && (
+        {showScopes && clipStill && (
           <ScopesDock
             refStill={refStill ?? clipStill}
-            finalStill={gradedAnalysisStill}
+            finalStill={gradedAnalysisStill ?? clipStill}
+            liveCanvasRef={glCanvasRef}
             onClose={() => setShowScopes(false)}
           />
         )}
@@ -3586,7 +3731,21 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           {(
             [
               { id: 'match', lbl: 'Match', Icon: Sparkles, activeDot: false },
-              { id: 'color', lbl: 'Luz', Icon: SlidersHorizontal, activeDot: !isHdrZonesIdentity(hdrZones) || primary.exposure !== 0 || primary.contrast !== 0 || primary.temp !== 0 || primary.tint !== 0 || primary.saturation !== 0 },
+              {
+                id: 'color',
+                lbl: 'Luz',
+                Icon: SlidersHorizontal,
+                activeDot:
+                  !isHdrZonesIdentity(hdrZones) ||
+                  !isThreeWayWheelsIdentity(primary.wheels) ||
+                  primary.exposure !== 0 ||
+                  primary.contrast !== 0 ||
+                  (primary.highlights ?? 0) !== 0 ||
+                  (primary.shadows ?? 0) !== 0 ||
+                  primary.temp !== 0 ||
+                  primary.tint !== 0 ||
+                  primary.saturation !== 0,
+              },
               { id: 'curves', lbl: 'Curvas', Icon: Activity, activeDot: curveEdited || huesEdited },
               { id: 'film', lbl: 'Film', Icon: Film, activeDot: filmLabActive },
               { id: 'optics', lbl: 'Óptica', Icon: Aperture, activeDot: filmTexActive },
@@ -3846,6 +4005,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                   [
                     ['exposure', 'Exposición', -150, 150, `${primary.exposure >= 0 ? '+' : ''}${primary.exposure.toFixed(2)} EV`],
                     ['contrast', 'Contraste', -40, 60, `${primary.contrast >= 0 ? '+' : ''}${Math.round(primary.contrast * 100)}%`],
+                    ['highlights', 'Altas Luces', -100, 100, `${(primary.highlights ?? 0) >= 0 ? '+' : ''}${Math.round((primary.highlights ?? 0) * 100)}`],
+                    ['shadows', 'Sombras', -100, 100, `${(primary.shadows ?? 0) >= 0 ? '+' : ''}${Math.round((primary.shadows ?? 0) * 100)}`],
                     ['temp', 'Temperatura', -100, 100, `${primary.temp >= 0 ? '+' : ''}${Math.round(primary.temp * 100)}`],
                     ['tint', 'Tinte', -100, 100, `${primary.tint >= 0 ? '+' : ''}${Math.round(primary.tint * 100)}`],
                     ['saturation', 'Saturación', -60, 80, `${primary.saturation >= 0 ? '+' : ''}${Math.round(primary.saturation * 100)}%`],
@@ -3861,8 +4022,10 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                       className="range-input"
                       min={min}
                       max={max}
-                      value={Math.round(primary[k] * 100)}
+                      value={Math.round((primary[k] ?? 0) * 100)}
                       onChange={(e) => updatePrimary(k, Number(e.target.value) / 100)}
+                      onDoubleClick={() => updatePrimary(k, 0)}
+                      title="Doble clic para restablecer a 0"
                     />
                   </div>
                 ))}
@@ -3876,17 +4039,22 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             <>
               <div className="pg-section">
                 <div className="pg-sec-head">
-                  <span>Curva Tonal (5 pts) {curveEdited && <em className="pg-dot-ind">●</em>}</span>
+                  <span>Curvas RGB (Y / R / G / B) {curveEdited && <em className="pg-dot-ind">●</em>}</span>
                   {curveEdited && (
-                    <button className="text-link" onClick={() => setToneCurve(DEFAULT_TONE_CURVE)}>
+                    <button className="text-link" onClick={() => setRgbCurves(DEFAULT_RGB_CURVES)}>
                       <RotateCcw size={10} style={{ verticalAlign: -1 }} /> Reset
                     </button>
                   )}
                 </div>
                 <ToneCurveEditor
                   value={toneCurve}
+                  rgbCurves={rgbCurves}
                   onChange={(pts) => {
                     setToneCurve(pts);
+                    setDisabledNodes((p) => ({ ...p, curve: false }));
+                  }}
+                  onChangeRgb={(next) => {
+                    setRgbCurves(next);
                     setDisabledNodes((p) => ({ ...p, curve: false }));
                   }}
                 />
@@ -4071,6 +4239,19 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         targetLabel={activeMediaLabel}
         onClose={() => setShowSelectivePasteModal(false)}
         onConfirm={(sel) => applyPastedSelection(sel)}
+      />
+
+      {/* Stage 3: FFmpeg Direct Graded Video Export Modal */}
+      <VideoExportModal
+        open={showVideoExportModal}
+        videoName={videoState?.name ?? 'Video'}
+        hasSpatialOptics={filmTexActive}
+        exporting={videoExporting}
+        progressPct={videoExportPct}
+        exportSpeed={videoExportSpeed}
+        onClose={() => setShowVideoExportModal(false)}
+        onCancelExport={handleCancelVideoExport}
+        onStartExport={handleStartVideoExport}
       />
 
       {/* Guardar PowerGrade en DaVinci (AUTOMATCH) Modal */}

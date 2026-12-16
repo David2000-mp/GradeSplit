@@ -28,7 +28,8 @@
     "test:film": "esbuild scripts/testFilmResponse.ts --bundle --platform=node --log-override:empty-import-meta=silent --outfile=scripts/testFilmResponse.cjs && node scripts/testFilmResponse.cjs",
     "test:optics": "esbuild scripts/testOpticalEngine.ts --bundle --platform=node --outfile=scripts/testOpticalEngine.cjs && node scripts/testOpticalEngine.cjs",
     "test:ofx": "esbuild scripts/verifyCrossParity.ts --bundle --platform=node --outfile=scripts/verifyCrossParity.cjs && node scripts/verifyCrossParity.cjs",
-    "test:history": "esbuild scripts/testEditHistory.ts --bundle --platform=node --outfile=scripts/testEditHistory.cjs && node scripts/testEditHistory.cjs"
+    "test:history": "esbuild scripts/testEditHistory.ts --bundle --platform=node --outfile=scripts/testEditHistory.cjs && node scripts/testEditHistory.cjs",
+    "test:stage3": "esbuild scripts/testStage3VideoColor.ts --bundle --platform=node --outfile=scripts/testStage3VideoColor.cjs && node scripts/testStage3VideoColor.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

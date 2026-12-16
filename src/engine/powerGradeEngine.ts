@@ -16,9 +16,14 @@ import {
   wheelPointToRgbShift,
 } from '../components/ColorWheelsMini';
 import {
+  buildRgbCurvesEvaluator,
   buildToneCurveEvaluator,
+  DEFAULT_RGB_CURVES,
   DEFAULT_TONE_CURVE,
+  isRgbCurvesIdentity,
   isToneCurveIdentity,
+  normalizeRgbCurves,
+  RgbCurvesState,
   ToneCurvePoints,
 } from '../components/ToneCurveEditor';
 import {
@@ -75,6 +80,8 @@ export interface PowerGradePrimaryAdjust {
   temp: number; // -1 .. +1 (warm/cool)
   tint: number; // -1 .. +1 (green/magenta)
   saturation: number; // -0.6 .. +0.8
+  highlights?: number; // -1 .. +1 Rec.709 highlight recovery / boost
+  shadows?: number; // -1 .. +1 Rec.709 shadow recovery / depth
   wheels?: ThreeWayWheels;
 }
 
@@ -84,6 +91,8 @@ export const DEFAULT_PRIMARY_ADJUST: PowerGradePrimaryAdjust = {
   temp: 0,
   tint: 0,
   saturation: 0,
+  highlights: 0,
+  shadows: 0,
   wheels: DEFAULT_THREE_WAY_WHEELS,
 };
 
@@ -122,6 +131,7 @@ export interface PowerGradeConfig {
   primary: PowerGradePrimaryAdjust;
   hdrZones?: HdrZoneWheelsState;
   toneCurve?: ToneCurvePoints;
+  rgbCurves?: RgbCurvesState;
   sixColorHues?: SixColorHueMap;
   photochemicalLab?: PhotochemicalLabState;
   filmTexture?: FilmTextureSettings;
@@ -186,6 +196,47 @@ export function applyAscCdlRgb(
  * In DaVinci Wide Gamut (DWG Intermediate), exposure uses photographic log-stop offset
  * (1 stop = 0.07329248 in DaVinci Intermediate!) for genuine cinema HDR response!
  */
+/**
+ * Smooth Rec.709 Highlight & Shadow Recovery (chroma-preserving luminance weights).
+ * Operates directly in display Rec.709 without unnecessary Rec.709 <-> DWG round-trips!
+ * - shadows (+1 opens dark detail smoothly; -1 deepens cinema blacks)
+ * - highlights (-1 recovers bright specular detail smoothly; +1 boosts airy highlights)
+ */
+export function applyRec709ToneRecoveryRgb(
+  r: number,
+  g: number,
+  b: number,
+  shadows = 0,
+  highlights = 0
+): [number, number, number] {
+  if (Math.abs(shadows) < 0.002 && Math.abs(highlights) < 0.002) {
+    return [r, g, b];
+  }
+  const Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (Y < 1e-5) return [r, g, b];
+
+  // Smooth C1 luminance masks anchored to Rec.709 shadows (0..0.45) and highlights (0.55..1.0)
+  const shMask = Math.pow(Math.max(0, 1 - Y / 0.52), 2.1) * Math.min(1, Y * 9.0);
+  const hiMask = Math.pow(Math.max(0, (Y - 0.46) / 0.54), 1.85);
+
+  const deltaY = shadows * 0.26 * shMask + highlights * 0.24 * hiMask;
+  const targetY = clamp01(Y + deltaY);
+  const ratio = targetY / Math.max(Y, 1e-5);
+
+  // Scale RGB uniformly to preserve Rec.709 hue, with gentle highlight shoulder protection
+  let ro = r * ratio;
+  let go = g * ratio;
+  let bo = b * ratio;
+  const peak = Math.max(ro, go, bo);
+  if (peak > 1) {
+    const sc = 1 / peak;
+    ro *= sc;
+    go *= sc;
+    bo *= sc;
+  }
+  return [clamp01(ro), clamp01(go), clamp01(bo)];
+}
+
 export function combineCdlWithUserPrimary(
   base: AscCdlValues,
   user: PowerGradePrimaryAdjust,
@@ -195,6 +246,11 @@ export function combineCdlWithUserPrimary(
   const [liftR, liftG, liftB] = wheelPointToRgbShift(wheels.lift);
   const [gamR, gamG, gamB] = wheelPointToRgbShift(wheels.gamma);
   const [gainR, gainG, gainB] = wheelPointToRgbShift(wheels.gain);
+  const [offR, offG, offB] = wheelPointToRgbShift(wheels.offset ?? { x: 0, y: 0 });
+  const liftLuma = wheels.liftLuma ?? 0;
+  const gammaLuma = wheels.gammaLuma ?? 0;
+  const gainLuma = wheels.gainLuma ?? 0;
+  const offsetLuma = wheels.offsetLuma ?? 0;
 
   if (workingSpace === 'dwg') {
     // Photographic stop shift in DaVinci Intermediate (exact 0.07329248 per stop)
@@ -204,27 +260,31 @@ export function combineCdlWithUserPrimary(
     // Contrast around DaVinci Intermediate 18% middle gray pivot (0.336)
     const cMul = 1 + user.contrast * 0.7;
     const cOff = (1 - cMul) * 0.336;
+    const gainLumaMul = Math.pow(2, gainLuma * 0.75);
+    const liftOffMaster = liftLuma * 0.14;
+    const masterOffLuma = offsetLuma * 0.16;
+    const gammaLumaMul = Math.pow(2, -gammaLuma * 0.7);
 
     const slope: [number, number, number] = [
-      +clamp(base.slope[0] * cMul * (1 + gainR * 0.22), 0.4, 2.2).toFixed(4),
-      +clamp(base.slope[1] * cMul * (1 + gainG * 0.22), 0.4, 2.2).toFixed(4),
-      +clamp(base.slope[2] * cMul * (1 + gainB * 0.22), 0.4, 2.2).toFixed(4),
+      +clamp(base.slope[0] * cMul * gainLumaMul * (1 + gainR * 0.22), 0.35, 2.5).toFixed(4),
+      +clamp(base.slope[1] * cMul * gainLumaMul * (1 + gainG * 0.22), 0.35, 2.5).toFixed(4),
+      +clamp(base.slope[2] * cMul * gainLumaMul * (1 + gainB * 0.22), 0.35, 2.5).toFixed(4),
     ];
     const offset: [number, number, number] = [
-      +clamp(base.offset[0] + expOff + cOff + tempOff + tintOff * 0.35 + liftR * 0.065, -0.35, 0.35).toFixed(4),
-      +clamp(base.offset[1] + expOff + cOff - tintOff * 0.7 + liftG * 0.065, -0.35, 0.35).toFixed(4),
-      +clamp(base.offset[2] + expOff + cOff - tempOff + tintOff * 0.35 + liftB * 0.065, -0.35, 0.35).toFixed(4),
+      +clamp(base.offset[0] + expOff + cOff + tempOff + tintOff * 0.35 + liftR * 0.065 + offR * 0.09 + liftOffMaster + masterOffLuma, -0.4, 0.4).toFixed(4),
+      +clamp(base.offset[1] + expOff + cOff - tintOff * 0.7 + liftG * 0.065 + offG * 0.09 + liftOffMaster + masterOffLuma, -0.4, 0.4).toFixed(4),
+      +clamp(base.offset[2] + expOff + cOff - tempOff + tintOff * 0.35 + liftB * 0.065 + offB * 0.09 + liftOffMaster + masterOffLuma, -0.4, 0.4).toFixed(4),
     ];
     const power: [number, number, number] = [
-      +clamp(base.power[0] * (1 - gamR * 0.24), 0.6, 1.65).toFixed(4),
-      +clamp(base.power[1] * (1 - gamG * 0.24), 0.6, 1.65).toFixed(4),
-      +clamp(base.power[2] * (1 - gamB * 0.24), 0.6, 1.65).toFixed(4),
+      +clamp(base.power[0] * gammaLumaMul * (1 - gamR * 0.24), 0.5, 1.8).toFixed(4),
+      +clamp(base.power[1] * gammaLumaMul * (1 - gamG * 0.24), 0.5, 1.8).toFixed(4),
+      +clamp(base.power[2] * gammaLumaMul * (1 - gamB * 0.24), 0.5, 1.8).toFixed(4),
     ];
     const saturation = +clamp(base.saturation * (1 + user.saturation), 0, 2.0).toFixed(3);
     return { slope, offset, power, saturation };
   }
 
-  // Standard Rec.709 display-space CDL
+  // Standard Rec.709 display-space CDL (with 4-Way Lift/Gamma/Gain/Offset + Master Luma rings)
   const expMul = Math.pow(2, user.exposure * 0.65);
   const tempR = 1 + user.temp * 0.14;
   const tempB = 1 - user.temp * 0.14;
@@ -233,22 +293,26 @@ export function combineCdlWithUserPrimary(
 
   const cMul = 1 + user.contrast * 0.65;
   const cOff = (1 - cMul) * 0.42;
+  const gainLumaMul = Math.pow(2, gainLuma * 0.8);
+  const liftOffMaster = liftLuma * 0.16;
+  const masterOffLuma = offsetLuma * 0.18;
+  const gammaLumaMul = Math.pow(2, -gammaLuma * 0.8);
 
   const slope: [number, number, number] = [
-    +clamp(base.slope[0] * expMul * tempR * tintRB * cMul * (1 + gainR * 0.26), 0.35, 2.4).toFixed(4),
-    +clamp(base.slope[1] * expMul * tintG * cMul * (1 + gainG * 0.26), 0.35, 2.4).toFixed(4),
-    +clamp(base.slope[2] * expMul * tempB * tintRB * cMul * (1 + gainB * 0.26), 0.35, 2.4).toFixed(4),
+    +clamp(base.slope[0] * expMul * tempR * tintRB * cMul * gainLumaMul * (1 + gainR * 0.26), 0.3, 2.6).toFixed(4),
+    +clamp(base.slope[1] * expMul * tintG * cMul * gainLumaMul * (1 + gainG * 0.26), 0.3, 2.6).toFixed(4),
+    +clamp(base.slope[2] * expMul * tempB * tintRB * cMul * gainLumaMul * (1 + gainB * 0.26), 0.3, 2.6).toFixed(4),
   ];
   const offset: [number, number, number] = [
-    +clamp(base.offset[0] + cOff * 0.45 + liftR * 0.08, -0.25, 0.25).toFixed(4),
-    +clamp(base.offset[1] + cOff * 0.45 + liftG * 0.08, -0.25, 0.25).toFixed(4),
-    +clamp(base.offset[2] + cOff * 0.45 + liftB * 0.08, -0.25, 0.25).toFixed(4),
+    +clamp(base.offset[0] + cOff * 0.45 + liftR * 0.08 + offR * 0.11 + liftOffMaster + masterOffLuma, -0.35, 0.35).toFixed(4),
+    +clamp(base.offset[1] + cOff * 0.45 + liftG * 0.08 + offG * 0.11 + liftOffMaster + masterOffLuma, -0.35, 0.35).toFixed(4),
+    +clamp(base.offset[2] + cOff * 0.45 + liftB * 0.08 + offB * 0.11 + liftOffMaster + masterOffLuma, -0.35, 0.35).toFixed(4),
   ];
-  const powerScale = clamp(1 + user.contrast * 0.22, 0.72, 1.38);
+  const powerScale = clamp(1 + user.contrast * 0.22, 0.72, 1.38) * gammaLumaMul;
   const power: [number, number, number] = [
-    +clamp(base.power[0] * powerScale * (1 - gamR * 0.28), 0.55, 1.75).toFixed(4),
-    +clamp(base.power[1] * powerScale * (1 - gamG * 0.28), 0.55, 1.75).toFixed(4),
-    +clamp(base.power[2] * powerScale * (1 - gamB * 0.28), 0.55, 1.75).toFixed(4),
+    +clamp(base.power[0] * powerScale * (1 - gamR * 0.28), 0.48, 1.9).toFixed(4),
+    +clamp(base.power[1] * powerScale * (1 - gamG * 0.28), 0.48, 1.9).toFixed(4),
+    +clamp(base.power[2] * powerScale * (1 - gamB * 0.28), 0.48, 1.9).toFixed(4),
   ];
   const saturation = +clamp(base.saturation * (1 + user.saturation), 0, 2.0).toFixed(3);
 
@@ -382,7 +446,7 @@ export function buildPowerGradeBlueprint(params: {
   const hdrEdited = !isHdrZonesIdentity(config.hdrZones);
   const filmActive = isPhotochemicalLabActive(config.photochemicalLab);
   const refNodesActive = hasRefMatch;
-  const customCurveEdited = Boolean(config.toneCurve && !isToneCurveIdentity(config.toneCurve));
+  const customCurveEdited = !isRgbCurvesIdentity(normalizeRgbCurves(config.toneCurve, config.rgbCurves));
   const customHuesEdited = Boolean(config.sixColorHues && !isSixColorIdentity(config.sixColorHues));
   const lookLutActive = Boolean(config.lookLut && config.lookLutItem) && !config.disabledNodes.looklut;
 
@@ -489,10 +553,10 @@ export function buildPowerGradeBlueprint(params: {
       id: 'curve',
       label: 'CURVA_S',
       subtitle: customCurveEdited
-        ? 'Capa 5: Curva S (5 pts) + Luma'
+        ? 'Capa 5: Curvas RGB (Y/R/G/B)'
         : refNodesActive
           ? 'Capa 5: Curva Y (Solo Luma)'
-          : 'Curva S editable',
+          : 'Curvas RGB editables',
       enabled: (refNodesActive || customCurveEdited) && !config.disabledNodes.curve,
       accent: '#9fb4c7',
       cubeFileName: '07_Curva_Tonal.cube',
@@ -695,10 +759,12 @@ export function compileComposedPowerGradeLut(params: {
   const lookMix = clamp01(config.lookLutIntensity);
   const isDwg = config.workingSpace === 'dwg';
   const inputWasRec709 = config.inputSpace === 'rec709' || config.inputSpace === 'custom_cst_lut';
-  const hasCustomCurve = Boolean(config.toneCurve && !isToneCurveIdentity(config.toneCurve));
-  const evalCurve = hasCustomCurve
-    ? buildToneCurveEvaluator(config.toneCurve ?? DEFAULT_TONE_CURVE)
-    : null;
+  const normalizedCurves = normalizeRgbCurves(config.toneCurve, config.rgbCurves);
+  const hasCustomCurve = !isRgbCurvesIdentity(normalizedCurves);
+  const evalRgbCurves = hasCustomCurve ? buildRgbCurvesEvaluator(normalizedCurves) : null;
+  const recShadows = config.primary.shadows ?? 0;
+  const recHighlights = config.primary.highlights ?? 0;
+  const hasToneRecovery = Math.abs(recShadows) > 0.002 || Math.abs(recHighlights) > 0.002;
   const hasCustomHues = Boolean(config.sixColorHues && !isSixColorIdentity(config.sixColorHues));
   const sixHues = config.sixColorHues ?? DEFAULT_SIX_COLOR_HUES;
   const hdrZones = config.hdrZones ?? DEFAULT_HDR_ZONES;
@@ -760,10 +826,13 @@ export function compileComposedPowerGradeLut(params: {
         }
 
         // NODE 05: OUTPUT CST (DaVinci Wide Gamut / Intermediate -> Display Rec.709 Gamma 2.4 DRT)
-        // Executed ONCE cleanly BEFORE all Display-Referred Rec.709 Photochemical & Look LUT stages!
-        // Prevents exponential DaVinci Intermediate decoding of Rec.709 chromatic shifts & double tone-mapping!
         if (isDwg && enabled.has('cst_out')) {
           [r, g, b] = applyDwgToRec709Rgb(r, g, b, inputWasRec709);
+        }
+
+        // Rec.709 Highlight & Shadow Recovery (chroma-preserving, skips unnecessary Rec.709<->DWG round-trip)
+        if (enabled.has('balance') && hasToneRecovery) {
+          [r, g, b] = applyRec709ToneRecoveryRgb(r, g, b, recShadows, recHighlights);
         }
 
         // NODES 06..10: Decoupled Photochemical Stages in Display Rec.709
@@ -813,10 +882,8 @@ export function compileComposedPowerGradeLut(params: {
           if (enabled.has('hdr')) [r, g, b] = applyHdrZoneWheelsRgb(r, g, b, hdrZones);
           if (enabled.has('curve')) {
             if (refNodeLuts.curveLut) [r, g, b] = sampleLut3DTetrahedral(refNodeLuts.curveLut, r, g, b);
-            if (evalCurve) {
-              r = evalCurve(r);
-              g = evalCurve(g);
-              b = evalCurve(b);
+            if (evalRgbCurves) {
+              [r, g, b] = evalRgbCurves(r, g, b);
             }
           }
           if (enabled.has('splittone') && refNodeLuts.splitLut) {
@@ -1445,9 +1512,10 @@ export async function generatePowerGradePackageFiles(params: {
         text: serializeLut3DToCube({ size: cubeSize, data: fData }, `${safeFolder}_06_Film_Lab`, commonSettings),
       });
     } else if (node.id === 'curve' && node.cubeFileName) {
-      const hasCustomCurve = Boolean(config.toneCurve && !isToneCurveIdentity(config.toneCurve));
+      const normCurves = normalizeRgbCurves(config.toneCurve, config.rgbCurves);
+      const hasCustomCurve = !isRgbCurvesIdentity(normCurves);
       if (refNodeLuts.curveLut || hasCustomCurve) {
-        const evalCurve = hasCustomCurve ? buildToneCurveEvaluator(config.toneCurve!) : null;
+        const evalRgb = hasCustomCurve ? buildRgbCurvesEvaluator(normCurves) : null;
         const cData = new Float32Array(new ArrayBuffer(cubeSize * cubeSize * cubeSize * 3 * 4));
         const inv = 1 / (cubeSize - 1);
         let p = 0;
@@ -1456,7 +1524,7 @@ export async function generatePowerGradePackageFiles(params: {
             for (let ri = 0; ri < cubeSize; ri++) {
               let r = ri * inv, g = gi * inv, b = bi * inv;
               if (refNodeLuts.curveLut) [r, g, b] = sampleLut3DTetrahedral(refNodeLuts.curveLut, r, g, b);
-              if (evalCurve) { r = evalCurve(r); g = evalCurve(g); b = evalCurve(b); }
+              if (evalRgb) [r, g, b] = evalRgb(r, g, b);
               cData[p++] = clamp01(r); cData[p++] = clamp01(g); cData[p++] = clamp01(b);
             }
           }
@@ -1906,13 +1974,18 @@ export function buildDaVinciLiveBridgeRequest(params: {
         )
       : null;
 
-  // NODE 11: LOOK ADJUSTMENTS in Display Rec.709 (HDR Zones + 5-pt Curve + Reference Split-Toning + Local PC Look LUT)
+  // NODE 11: LOOK ADJUSTMENTS in Display Rec.709 (Rec.709 Tone Recovery + HDR Zones + YRGB Curves + Split-Toning + Look LUT)
   const hdrZones = config.hdrZones ?? DEFAULT_HDR_ZONES;
   const hasHdr = !disabled.hdr && !isHdrZonesIdentity(hdrZones);
-  const hasCustomCurve = !disabled.curve && Boolean(config.toneCurve && !isToneCurveIdentity(config.toneCurve));
-  const evalCurve = hasCustomCurve && config.toneCurve ? buildToneCurveEvaluator(config.toneCurve) : null;
+  const normCurves = normalizeRgbCurves(config.toneCurve, config.rgbCurves);
+  const hasCustomCurve = !disabled.curve && !isRgbCurvesIdentity(normCurves);
+  const evalRgb = hasCustomCurve ? buildRgbCurvesEvaluator(normCurves) : null;
+  const recShadows = config.primary.shadows ?? 0;
+  const recHighlights = config.primary.highlights ?? 0;
+  const hasToneRecovery = !disabled.balance && (Math.abs(recShadows) > 0.002 || Math.abs(recHighlights) > 0.002);
   const hasLookLut = !disabled.looklut && Boolean(config.lookLut && config.lookLutIntensity > 0.001);
   const hasLookNode =
+    hasToneRecovery ||
     hasHdr ||
     hasCustomCurve ||
     (!disabled.curve && Boolean(refNodeLuts.curveLut)) ||
@@ -1924,12 +1997,11 @@ export function buildDaVinciLiveBridgeRequest(params: {
         let r = r0,
           g = g0,
           b = b0;
+        if (hasToneRecovery) [r, g, b] = applyRec709ToneRecoveryRgb(r, g, b, recShadows, recHighlights);
         if (hasHdr) [r, g, b] = applyHdrZoneWheelsRgb(r, g, b, hdrZones);
         if (!disabled.curve && refNodeLuts.curveLut) [r, g, b] = sampleLut3DTetrahedral(refNodeLuts.curveLut, r, g, b);
-        if (evalCurve) {
-          r = evalCurve(r);
-          g = evalCurve(g);
-          b = evalCurve(b);
+        if (evalRgb) {
+          [r, g, b] = evalRgb(r, g, b);
         }
         if (!disabled.splittone && refNodeLuts.splitLut) [r, g, b] = sampleLut3DTetrahedral(refNodeLuts.splitLut, r, g, b);
         if (hasLookLut && config.lookLut) {

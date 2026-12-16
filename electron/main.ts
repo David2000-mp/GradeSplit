@@ -1751,6 +1751,201 @@ ipcMain.handle(
   }
 );
 
+// Stage 3: Export graded Rec.709 video directly via FFmpeg using the exact 65^3 tetrahedral .cube LUT
+let activeVideoExportProc: ReturnType<typeof spawn> | null = null;
+
+function escapeFfmpegFilterPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+ipcMain.handle('video:cancelExport', async () => {
+  if (activeVideoExportProc) {
+    try {
+      activeVideoExportProc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    activeVideoExportProc = null;
+    return { ok: true };
+  }
+  return { ok: false };
+});
+
+ipcMain.handle(
+  'video:exportGradedFfmpeg',
+  async (
+    _event,
+    options: {
+      sourcePath: string;
+      cubeText: string;
+      defaultName: string;
+      codec: 'h264' | 'hevc' | 'prores_422_hq';
+      container: 'mp4' | 'mov';
+      quality: 'master' | 'high' | 'web';
+      bitrateMbps?: number;
+      keepAudio?: boolean;
+    }
+  ) => {
+    if (!mainWindow) return { ok: false, canceled: true };
+    if (!options.sourcePath || !fs.existsSync(options.sourcePath)) {
+      return { ok: false, error: 'El archivo de video original no se encontró en disco.' };
+    }
+    if (activeVideoExportProc) {
+      return { ok: false, error: 'Ya hay una exportación de video en curso.' };
+    }
+
+    const ext = options.codec === 'prores_422_hq' ? 'mov' : options.container;
+    const baseName = String(options.defaultName || 'INTENZA_Graded').replace(/[<>:"/\\|?*]+/g, '_');
+    const saveRes = await dialog.showSaveDialog(mainWindow, {
+      title: 'Exportar video gradado Rec.709 (FFmpeg)',
+      defaultPath: path.join(lastExportDir || path.dirname(options.sourcePath), `${baseName}.${ext}`),
+      filters: [
+        ext === 'mov'
+          ? { name: 'QuickTime Video (.mov)', extensions: ['mov'] }
+          : { name: 'MPEG-4 Video (.mp4)', extensions: ['mp4'] },
+      ],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { ok: false, canceled: true };
+    }
+    const outputPath = saveRes.filePath;
+    lastExportDir = path.dirname(outputPath);
+
+    const probe = await probeVideoWithFfprobe(options.sourcePath);
+    const durationSec = Math.max(0.1, probe.duration || 0.1);
+    const meta = videoColorMetaCache.get(options.sourcePath);
+
+    const tmpCube = path.join(
+      app.getPath('temp'),
+      `intenza_export_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.cube`
+    );
+    fs.writeFileSync(tmpCube, options.cubeText, 'utf-8');
+
+    const escapedCube = escapeFfmpegFilterPath(tmpCube);
+    const vfParts: string[] = [];
+    if (meta?.inMatrix) {
+      const rangeStr = meta.inRange ? `:in_range=${meta.inRange}` : '';
+      vfParts.push(`scale=in_color_matrix=${meta.inMatrix}${rangeStr}:out_color_matrix=bt709:out_range=pc:flags=accurate_rnd+full_chroma_int`);
+    }
+    vfParts.push(`format=rgb48le`, `lut3d=file='${escapedCube}':interp=tetrahedral`);
+
+    const args: string[] = ['-y', '-i', options.sourcePath, '-vf', vfParts.join(',')];
+
+    if (options.codec === 'prores_422_hq') {
+      args.push('-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', '-pix_fmt', 'yuv422p10le');
+    } else if (options.codec === 'hevc') {
+      const crf = options.quality === 'master' ? '16' : options.quality === 'high' ? '20' : '24';
+      args.push('-c:v', 'libx265', '-preset', 'medium', '-pix_fmt', 'yuv420p');
+      if (options.bitrateMbps && options.bitrateMbps > 0) {
+        args.push('-b:v', `${options.bitrateMbps}M`, '-maxrate', `${Math.round(options.bitrateMbps * 1.3)}M`, '-bufsize', `${options.bitrateMbps * 2}M`);
+      } else {
+        args.push('-crf', crf);
+      }
+      if (ext === 'mp4') args.push('-tag:v', 'hvc1');
+    } else {
+      const crf = options.quality === 'master' ? '14' : options.quality === 'high' ? '18' : '22';
+      args.push('-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high', '-pix_fmt', 'yuv420p');
+      if (options.bitrateMbps && options.bitrateMbps > 0) {
+        args.push('-b:v', `${options.bitrateMbps}M`, '-maxrate', `${Math.round(options.bitrateMbps * 1.3)}M`, '-bufsize', `${options.bitrateMbps * 2}M`);
+      } else {
+        args.push('-crf', crf);
+      }
+    }
+
+    // Tag Rec.709 colorimetry cleanly so players & NLEs interpret gamma/primaries accurately
+    args.push('-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709');
+    if (ext === 'mp4') args.push('-movflags', '+faststart');
+
+    if (options.keepAudio !== false) {
+      if (options.codec === 'prores_422_hq') {
+        args.push('-c:a', 'pcm_s16le');
+      } else {
+        args.push('-c:a', 'aac', '-b:a', '256k');
+      }
+    } else {
+      args.push('-an');
+    }
+
+    args.push('-progress', 'pipe:1', '-nostats', outputPath);
+
+    return new Promise((resolve) => {
+      const proc = spawn('ffmpeg', args, { windowsHide: true });
+      activeVideoExportProc = proc;
+      let stderrTail = '';
+      let progressBuf = '';
+
+      const sendProgress = (pct: number, speed?: string) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('video:exportProgress', {
+            percent: Math.max(0, Math.min(100, pct)),
+            speed: speed || '',
+          });
+        }
+      };
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        progressBuf += chunk.toString('utf-8');
+        const lines = progressBuf.split(/\r?\n/);
+        progressBuf = lines.pop() ?? '';
+        let outTimeUs: number | null = null;
+        let speedStr = '';
+        for (const line of lines) {
+          if (line.startsWith('out_time_us=')) {
+            const v = parseInt(line.slice('out_time_us='.length), 10);
+            if (Number.isFinite(v) && v >= 0) outTimeUs = v;
+          } else if (line.startsWith('speed=')) {
+            speedStr = line.slice('speed='.length).trim();
+          }
+        }
+        if (outTimeUs !== null) {
+          const pct = Math.min(99, Math.round(((outTimeUs / 1e6) / durationSec) * 100));
+          sendProgress(pct, speedStr);
+        }
+      });
+
+      proc.stderr.on('data', (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString('utf-8')).slice(-900);
+      });
+
+      const cleanupTmp = () => {
+        activeVideoExportProc = null;
+        try {
+          if (fs.existsSync(tmpCube)) fs.unlinkSync(tmpCube);
+        } catch {
+          // ignore
+        }
+      };
+
+      proc.on('error', () => {
+        cleanupTmp();
+        resolve({ ok: false, error: 'FFmpeg no está instalado o no se encuentra en PATH.' });
+      });
+
+      proc.on('close', (code, signal) => {
+        cleanupTmp();
+        if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+          try {
+            if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
+          } catch {
+            // ignore
+          }
+          resolve({ ok: false, canceled: true });
+          return;
+        }
+        if (code === 0 && fs.existsSync(outputPath)) {
+          sendProgress(100, 'done');
+          resolve({ ok: true, filePath: outputPath });
+        } else {
+          resolve({
+            ok: false,
+            error: `FFmpeg finalizó con código ${code}. ${stderrTail.split(/\r?\n/).filter(Boolean).slice(-2).join(' ')}`,
+          });
+        }
+      });
+    });
+  }
+);
+
 // 1-Click Auto-Install PowerGrade script into DaVinci Resolve's native Workspace -> Scripts -> Utility menu!
 ipcMain.handle(
   'davinci:installScript',

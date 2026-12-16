@@ -377,6 +377,28 @@ export interface ElectronAPI {
     detectedInputSpace?: string;
     cameraLutHint?: string;
   }>;
+  exportGradedVideoFfmpeg?: (options: {
+    sourcePath: string;
+    cubeText: string;
+    defaultName: string;
+    codec: 'h264' | 'hevc' | 'prores_422_hq';
+    container: 'mp4' | 'mov';
+    quality: 'master' | 'high' | 'web';
+    bitrateMbps?: number;
+    keepAudio?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    canceled?: boolean;
+    filePath?: string;
+    error?: string;
+  }>;
+  cancelVideoExportFfmpeg?: () => Promise<{ ok: boolean }>;
+  onVideoExportProgress?: (
+    callback: (payload: {
+      percent: number;
+      speed: string;
+    }) => void
+  ) => () => void;
   installDaVinciScript: (options: {
     fileName: string;
     scriptContent: string;

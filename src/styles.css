@@ -4735,3 +4735,165 @@ input[type='range']::-webkit-slider-thumb:hover {
 .btn-primary { transition: background 0.18s var(--ease), transform 0.18s var(--ease), box-shadow 0.18s var(--ease); }
 .btn-primary:hover:not(:disabled) { transform: translateY(-1px); }
 .btn-primary:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+
+/* ============================================================================
+   STAGE 3: RGB CURVES (Y/R/G/B), 4-WAY COLOR WHEELS, LIVE SCOPES & VIDEO EXPORT
+   ============================================================================ */
+
+/* RGB Curve Channel Switcher + Copy/Paste Bar */
+.curve-ch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.curve-ch-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+}
+
+.curve-ch-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.curve-ch-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.curve-ch-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--ch-color, var(--accent));
+}
+
+.curve-ch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.curve-ch-edited {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.curve-ch-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* 4-Way Color Wheels Grid (Lift / Gamma / Gain / Offset) + Master Luminance Ring */
+.cw-grid-4way {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 6px;
+}
+
+.cw-luma-ring {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 0 2px;
+}
+
+.cw-luma-slider {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cw-luma-val {
+  min-width: 28px;
+  text-align: right;
+  font-size: 9.5px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Live Rec.709 Scopes IRE & Clip Telemetry */
+.scopes-live-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.scopes-clip-warn {
+  color: #ff7b7b;
+  font-weight: 700;
+}
+
+/* FFmpeg Graded Video Export Progress Bar */
+.vexp-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+
+.vexp-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.vexp-progress-head strong {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.vexp-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.vexp-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), #f5b938);
+  border-radius: 999px;
+  transition: width 180ms ease-out;
+}

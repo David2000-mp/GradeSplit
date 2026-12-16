@@ -9,6 +9,11 @@ export interface ThreeWayWheels {
   lift: ColorWheelPoint;
   gamma: ColorWheelPoint;
   gain: ColorWheelPoint;
+  offset?: ColorWheelPoint;
+  liftLuma?: number; // -0.5 .. +0.5 master luminance ring
+  gammaLuma?: number; // -0.5 .. +0.5 master luminance ring
+  gainLuma?: number; // -0.5 .. +0.5 master luminance ring
+  offsetLuma?: number; // -0.5 .. +0.5 master luminance ring
 }
 
 export type HdrZoneKey = 'dark' | 'shadow' | 'light' | 'highlight';
@@ -25,7 +30,22 @@ export const DEFAULT_THREE_WAY_WHEELS: ThreeWayWheels = {
   lift: { x: 0, y: 0 },
   gamma: { x: 0, y: 0 },
   gain: { x: 0, y: 0 },
+  offset: { x: 0, y: 0 },
+  liftLuma: 0,
+  gammaLuma: 0,
+  gainLuma: 0,
+  offsetLuma: 0,
 };
+
+export function isThreeWayWheelsIdentity(w?: ThreeWayWheels | null): boolean {
+  if (!w) return true;
+  const pts = [w.lift, w.gamma, w.gain, w.offset ?? { x: 0, y: 0 }];
+  const lumas = [w.liftLuma ?? 0, w.gammaLuma ?? 0, w.gainLuma ?? 0, w.offsetLuma ?? 0];
+  return (
+    pts.every((p) => Math.hypot(p.x, p.y) < 0.005) &&
+    lumas.every((v) => Math.abs(v) < 0.004)
+  );
+}
 
 export const DEFAULT_HDR_ZONES: HdrZoneWheelsState = {
   dark: { tint: { x: 0, y: 0 }, exposure: 0, saturation: 0 },
@@ -139,24 +159,32 @@ export function applyHdrZoneWheelsRgb(
 const SingleWheel: React.FC<{
   label: string;
   value: ColorWheelPoint;
+  lumaValue?: number;
+  onLumaChange?: (next: number) => void;
   size?: number;
   selected?: boolean;
   onSelect?: () => void;
   onChange: (next: ColorWheelPoint) => void;
-}> = ({ label, value, size = 70, selected, onSelect, onChange }) => {
+}> = ({ label, value, lumaValue, onLumaChange, size = 70, selected, onSelect, onChange }) => {
   const ref = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const dragOriginRef = useRef<{ cx: number; cy: number; startX: number; startY: number } | null>(null);
 
   const updateFromPointer = useCallback(
-    (clientX: number, clientY: number) => {
+    (clientX: number, clientY: number, fineMode: boolean) => {
       const el = ref.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
       const rad = rect.width / 2 - 4;
-      let nx = (clientX - cx) / Math.max(1, rad);
-      let ny = (clientY - cy) / Math.max(1, rad);
+      let nx: number;
+      let ny: number;
+      if (fineMode && dragOriginRef.current) {
+        nx = dragOriginRef.current.startX + ((clientX - dragOriginRef.current.cx) / Math.max(1, rad)) * 0.2;
+        ny = dragOriginRef.current.startY + ((clientY - dragOriginRef.current.cy) / Math.max(1, rad)) * 0.2;
+      } else {
+        nx = (clientX - (rect.left + rect.width / 2)) / Math.max(1, rad);
+        ny = (clientY - (rect.top + rect.height / 2)) / Math.max(1, rad);
+      }
       const len = Math.hypot(nx, ny);
       if (len > 1) {
         nx /= len;
@@ -167,7 +195,7 @@ const SingleWheel: React.FC<{
     [onChange]
   );
 
-  const isNeutral = Math.hypot(value.x, value.y) < 0.01;
+  const isNeutral = Math.hypot(value.x, value.y) < 0.01 && Math.abs(lumaValue ?? 0) < 0.005;
   const dotLeft = 50 + value.x * 42;
   const dotTop = 50 + value.y * 42;
 
@@ -177,20 +205,22 @@ const SingleWheel: React.FC<{
         ref={ref}
         className={`cw-circle ${!isNeutral || selected ? 'active' : ''}`}
         style={{ width: size, height: size }}
-        title={`${label} — Arrastra para teñir · Doble clic para centrar`}
+        title={`${label} — Arrastra para teñir · Shift = precisión fina · Doble clic = centrar`}
         onDoubleClick={() => onChange({ x: 0, y: 0 })}
         onPointerDown={(e) => {
           onSelect?.();
           dragging.current = true;
+          dragOriginRef.current = { cx: e.clientX, cy: e.clientY, startX: value.x, startY: value.y };
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-          updateFromPointer(e.clientX, e.clientY);
+          updateFromPointer(e.clientX, e.clientY, e.shiftKey);
         }}
         onPointerMove={(e) => {
           if (!dragging.current) return;
-          updateFromPointer(e.clientX, e.clientY);
+          updateFromPointer(e.clientX, e.clientY, e.shiftKey);
         }}
         onPointerUp={() => {
           dragging.current = false;
+          dragOriginRef.current = null;
         }}
       >
         <span className="cw-crosshair-h" />
@@ -201,6 +231,23 @@ const SingleWheel: React.FC<{
         />
       </div>
       <span className={`cw-label ${selected ? 'selected' : ''}`}>{label}</span>
+      {onLumaChange && (
+        <div className="cw-luma-ring" title={`Luminancia maestra ${label} (doble clic = 0)`}>
+          <input
+            type="range"
+            className="cw-luma-slider"
+            min={-50}
+            max={50}
+            value={Math.round((lumaValue ?? 0) * 100)}
+            onDoubleClick={() => onLumaChange(0)}
+            onChange={(e) => onLumaChange(Number(e.target.value) / 100)}
+          />
+          <span className="cw-luma-val">
+            {(lumaValue ?? 0) >= 0 ? '+' : ''}
+            {(lumaValue ?? 0).toFixed(2)}
+          </span>
+        </div>
+      )}
     </div>
   );
 };
@@ -239,28 +286,45 @@ export const ColorWheelsMini: React.FC<{
           className={`seg-btn ${mode === 'primary' ? 'active' : ''}`}
           style={{ flex: 1, fontSize: 10.5 }}
           onClick={() => setMode('primary')}
-          title="Ruedas Primarias clásicas (Lift · Gamma · Gain)"
+          title="Ruedas Primarias DaVinci (Lift · Gamma · Gain · Offset + Luma Maestra)"
         >
-          Primarias L/G/G
+          Primarias 4-Way
         </button>
       </div>
 
       {mode === 'primary' ? (
-        <div className="cw-row">
+        <div className="cw-grid-4way">
           <SingleWheel
             label="Lift"
+            size={62}
             value={value.lift}
+            lumaValue={value.liftLuma ?? 0}
+            onLumaChange={(liftLuma) => onChange({ ...value, liftLuma })}
             onChange={(lift) => onChange({ ...value, lift })}
           />
           <SingleWheel
             label="Gamma"
+            size={62}
             value={value.gamma}
+            lumaValue={value.gammaLuma ?? 0}
+            onLumaChange={(gammaLuma) => onChange({ ...value, gammaLuma })}
             onChange={(gamma) => onChange({ ...value, gamma })}
           />
           <SingleWheel
             label="Gain"
+            size={62}
             value={value.gain}
+            lumaValue={value.gainLuma ?? 0}
+            onLumaChange={(gainLuma) => onChange({ ...value, gainLuma })}
             onChange={(gain) => onChange({ ...value, gain })}
+          />
+          <SingleWheel
+            label="Offset"
+            size={62}
+            value={value.offset ?? { x: 0, y: 0 }}
+            lumaValue={value.offsetLuma ?? 0}
+            onLumaChange={(offsetLuma) => onChange({ ...value, offsetLuma })}
+            onChange={(offset) => onChange({ ...value, offset })}
           />
         </div>
       ) : (

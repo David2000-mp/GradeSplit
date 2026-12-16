@@ -1,11 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, X } from 'lucide-react';
 import { LoadedStill } from '../types';
-import { renderScopeCanvas, ScopeTarget, ScopeType } from '../engine/scopesEngine';
+import {
+  renderLiveScopeFromCanvas,
+  renderScopeCanvas,
+  ScopeTarget,
+  ScopeType,
+  VideoSignalStats,
+} from '../engine/scopesEngine';
 
 interface ScopesDockProps {
   refStill: LoadedStill | null;
   finalStill: LoadedStill | null;
+  /** Optional live graded WebGL2 canvas (PowerGradeStudio real-time video/photo scopes @ 15 Hz) */
+  liveCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   onClose: () => void;
 }
 
@@ -19,10 +27,13 @@ const SCOPE_TABS: Array<{ type: ScopeType; label: string }> = [
 export const ScopesDock: React.FC<ScopesDockProps> = ({
   refStill,
   finalStill,
+  liveCanvasRef,
   onClose,
 }) => {
+  const isLiveMode = Boolean(liveCanvasRef);
   const [scopeType, setScopeType] = useState<ScopeType>('parade');
-  const [target, setTarget] = useState<ScopeTarget>('split');
+  const [target, setTarget] = useState<ScopeTarget>(isLiveMode ? 'final' : 'split');
+  const [liveStats, setLiveStats] = useState<VideoSignalStats | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 720, h: 170 });
@@ -42,13 +53,47 @@ export const ScopesDock: React.FC<ScopesDockProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  // Static mode (Visor)
   useEffect(() => {
+    if (isLiveMode) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     canvas.width = dims.w;
     canvas.height = dims.h;
     renderScopeCanvas(canvas, scopeType, target, refStill, finalStill);
-  }, [scopeType, target, refStill, finalStill, dims]);
+  }, [isLiveMode, scopeType, target, refStill, finalStill, dims]);
+
+  // Live GPU mode (PowerGradeStudio photo/video @ ~15 Hz without blocking 60 FPS playback)
+  useEffect(() => {
+    if (!isLiveMode || !liveCanvasRef) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = dims.w;
+    canvas.height = dims.h;
+
+    let rafId = 0;
+    let lastTick = 0;
+    let lastStatsTick = 0;
+    const tick = (now: number) => {
+      if (now - lastTick >= 66) {
+        lastTick = now;
+        const stats = renderLiveScopeFromCanvas(
+          canvas,
+          scopeType,
+          target,
+          liveCanvasRef.current,
+          refStill
+        );
+        if (stats && now - lastStatsTick >= 200) {
+          lastStatsTick = now;
+          setLiveStats(stats);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isLiveMode, liveCanvasRef, scopeType, target, refStill, dims]);
 
   return (
     <div className="scopes-dock">
@@ -56,7 +101,7 @@ export const ScopesDock: React.FC<ScopesDockProps> = ({
         <div className="scopes-dock-left">
           <span className="scopes-title">
             <Activity size={13} style={{ color: 'var(--accent)' }} />
-            Scopes DaVinci
+            {isLiveMode ? 'Scopes Rec.709 (En vivo)' : 'Scopes DaVinci'}
           </span>
           <div className="seg-group">
             {SCOPE_TABS.map((t) => (
@@ -70,30 +115,42 @@ export const ScopesDock: React.FC<ScopesDockProps> = ({
               </button>
             ))}
           </div>
+          {isLiveMode && liveStats && (
+            <span className="scopes-live-stats" title="Señal BT.709 en vivo (IRE 0–100)">
+              IRE {liveStats.minIre.toFixed(0)}–{liveStats.maxIre.toFixed(0)} (avg {liveStats.avgIre.toFixed(0)})
+              {liveStats.clipHighPct > 0.5 && (
+                <em className="scopes-clip-warn"> · Clip {liveStats.clipHighPct.toFixed(1)}%</em>
+              )}
+            </span>
+          )}
         </div>
 
         <div className="scopes-dock-right">
           <div className="seg-group">
-            <button
-              className={`seg-btn ${target === 'split' ? 'active' : ''}`}
-              style={{ padding: '3px 7px', fontSize: 11 }}
-              onClick={() => setTarget('split')}
-            >
-              Ref | Final
-            </button>
-            <button
-              className={`seg-btn ${target === 'ref' ? 'active' : ''}`}
-              style={{ padding: '3px 7px', fontSize: 11 }}
-              onClick={() => setTarget('ref')}
-            >
-              Solo Ref
-            </button>
+            {(!isLiveMode || refStill) && (
+              <button
+                className={`seg-btn ${target === 'split' ? 'active' : ''}`}
+                style={{ padding: '3px 7px', fontSize: 11 }}
+                onClick={() => setTarget('split')}
+              >
+                {isLiveMode ? 'Ref | Gradado' : 'Ref | Final'}
+              </button>
+            )}
+            {(!isLiveMode || refStill) && (
+              <button
+                className={`seg-btn ${target === 'ref' ? 'active' : ''}`}
+                style={{ padding: '3px 7px', fontSize: 11 }}
+                onClick={() => setTarget('ref')}
+              >
+                Solo Ref
+              </button>
+            )}
             <button
               className={`seg-btn ${target === 'final' ? 'active' : ''}`}
               style={{ padding: '3px 7px', fontSize: 11 }}
               onClick={() => setTarget('final')}
             >
-              Solo Final
+              {isLiveMode ? 'Gradado' : 'Solo Final'}
             </button>
           </div>
           <button

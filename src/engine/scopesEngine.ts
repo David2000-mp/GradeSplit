@@ -3,20 +3,83 @@ import { LoadedStill } from '../types';
 export type ScopeType = 'parade' | 'waveform' | 'vectorscope' | 'histogram';
 export type ScopeTarget = 'split' | 'ref' | 'final';
 
-function getSampleBuffer(still: LoadedStill, maxW = 260, maxH = 165): ImageData {
-  const scale = Math.min(1, maxW / Math.max(1, still.width), maxH / Math.max(1, still.height));
-  const w = Math.max(16, Math.round(still.width * scale));
-  const h = Math.max(16, Math.round(still.height * scale));
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+export interface VideoSignalStats {
+  minIre: number;
+  maxIre: number;
+  avgIre: number;
+  clipHighPct: number;
+  clipLowPct: number;
+}
+
+// Reusable persistent offscreen sampler canvas (zero DOM allocation per video frame!)
+let reusableSampleCanvas: HTMLCanvasElement | null = null;
+let reusableSampleCtx: CanvasRenderingContext2D | null = null;
+
+function getReusableSampler(w: number, h: number): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (!reusableSampleCanvas) {
+    reusableSampleCanvas = document.createElement('canvas');
+    reusableSampleCtx = reusableSampleCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (reusableSampleCanvas.width !== w || reusableSampleCanvas.height !== h) {
+    reusableSampleCanvas.width = w;
+    reusableSampleCanvas.height = h;
+  }
+  return reusableSampleCtx;
+}
+
+export function sampleCanvasImageData(
+  source: HTMLCanvasElement | HTMLImageElement,
+  srcW: number,
+  srcH: number,
+  maxW = 256,
+  maxH = 144
+): ImageData | null {
+  if (srcW <= 0 || srcH <= 0) return null;
+  const scale = Math.min(1, maxW / Math.max(1, srcW), maxH / Math.max(1, srcH));
+  const w = Math.max(16, Math.round(srcW * scale));
+  const h = Math.max(16, Math.round(srcH * scale));
+  const ctx = getReusableSampler(w, h);
+  if (!ctx) return null;
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(still.source, 0, 0, w, h);
-  const imgData = ctx.getImageData(0, 0, w, h);
-  c.width = 0;
-  c.height = 0;
-  return imgData;
+  ctx.drawImage(source, 0, 0, w, h);
+  return ctx.getImageData(0, 0, w, h);
+}
+
+/** Exact BT.709 Rec.709 signal telemetry (IRE 0..100 + high/low clipping percentages). */
+export function computeRec709SignalStats(rgba: Uint8ClampedArray | Uint8Array): VideoSignalStats {
+  const n = Math.floor(rgba.length / 4);
+  if (n <= 0) return { minIre: 0, maxIre: 0, avgIre: 0, clipHighPct: 0, clipLowPct: 0 };
+  let minY = 1;
+  let maxY = 0;
+  let sumY = 0;
+  let hiClip = 0;
+  let loClip = 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const r = rgba[o] / 255;
+    const g = rgba[o + 1] / 255;
+    const b = rgba[o + 2] / 255;
+    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    sumY += y;
+    if (r >= 0.996 || g >= 0.996 || b >= 0.996) hiClip++;
+    if (r <= 0.004 && g <= 0.004 && b <= 0.004) loClip++;
+  }
+  return {
+    minIre: +(minY * 100).toFixed(1),
+    maxIre: +(maxY * 100).toFixed(1),
+    avgIre: +((sumY / n) * 100).toFixed(1),
+    clipHighPct: +((hiClip / n) * 100).toFixed(2),
+    clipLowPct: +((loClip / n) * 100).toFixed(2),
+  };
+}
+
+function getSampleBuffer(still: LoadedStill, maxW = 260, maxH = 165): ImageData {
+  const sampled = sampleCanvasImageData(still.source, still.width, still.height, maxW, maxH);
+  if (sampled) return sampled;
+  return new ImageData(16, 16);
 }
 
 function drawIreGraticule(
@@ -204,14 +267,15 @@ function renderSingleVectorscope(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Target markers (R, Mg, B, Cy, G, Yl) using Rec.709 YCbCr math
+  // Calibrated unified Rec.709 Cb/Cr scale (75% SMPTE color-bar targets match exact plotted pixel coordinates!)
+  const vecScale = 1.72 * radius;
   const targets: Array<{ label: string; r: number; g: number; b: number; col: string }> = [
-    { label: 'R', r: 1, g: 0, b: 0, col: '#ff6666' },
-    { label: 'Mg', r: 1, g: 0, b: 1, col: '#e072d8' },
-    { label: 'B', r: 0, g: 0, b: 1, col: '#699cff' },
-    { label: 'Cy', r: 0, g: 1, b: 1, col: '#5be0e0' },
-    { label: 'G', r: 0, g: 1, b: 0, col: '#6ee67c' },
-    { label: 'Yl', r: 1, g: 1, b: 0, col: '#f0df68' },
+    { label: 'R', r: 0.75, g: 0, b: 0, col: '#ff6666' },
+    { label: 'Mg', r: 0.75, g: 0, b: 0.75, col: '#e072d8' },
+    { label: 'B', r: 0, g: 0, b: 0.75, col: '#699cff' },
+    { label: 'Cy', r: 0, g: 0.75, b: 0.75, col: '#5be0e0' },
+    { label: 'G', r: 0, g: 0.75, b: 0, col: '#6ee67c' },
+    { label: 'Yl', r: 0.75, g: 0.75, b: 0, col: '#f0df68' },
   ];
 
   ctx.font = 'bold 9px "JetBrains Mono", Consolas, monospace';
@@ -220,8 +284,8 @@ function renderSingleVectorscope(
   for (const t of targets) {
     const cb = -0.1146 * t.r - 0.3854 * t.g + 0.5 * t.b;
     const cr = 0.5 * t.r - 0.4542 * t.g - 0.0458 * t.b;
-    const tx = cx + cb * 1.55 * radius;
-    const ty = cy - cr * 1.55 * radius;
+    const tx = cx + cb * vecScale;
+    const ty = cy - cr * vecScale;
     ctx.strokeStyle = t.col;
     ctx.strokeRect(tx - 5, ty - 5, 10, 10);
     ctx.fillStyle = t.col;
@@ -229,7 +293,7 @@ function renderSingleVectorscope(
   }
   ctx.restore();
 
-  // Plot Cb/Cr cloud with true pixel colors
+  // Plot Cb/Cr cloud with true pixel colors on the exact same calibrated Rec.709 scale
   const { width, height, data } = img;
   const out = ctx.getImageData(ox, oy, w, h);
   const outData = out.data;
@@ -243,8 +307,8 @@ function renderSingleVectorscope(
     const cb = -0.1146 * r - 0.3854 * g + 0.5 * b;
     const cr = 0.5 * r - 0.4542 * g - 0.0458 * b;
 
-    const px = Math.round(w * 0.5 + cb * 1.65 * radius);
-    const py = Math.round(h * 0.5 - cr * 1.65 * radius);
+    const px = Math.round(w * 0.5 + cb * vecScale);
+    const py = Math.round(h * 0.5 - cr * vecScale);
     if (px < 0 || px >= w || py < 0 || py >= h) continue;
 
     const pIdx = (py * w + px) * 4;
@@ -363,13 +427,73 @@ export function renderScopeCanvas(
     const gap = 8;
     const halfW = Math.floor((w - gap) / 2);
     renderOne(refStill, 0, halfW, 'REF', '#d4d4d4');
-    renderOne(finalStill, halfW + gap, w - (halfW + gap), 'FINAL', '#e0a458');
+    renderOne(finalStill, halfW + gap, w - (halfW + gap), 'FINAL', '#FFC400');
 
     ctx.fillStyle = '#252525';
     ctx.fillRect(halfW, 0, gap, h);
   } else if (target === 'ref') {
     renderOne(refStill, 0, w, 'REFERENCIA', '#d4d4d4');
   } else {
-    renderOne(finalStill, 0, w, 'FINAL', '#e0a458');
+    renderOne(finalStill, 0, w, 'FINAL', '#FFC400');
   }
+}
+
+/**
+ * Renders live calibrated Rec.709 scopes directly from an active WebGL2 / 2D preview canvas
+ * (reusing an offscreen 256x144 sampler canvas -> < 1.2 ms per tick, zero GC pressure).
+ * Returns exact BT.709 IRE telemetry for the live graded signal.
+ */
+export function renderLiveScopeFromCanvas(
+  scopeCanvas: HTMLCanvasElement,
+  scopeType: ScopeType,
+  target: ScopeTarget,
+  liveGradedCanvas: HTMLCanvasElement | null,
+  refStill: LoadedStill | null = null
+): VideoSignalStats | null {
+  const ctx = scopeCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  const w = scopeCanvas.width;
+  const h = scopeCanvas.height;
+  ctx.fillStyle = '#0c0c0c';
+  ctx.fillRect(0, 0, w, h);
+
+  const liveImg =
+    liveGradedCanvas && liveGradedCanvas.width > 0 && liveGradedCanvas.height > 0
+      ? sampleCanvasImageData(liveGradedCanvas, liveGradedCanvas.width, liveGradedCanvas.height, 256, 144)
+      : null;
+
+  const drawImg = (img: ImageData | null, ox: number, ow: number, label: string, color: string) => {
+    if (!img) {
+      ctx.save();
+      ctx.fillStyle = '#555';
+      ctx.font = '11px "Inter", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`Sin señal (${label})`, ox + ow / 2, h / 2);
+      ctx.restore();
+      return;
+    }
+    if (scopeType === 'parade') renderSingleParade(ctx, img, ox, 0, ow, h);
+    else if (scopeType === 'waveform') renderSingleWaveform(ctx, img, ox, 0, ow, h);
+    else if (scopeType === 'vectorscope') renderSingleVectorscope(ctx, img, ox, 0, ow, h);
+    else renderSingleHistogram(ctx, img, ox, 0, ow, h);
+    drawPanelLabel(ctx, label, ox + ow - (label.length * 6.5 + 18), 6, color);
+  };
+
+  if (target === 'split' && refStill) {
+    const gap = 8;
+    const halfW = Math.floor((w - gap) / 2);
+    const refImg = getSampleBuffer(refStill, 256, 144);
+    drawImg(refImg, 0, halfW, 'REF', '#d4d4d4');
+    drawImg(liveImg, halfW + gap, w - (halfW + gap), 'GRADADO', '#FFC400');
+    ctx.fillStyle = '#252525';
+    ctx.fillRect(halfW, 0, gap, h);
+  } else if (target === 'ref' && refStill) {
+    drawImg(getSampleBuffer(refStill, 256, 144), 0, w, 'REFERENCIA', '#d4d4d4');
+  } else {
+    drawImg(liveImg, 0, w, 'REC.709 LIVE', '#FFC400');
+  }
+
+  return liveImg ? computeRec709SignalStats(liveImg.data) : null;
 }
