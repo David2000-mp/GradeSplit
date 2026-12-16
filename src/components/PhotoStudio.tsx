@@ -7,14 +7,18 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Crop,
   Download,
   Eye,
   FolderPlus,
+  Hand,
   History,
   ImagePlus,
   Layers,
   PanelLeft,
+  Pipette,
   RotateCcw,
+  RotateCw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -25,6 +29,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { LoadedStill, RawDevelopParams } from '../types';
+import { solveWhiteBalanceFromRgb } from '../engine/colorSpaceEngine';
 import {
   bytesToRgb16,
   cloneRawDevelopParams,
@@ -34,11 +39,16 @@ import {
 } from '../engine/rawEngine';
 import {
   clonePhotoDevelop,
+  computeCroppedDimensions,
+  DEFAULT_PHOTO_CROP,
   DEFAULT_PHOTO_DEVELOP,
   developPhotoBuffer,
   inferPhotoEditMeta,
+  isPhotoCropIdentity,
   isPhotoDevelopIdentity,
   normalizePhotoDevelop,
+  PhotoAspectPreset,
+  PhotoCropState,
   PhotoDevelopState,
 } from '../engine/photoDevelopEngine';
 import { PhotoCompareMode, PhotoWebGLRenderer } from '../engine/photoWebglRenderer';
@@ -114,6 +124,8 @@ export interface PhotoEditBridge {
 interface PhotoStudioProps {
   gallery: LoadedStill[];
   initialPhoto: LoadedStill | null;
+  projectPhotoEdits?: Record<string, PhotoDevelopState>;
+  onPhotoEditsMapChange?: (map: Record<string, PhotoDevelopState>) => void;
   onLoadPhotos: () => void;
   onDropPhotos: (files: File[]) => void;
   onEditBridgeChange?: (bridge: PhotoEditBridge | null) => void;
@@ -121,6 +133,88 @@ interface PhotoStudioProps {
 }
 
 const PHOTO_SNAPSHOTS_KEY = 'intenza_photo_snapshots_v1';
+const PHOTO_LOCAL_EDITS_KEY = 'intenza_photo_edits_v1';
+
+const ASPECT_RATIO_VALUES: Record<Exclude<PhotoAspectPreset, 'original' | 'free'>, number> = {
+  '16:9': 16 / 9,
+  '3:2': 3 / 2,
+  '4:5': 4 / 5,
+  '1:1': 1,
+  '9:16': 9 / 16,
+};
+
+const CROP_ASPECT_PRESETS: Array<{ id: PhotoAspectPreset; label: string }> = [
+  { id: 'original', label: 'Original' },
+  { id: 'free', label: 'Libre' },
+  { id: '16:9', label: '16:9' },
+  { id: '3:2', label: '3:2' },
+  { id: '4:5', label: '4:5' },
+  { id: '1:1', label: '1:1' },
+  { id: '9:16', label: '9:16' },
+];
+
+function getPhotoStorageKey(photo: LoadedStill): string {
+  return photo.filePath || photo.name;
+}
+
+function readLocalPhotoEditsMap(): Record<string, PhotoDevelopState> {
+  try {
+    const raw = localStorage.getItem(PHOTO_LOCAL_EDITS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, PhotoDevelopState> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === 'object') {
+        out[k] = normalizePhotoDevelop(v as Partial<PhotoDevelopState>);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPhotoEditsEntry(key: string, develop: PhotoDevelopState): void {
+  try {
+    const map = readLocalPhotoEditsMap();
+    if (isPhotoDevelopIdentity(develop)) {
+      delete map[key];
+    } else {
+      map[key] = develop;
+    }
+    const keys = Object.keys(map);
+    if (keys.length > 200) {
+      for (const oldKey of keys.slice(0, keys.length - 200)) {
+        delete map[oldKey];
+      }
+    }
+    localStorage.setItem(PHOTO_LOCAL_EDITS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function computeAspectCropRect(
+  aspectPreset: PhotoAspectPreset,
+  srcW: number,
+  srcH: number,
+  rotate90: 0 | 90 | 180 | 270
+): { x: number; y: number; w: number; h: number } {
+  if (aspectPreset === 'original' || aspectPreset === 'free') {
+    return { x: 0, y: 0, w: 1, h: 1 };
+  }
+  const rotW = rotate90 === 90 || rotate90 === 270 ? srcH : srcW;
+  const rotH = rotate90 === 90 || rotate90 === 270 ? srcW : srcH;
+  const imgAspect = Math.max(0.05, rotW / Math.max(1, rotH));
+  const target = ASPECT_RATIO_VALUES[aspectPreset];
+  if (target > imgAspect) {
+    const h = Math.max(0.08, Math.min(1, imgAspect / target));
+    return { x: 0, y: (1 - h) * 0.5, w: 1, h };
+  }
+  const w = Math.max(0.08, Math.min(1, target / imgAspect));
+  return { x: (1 - w) * 0.5, y: 0, w, h: 1 };
+}
 
 const PHOTO_ATTR_LABELS: Array<{ key: keyof PhotoAttributeSelection; title: string; desc: string }> = [
   { key: 'raw', title: 'Sensor RAW (LibRaw)', desc: 'Balance WB RAW, Exposición previa, Altas Luces, Demosaicing, Encuadre y Ruido RAW' },
@@ -135,6 +229,8 @@ const PHOTO_ATTR_LABELS: Array<{ key: keyof PhotoAttributeSelection; title: stri
 export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   gallery,
   initialPhoto,
+  projectPhotoEdits,
+  onPhotoEditsMapChange,
   onLoadPhotos,
   onDropPhotos,
   onEditBridgeChange,
@@ -182,11 +278,30 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [showLeftPresets, setShowLeftPresets] = useState(true);
   const [compareMode, setCompareMode] = useState<PhotoCompareMode>('after-only');
   const [splitPos, setSplitPos] = useState(0.5);
-  const [zoomMode, setZoomMode] = useState<'fit' | '100' | '200'>('fit');
+  const [zoomScale, setZoomScale] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [spacePanMode, setSpacePanMode] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const [wbPickMode, setWbPickMode] = useState(false);
+  const [hoverPreset, setHoverPreset] = useState<PhotoPreset | null>(null);
+  const [sidecarSavedByPhotoId, setSidecarSavedByPhotoId] = useState<Record<string, boolean>>({});
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [showScopes, setShowScopes] = useState(false);
   const [stageDragOver, setStageDragOver] = useState(false);
   const [compareStateA, setCompareStateA] = useState<PhotoDevelopState | null>(null);
+
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
+  const panDragStartRef = useRef<{ clientX: number; clientY: number; startX: number; startY: number } | null>(null);
+  const loadedSidecarIdsRef = useRef<Set<string>>(new Set());
+  const writtenSidecarPathsRef = useRef<Set<string>>(new Set());
+  const zoomScaleRef = useRef<number>(1);
+  const panRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  useEffect(() => {
+    zoomScaleRef.current = zoomScale;
+  }, [zoomScale]);
+  useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
 
   // Presets & Collections
   const [userPresets, setUserPresets] = useState<PhotoPreset[]>(() => loadUserPhotoPresets());
@@ -297,7 +412,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         if (res.ok && res.rgb16Bytes && res.width && res.height) {
           const rgb16 = bytesToRgb16(res.rgb16Bytes);
           const cache = rawBufferCacheRef.current;
-          if (cache.size >= 6 && !cache.has(activePhoto.id)) {
+          if (cache.size >= 10 && !cache.has(activePhoto.id)) {
             const oldestKey = cache.keys().next().value;
             if (oldestKey) cache.delete(oldestKey);
           }
@@ -332,6 +447,200 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       window.clearTimeout(timer);
     };
   }, [activePhoto, activeRawParams, rawViewMode, onNotify]);
+
+  // Pack A (Fase A1): Predictive RAW Filmstrip preloading (idx+1, idx-1) in fast 16-bit mode when idle
+  useEffect(() => {
+    if (!activePhoto || rawDecodingId !== null || rawViewMode === 'preview') return;
+    if (!window.electronAPI?.rawDevelopFile || photos.length < 2) return;
+    const idx = photos.findIndex((p) => p.id === activePhoto.id);
+    if (idx < 0) return;
+
+    const neighbors = [photos[idx + 1], photos[idx - 1]].filter(
+      (p): p is LoadedStill => Boolean(p && p.isRaw && p.filePath)
+    );
+    if (neighbors.length === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      for (const nb of neighbors) {
+        if (cancelled) return;
+        const nbDev = developByPhotoId[nb.id] ?? DEFAULT_PHOTO_DEVELOP;
+        const params: RawDevelopParams = {
+          ...cloneRawDevelopParams(nbDev.raw),
+          qualityMode: 'fast',
+        };
+        const cacheKey = `${nb.id}|${JSON.stringify(params)}`;
+        const existing = rawBufferCacheRef.current.get(nb.id);
+        if (existing && (existing.key === cacheKey || existing.qualityMode === 'full')) continue;
+
+        try {
+          const res = await window.electronAPI!.rawDevelopFile!({
+            filePath: nb.filePath!,
+            params,
+          });
+          if (cancelled) return;
+          if (res.ok && res.rgb16Bytes && res.width && res.height) {
+            const rgb16 = bytesToRgb16(res.rgb16Bytes);
+            const cache = rawBufferCacheRef.current;
+            if (cache.size >= 10 && !cache.has(nb.id)) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey && oldestKey !== activePhoto.id) cache.delete(oldestKey);
+            }
+            cache.set(nb.id, {
+              rgb16,
+              width: res.width,
+              height: res.height,
+              key: cacheKey,
+              qualityMode: 'fast',
+            });
+            if (res.meta) {
+              setRawMetaByPhotoId((prev) => ({ ...prev, [nb.id]: res.meta! }));
+            }
+            setRawDecodeMsByPhotoId((prev) => ({ ...prev, [nb.id]: res.decodeMs ?? 0 }));
+          }
+        } catch {
+          // silent background preload
+        }
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activePhoto, photos, rawDecodingId, rawViewMode, developByPhotoId]);
+
+  // Pack A (Fase A4): Hydrate matching photos when a .gradesplit project loads photo edits
+  useEffect(() => {
+    if (!projectPhotoEdits || Object.keys(projectPhotoEdits).length === 0) return;
+    setDevelopByPhotoId((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const ph of photos) {
+        const key = getPhotoStorageKey(ph);
+        const projDev = projectPhotoEdits[key];
+        if (projDev && isPhotoDevelopIdentity(next[ph.id])) {
+          next[ph.id] = normalizePhotoDevelop(projDev);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [projectPhotoEdits, photos]);
+
+  // Pack A (Fase A4): Auto-recover sidecar (.intenza.json) or localStorage edits when selecting a photo
+  useEffect(() => {
+    if (!activePhoto) return;
+    if (loadedSidecarIdsRef.current.has(activePhoto.id)) return;
+    loadedSidecarIdsRef.current.add(activePhoto.id);
+
+    // If photo already has non-identity edits in memory, do not overwrite
+    if (!isPhotoDevelopIdentity(developByPhotoId[activePhoto.id])) return;
+
+    const storageKey = getPhotoStorageKey(activePhoto);
+    const applyRecovered = (recovered: PhotoDevelopState, fromSidecar: boolean) => {
+      const normalized = normalizePhotoDevelop(recovered);
+      if (isPhotoDevelopIdentity(normalized)) return;
+      isApplyingHistoryRef.current = true;
+      prevRecordedRef.current = clonePhotoDevelop(normalized);
+      setDevelopByPhotoId((prev) => ({ ...prev, [activePhoto.id]: normalized }));
+      setHistoryStore((prev) =>
+        ensureTimeline(prev, `photo-dev:${activePhoto.filePath || activePhoto.id}`, normalized, `Recuperado · ${activePhoto.name}`)
+      );
+      if (fromSidecar) {
+        setSidecarSavedByPhotoId((prev) => ({ ...prev, [activePhoto.id]: true }));
+        if (activePhoto.filePath) writtenSidecarPathsRef.current.add(activePhoto.filePath);
+      }
+    };
+
+    const projEdit = projectPhotoEdits?.[storageKey];
+    if (projEdit && !isPhotoDevelopIdentity(projEdit)) {
+      applyRecovered(projEdit, false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      if (activePhoto.filePath && window.electronAPI?.photoReadSidecar) {
+        try {
+          const res = await window.electronAPI.photoReadSidecar(activePhoto.filePath);
+          if (cancelled) return;
+          if (res.ok && res.data && typeof res.data === 'object') {
+            const payload = res.data as { develop?: Partial<PhotoDevelopState> } & Partial<PhotoDevelopState>;
+            const rawDev = payload.develop ?? payload;
+            applyRecovered(normalizePhotoDevelop(rawDev), true);
+            return;
+          }
+        } catch {
+          // fallback to localStorage
+        }
+      }
+      if (cancelled) return;
+      const localMap = readLocalPhotoEditsMap();
+      if (localMap[storageKey]) {
+        applyRecovered(localMap[storageKey], false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePhoto, developByPhotoId, projectPhotoEdits]);
+
+  // Pack A (Fase A4): Debounced auto-save to .intenza.json sidecar, localStorage, and .gradesplit project map
+  useEffect(() => {
+    if (!activePhoto) return;
+    const storageKey = getPhotoStorageKey(activePhoto);
+    const currentDev = developByPhotoId[activePhoto.id] ?? DEFAULT_PHOTO_DEVELOP;
+    const isIdentity = isPhotoDevelopIdentity(currentDev);
+
+    const timer = window.setTimeout(() => {
+      writeLocalPhotoEditsEntry(storageKey, currentDev);
+
+      if (onPhotoEditsMapChange) {
+        const editsMap: Record<string, PhotoDevelopState> = {};
+        for (const ph of photos) {
+          const d = developByPhotoId[ph.id];
+          if (d && !isPhotoDevelopIdentity(d)) {
+            editsMap[getPhotoStorageKey(ph)] = d;
+          }
+        }
+        onPhotoEditsMapChange(editsMap);
+      }
+
+      if (activePhoto.filePath && window.electronAPI?.photoWriteSidecar) {
+        const alreadyHadSidecar = writtenSidecarPathsRef.current.has(activePhoto.filePath);
+        if (!isIdentity || alreadyHadSidecar) {
+          void window.electronAPI
+            .photoWriteSidecar({
+              photoPath: activePhoto.filePath,
+              data: {
+                schema: 'intenza-sidecar-v1',
+                updatedAt: new Date().toISOString(),
+                photoName: activePhoto.name,
+                develop: currentDev,
+              },
+            })
+            .then((res) => {
+              if (res.ok) {
+                writtenSidecarPathsRef.current.add(activePhoto.filePath!);
+                setSidecarSavedByPhotoId((prev) => ({ ...prev, [activePhoto.id]: !isIdentity }));
+              }
+            });
+        }
+      }
+    }, 650);
+
+    return () => window.clearTimeout(timer);
+  }, [activePhoto, developByPhotoId, onPhotoEditsMapChange, photos]);
+
+  // Reset zoom/pan/eyedropper cleanly when switching photo
+  useEffect(() => {
+    setZoomScale(1);
+    setPan({ x: 0, y: 0 });
+    setWbPickMode(false);
+    setHoverPreset(null);
+  }, [activePhotoId]);
 
   const allPresets = useMemo(() => [...userPresets, ...BUILTIN_PHOTO_PRESETS], [userPresets]);
   const activePreset = useMemo(() => {
@@ -604,17 +913,27 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     onNotify,
   ]);
 
-  // Local PhotoStudio navigation shortcuts (←/→ filmstrip, \ quick original peek; Ctrl+Z/Y/C/V routed centrally from App)
+  // Local PhotoStudio navigation & Space-Pan shortcuts (←/→ filmstrip, \ quick original peek, Space pan, Esc cancel WB)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
-      ) {
+    const isInputTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+      );
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputTarget(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod && e.code === 'Space') {
+        e.preventDefault();
+        setSpacePanMode(true);
         return;
       }
-      const mod = e.ctrlKey || e.metaKey;
+      if (e.key === 'Escape' && wbPickMode) {
+        setWbPickMode(false);
+        return;
+      }
       if (!mod && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && photos.length > 1) {
         const idx = photos.findIndex((p) => p.id === activePhoto?.id);
         if (idx >= 0) {
@@ -626,11 +945,204 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       } else if (!mod && e.key === '\\') {
         e.preventDefault();
         setHoldOriginal((v) => !v);
+      } else if (!mod && e.key === '0') {
+        setZoomScale(1);
+        setPan({ x: 0, y: 0 });
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activePhoto?.id, photos]);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanMode(false);
+        panDragStartRef.current = null;
+        setIsPanning(false);
+      }
+    };
+    const onBlur = () => {
+      setSpacePanMode(false);
+      panDragStartRef.current = null;
+      setIsPanning(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [activePhoto?.id, photos, wbPickMode]);
+
+  // Pack A (Fase A3): Continuous cursor-centered mouse wheel zoom (1.0x .. 6.0x)
+  useEffect(() => {
+    const wrap = stageWrapRef.current;
+    if (!wrap) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!activePhoto) return;
+      e.preventDefault();
+      const prevScale = zoomScaleRef.current;
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextScale = Math.max(1, Math.min(6, +(prevScale * factor).toFixed(3)));
+      if (Math.abs(nextScale - prevScale) < 0.001) return;
+
+      if (nextScale <= 1.005) {
+        setZoomScale(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+
+      const rect = wrap.getBoundingClientRect();
+      const cx = e.clientX - (rect.left + rect.width * 0.5);
+      const cy = e.clientY - (rect.top + rect.height * 0.5);
+      const ratio = nextScale / prevScale;
+      const prevPan = panRef.current;
+      const nextX = cx - (cx - prevPan.x) * ratio;
+      const nextY = cy - (cy - prevPan.y) * ratio;
+      setZoomScale(nextScale);
+      setPan({ x: nextX, y: nextY });
+    };
+    wrap.addEventListener('wheel', onWheel, { passive: false });
+    return () => wrap.removeEventListener('wheel', onWheel);
+  }, [activePhoto]);
+
+  // Pack A (Fase A3): Direct White-Balance Eyedropper on photo/RAW (5x5 sample -> solveWhiteBalanceFromRgb)
+  const handlePickWhiteBalanceAtClient = useCallback(
+    (clientX: number, clientY: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas || !activePhoto) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const u = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
+      const v = Math.max(0, Math.min(0.999, (clientY - rect.top) / rect.height));
+
+      // Map preview UV through active crop (approximate inverse) so WB samples the clicked feature
+      const crop = activeDevelop.crop ?? DEFAULT_PHOTO_CROP;
+      const srcU = Math.max(0, Math.min(0.999, crop.x + u * crop.w));
+      const srcV = Math.max(0, Math.min(0.999, crop.y + v * crop.h));
+
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let count = 0;
+
+      const rawOverride =
+        activePhoto.isRaw && rawViewMode !== 'preview'
+          ? rawBufferCacheRef.current.get(activePhoto.id) ?? null
+          : null;
+
+      if (rawOverride) {
+        const cx = Math.floor(srcU * rawOverride.width);
+        const cy = Math.floor(srcV * rawOverride.height);
+        for (let dy = -2; dy <= 2; dy++) {
+          const py = Math.max(0, Math.min(rawOverride.height - 1, cy + dy));
+          for (let dx = -2; dx <= 2; dx++) {
+            const px = Math.max(0, Math.min(rawOverride.width - 1, cx + dx));
+            const idx = (py * rawOverride.width + px) * 3;
+            sumR += rawOverride.rgb16[idx] / 65535;
+            sumG += rawOverride.rgb16[idx + 1] / 65535;
+            sumB += rawOverride.rgb16[idx + 2] / 65535;
+            count++;
+          }
+        }
+      } else {
+        const sampleCanvas = document.createElement('canvas');
+        const sw = Math.min(1024, activePhoto.width);
+        const sh = Math.max(1, Math.round((sw / Math.max(1, activePhoto.width)) * activePhoto.height));
+        sampleCanvas.width = sw;
+        sampleCanvas.height = sh;
+        const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(activePhoto.source, 0, 0, sw, sh);
+          const cx = Math.floor(srcU * sw);
+          const cy = Math.floor(srcV * sh);
+          const x0 = Math.max(0, cx - 2);
+          const y0 = Math.max(0, cy - 2);
+          const pw = Math.min(sw - x0, 5);
+          const ph = Math.min(sh - y0, 5);
+          const data = ctx.getImageData(x0, y0, pw, ph).data;
+          for (let i = 0; i < data.length; i += 4) {
+            sumR += data[i] / 255;
+            sumG += data[i + 1] / 255;
+            sumB += data[i + 2] / 255;
+            count++;
+          }
+        }
+      }
+
+      if (count === 0) return;
+      const r = sumR / count;
+      const g = sumG / count;
+      const b = sumB / count;
+      const solved = solveWhiteBalanceFromRgb(r, g, b);
+      const nextTemp = Math.max(-100, Math.min(100, Math.round(solved.temp * 100)));
+      const nextTint = Math.max(-100, Math.min(100, Math.round(solved.tint * 100)));
+
+      nextHistoryLabelRef.current = { label: `Cuentagotas WB (${nextTemp >= 0 ? '+' : ''}${nextTemp} / ${nextTint >= 0 ? '+' : ''}${nextTint})` };
+      setActiveDevelop((prev) => ({
+        ...prev,
+        temp: nextTemp,
+        tint: nextTint,
+      }));
+      setWbPickMode(false);
+      onNotify?.(
+        `Balance de blancos calibrado · Temp ${nextTemp >= 0 ? '+' : ''}${nextTemp}, Matiz ${nextTint >= 0 ? '+' : ''}${nextTint}`,
+        'success'
+      );
+    },
+    [activeDevelop.crop, activePhoto, onNotify, rawViewMode, setActiveDevelop]
+  );
+
+  // Pack A (Fase A3): Non-destructive Crop, Straighten & 90-deg Rotation helpers
+  const activeCrop: PhotoCropState = useMemo(
+    () => ({ ...DEFAULT_PHOTO_CROP, ...(activeDevelop.crop ?? {}) }),
+    [activeDevelop.crop]
+  );
+
+  const updateCrop = useCallback(
+    (patch: Partial<PhotoCropState>, label?: string) => {
+      if (label) nextHistoryLabelRef.current = { label };
+      setActiveDevelop((prev) => {
+        const cur: PhotoCropState = { ...DEFAULT_PHOTO_CROP, ...(prev.crop ?? {}) };
+        const next: PhotoCropState = { ...cur, ...patch };
+        next.w = Math.max(0.08, Math.min(1, next.w));
+        next.h = Math.max(0.08, Math.min(1, next.h));
+        next.x = Math.max(0, Math.min(1 - next.w, next.x));
+        next.y = Math.max(0, Math.min(1 - next.h, next.y));
+        return { ...prev, crop: next };
+      });
+    },
+    [setActiveDevelop]
+  );
+
+  const handleApplyAspectPreset = useCallback(
+    (preset: PhotoAspectPreset) => {
+      if (!activePhoto) return;
+      const rect = computeAspectCropRect(preset, activePhoto.width, activePhoto.height, activeCrop.rotate90);
+      updateCrop({ ...rect, aspectPreset: preset }, `Recorte ${preset}`);
+    },
+    [activeCrop.rotate90, activePhoto, updateCrop]
+  );
+
+  const handleRotate90 = useCallback(
+    (delta: 90 | -90) => {
+      const nextRot = (((activeCrop.rotate90 + delta) % 360) + 360) % 360 as 0 | 90 | 180 | 270;
+      const rect =
+        activePhoto && activeCrop.aspectPreset !== 'original' && activeCrop.aspectPreset !== 'free'
+          ? computeAspectCropRect(activeCrop.aspectPreset, activePhoto.width, activePhoto.height, nextRot)
+          : { x: activeCrop.x, y: activeCrop.y, w: activeCrop.w, h: activeCrop.h };
+      updateCrop({ rotate90: nextRot, ...rect }, `Rotar ${delta > 0 ? '+90°' : '-90°'}`);
+    },
+    [activeCrop, activePhoto, updateCrop]
+  );
+
+  // Pack A (Fase A4): Effective preview state supports Preset Hover Preview without mutating activeDevelop or Undo!
+  const effectivePreviewDevelop = useMemo(() => {
+    if (!hoverPreset) return activeDevelop;
+    return normalizePhotoDevelop({
+      ...hoverPreset.develop,
+      raw: activeDevelop.raw,
+      crop: activeDevelop.crop,
+    });
+  }, [hoverPreset, activeDevelop]);
 
   // Init WebGL2 Photo Renderer
   useEffect(() => {
@@ -660,7 +1172,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       renderer.render({
         still: activePhoto,
         raw16Override: rawOverride,
-        develop: activeDevelop,
+        develop: effectivePreviewDevelop,
         compareDevelopA: compareStateA,
         compareMode,
         splitPos,
@@ -675,7 +1187,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         rgb16: rawOverride.rgb16,
         width: rawOverride.width,
         height: rawOverride.height,
-        develop: holdOriginal ? DEFAULT_PHOTO_DEVELOP : activeDevelop,
+        develop: holdOriginal ? DEFAULT_PHOTO_DEVELOP : effectivePreviewDevelop,
       });
       if (canvas.width !== rawOverride.width || canvas.height !== rawOverride.height) {
         canvas.width = rawOverride.width;
@@ -699,17 +1211,18 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     ctx.drawImage(activePhoto.source, 0, 0, w, h);
     if (holdOriginal) return;
     const img = ctx.getImageData(0, 0, w, h);
-    const out = developPhotoBuffer({ rgba: img.data, width: w, height: h, develop: activeDevelop });
+    const out = developPhotoBuffer({ rgba: img.data, width: w, height: h, develop: effectivePreviewDevelop });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(out.rgba8), w, h), 0, 0);
-  }, [activePhoto, activeDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion]);
+  }, [activePhoto, effectivePreviewDevelop, compareMode, splitPos, holdOriginal, compareStateA, rawViewMode, rawBufferVersion]);
 
-  // Preset Handlers
+  // Preset Handlers (preserves existing crop/rotation just like Lightroom!)
   const handleApplyPresetToCurrent = useCallback(
     (preset: PhotoPreset) => {
       if (!activePhoto) return;
+      setHoverPreset(null);
       nextHistoryLabelRef.current = { label: `Preset: ${preset.name}` };
       const cloned = applyPhotoPresetNonDestructive(preset);
-      setActiveDevelop(cloned, false);
+      setActiveDevelop((prev) => ({ ...cloned, crop: prev.crop }), false);
       setAppliedPresetByPhotoId((prev) => ({ ...prev, [activePhoto.id]: preset.id }));
       onNotify?.(`Preset "${preset.name}" aplicado (editable sin alterar el original).`, 'success');
     },
@@ -724,10 +1237,12 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const handleApplyPresetToBatch = useCallback(
     (preset: PhotoPreset) => {
       if (batchTargetPhotos.length === 0) return;
+      setHoverPreset(null);
       setDevelopByPhotoId((prev) => {
         const next = { ...prev };
         for (const ph of batchTargetPhotos) {
-          next[ph.id] = applyPhotoPresetNonDestructive(preset);
+          const existingCrop = prev[ph.id]?.crop;
+          next[ph.id] = { ...applyPhotoPresetNonDestructive(preset), crop: existingCrop };
         }
         return next;
       });
@@ -882,15 +1397,16 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             const raw = await window.electronAPI.readFileByPath(activePhoto.filePath);
             if (raw?.buffer) origBytes = raw.buffer;
           }
-          setExportPct(55);
+          setExportPct(35);
           const result = await exportDevelopedPhotoBytes({
             still: activePhoto,
             develop: activeDevelop,
             settings,
             originalFileBytes: origBytes,
             rgb16Input: rawFullInput,
+            onProgress: (p) => setExportPct(Math.round(35 + p * 0.55)),
           });
-          setExportPct(90);
+          setExportPct(92);
 
           const cleanBase = activePhoto.name.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]+/g, '_');
           const defaultName = `${cleanBase}${settings.suffix || ''}`;
@@ -968,6 +1484,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               settings,
               originalFileBytes: origBytes,
               rgb16Input: rawFullInput,
+              onProgress: (p) =>
+                setExportPct(Math.round(((i + p / 100) / targets.length) * 90)),
             });
             const cleanBase = ph.name.replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]+/g, '_');
             files.push({
@@ -1027,6 +1545,14 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     Math.abs(activeDevelop.texture) > 0.2 ||
     Math.abs(activeDevelop.clarity) > 0.2 ||
     Math.abs(activeDevelop.dehaze) > 0.2;
+  const cropEdited = !isPhotoCropIdentity(activeDevelop.crop);
+  const croppedDims = useMemo(
+    () =>
+      activePhoto
+        ? computeCroppedDimensions(activePhoto.width, activePhoto.height, activeDevelop.crop)
+        : { width: 0, height: 0 },
+    [activePhoto, activeDevelop.crop]
+  );
   const curvesOrHslEdited = !isRgbCurvesIdentity(activeDevelop.rgbCurves) || !isSixColorIdentity(activeDevelop.hsl);
   const detailEdited =
     activeDevelop.sharpenAmount > 0.5 || activeDevelop.denoiseLuma > 0.5 || activeDevelop.denoiseChroma > 0.5;
@@ -1228,6 +1754,12 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     key={preset.id}
                     className={`ps-preset-card ${isActive ? 'active' : ''}`}
                     onClick={() => handleApplyPresetToCurrent(preset)}
+                    onMouseEnter={() => {
+                      if (activePhoto) setHoverPreset(preset);
+                    }}
+                    onMouseLeave={() => {
+                      setHoverPreset((cur) => (cur?.id === preset.id ? null : cur));
+                    }}
                   >
                     <div className="ps-preset-card-top">
                       <span className="ps-preset-name">{preset.name}</span>
@@ -1304,6 +1836,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               {activeRawMeta?.lensModel && (
                 <div className="ps-raw-lens" title={activeRawMeta.lensModel}>
                   {activeRawMeta.lensModel}
+                </div>
+              )}
+              {sidecarSavedByPhotoId[activePhoto.id] && (
+                <div className="ps-sidecar-badge" title="Edición guardada automáticamente junto al archivo original (.intenza.json)">
+                  <Check size={9} /> Sidecar .intenza.json guardado
                 </div>
               )}
             </div>
@@ -1408,11 +1945,29 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
             <button
               type="button"
-              className={`btn btn-sm ${zoomMode !== 'fit' ? 'btn-active' : ''}`}
-              onClick={() => setZoomMode((z) => (z === 'fit' ? '100' : z === '100' ? '200' : 'fit'))}
-              title="Cambiar zoom (Ajustar / 100% / 200%)"
+              className={`btn btn-sm ${wbPickMode ? 'btn-active' : ''}`}
+              disabled={!activePhoto}
+              onClick={() => setWbPickMode((v) => !v)}
+              title="Cuentagotas de Balance de Blancos: haz clic sobre un tono blanco o gris neutro en la foto"
             >
-              <ZoomIn size={12} /> {zoomMode === 'fit' ? 'Ajustar' : `${zoomMode}%`}
+              <Pipette size={12} /> WB
+            </button>
+
+            <button
+              type="button"
+              className={`btn btn-sm ${zoomScale > 1.02 ? 'btn-active' : ''}`}
+              onClick={() => {
+                if (zoomScale > 1.02) {
+                  setZoomScale(1);
+                  setPan({ x: 0, y: 0 });
+                } else {
+                  setZoomScale(2);
+                  setPan({ x: 0, y: 0 });
+                }
+              }}
+              title="Rueda del ratón: zoom continuo centrado en cursor (100%–600%). Barra espaciadora + arrastrar: panorámica. Tecla 0: ajustar."
+            >
+              <ZoomIn size={12} /> {zoomScale <= 1.02 ? 'Ajustar' : `${Math.round(zoomScale * 100)}%`}
             </button>
 
             <button
@@ -1479,7 +2034,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
 
         {/* GPU Canvas Viewport */}
         <div
-          className={`ps-canvas-wrap ${stageDragOver ? 'drag-over' : ''} ${zoomMode !== 'fit' ? 'zoomed' : ''}`}
+          ref={stageWrapRef}
+          className={`ps-canvas-wrap ${stageDragOver ? 'drag-over' : ''} ${zoomScale > 1.02 ? 'zoomed' : ''} ${wbPickMode ? 'wb-cursor' : ''} ${spacePanMode ? 'pan-ready' : ''} ${isPanning ? 'panning' : ''}`}
           onDragOver={(e) => {
             e.preventDefault();
             setStageDragOver(true);
@@ -1493,24 +2049,66 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             if (files.length > 0) onDropPhotos(files);
           }}
           onPointerDown={(e) => {
+            if (!activePhoto) return;
+            if (wbPickMode) {
+              e.preventDefault();
+              handlePickWhiteBalanceAtClient(e.clientX, e.clientY);
+              return;
+            }
+            const shouldPan =
+              spacePanMode ||
+              e.button === 1 ||
+              (zoomScale > 1.02 && compareMode !== 'before-after' && compareMode !== 'ab-wipe');
+            if (shouldPan) {
+              e.preventDefault();
+              panDragStartRef.current = {
+                clientX: e.clientX,
+                clientY: e.clientY,
+                startX: panRef.current.x,
+                startY: panRef.current.y,
+              };
+              setIsPanning(true);
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              return;
+            }
             if (compareMode !== 'before-after' && compareMode !== 'ab-wipe') return;
             draggingSplitRef.current = true;
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             updateSplitFromClientX(e.clientX);
           }}
           onPointerMove={(e) => {
+            if (panDragStartRef.current) {
+              const dx = e.clientX - panDragStartRef.current.clientX;
+              const dy = e.clientY - panDragStartRef.current.clientY;
+              setPan({
+                x: panDragStartRef.current.startX + dx,
+                y: panDragStartRef.current.startY + dy,
+              });
+              return;
+            }
             if (!draggingSplitRef.current) return;
             updateSplitFromClientX(e.clientX);
           }}
           onPointerUp={() => {
             draggingSplitRef.current = false;
+            if (panDragStartRef.current) {
+              panDragStartRef.current = null;
+              setIsPanning(false);
+            }
+          }}
+          onDoubleClick={() => {
+            if (wbPickMode) return;
+            if (zoomScale > 1.02) {
+              setZoomScale(1);
+              setPan({ x: 0, y: 0 });
+            }
           }}
         >
           {!activePhoto ? (
             <div className="ps-empty-stage">
               <ImagePlus size={28} style={{ color: 'var(--intenza-yellow)' }} />
               <strong>Estudio Fotográfico INTENZA</strong>
-              <span>Arrastra fotografías JPG, PNG o TIFF aquí, o pulsa Cargar fotos para iniciar el revelado no destructivo.</span>
+              <span>Arrastra fotografías JPG, PNG, TIFF o RAW aquí, o pulsa Cargar fotos para iniciar el revelado no destructivo.</span>
               <button type="button" className="btn btn-primary btn-sm" onClick={onLoadPhotos}>
                 <ImagePlus size={12} /> Cargar fotografías
               </button>
@@ -1520,15 +2118,27 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               <canvas
                 ref={canvasRef}
                 className="ps-preview-canvas"
-                style={
-                  zoomMode === '100'
-                    ? { maxWidth: 'none', maxHeight: 'none', width: activePhoto.width, height: activePhoto.height }
-                    : zoomMode === '200'
-                      ? { maxWidth: 'none', maxHeight: 'none', width: activePhoto.width * 2, height: activePhoto.height * 2 }
-                      : undefined
-                }
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
+                  transformOrigin: 'center center',
+                }}
               />
 
+              {hoverPreset && (
+                <div className="ps-hover-preview-pill">
+                  <Sparkles size={11} /> Vista previa: <strong>{hoverPreset.name}</strong>
+                </div>
+              )}
+              {wbPickMode && (
+                <div className="ps-hover-preview-pill wb">
+                  <Pipette size={11} /> Haz clic en un gris/blanco neutro para calibrar WB (Esc para cancelar)
+                </div>
+              )}
+              {spacePanMode && !wbPickMode && (
+                <div className="ps-hover-preview-pill">
+                  <Hand size={11} /> Arrastra para desplazar la fotografía
+                </div>
+              )}
               {rawDecodingId === activePhoto.id && (
                 <div className="ps-raw-busy-pill">
                   Decodificando sensor RAW 16-bit ({rawViewMode === 'full' ? 'Máxima calidad' : 'Rápido ½'})…
@@ -1649,7 +2259,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         <div className="pg-right-tabs" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} role="tablist">
           {(
             [
-              { id: 'develop', lbl: 'Revelado', Icon: SlidersHorizontal, dot: lightEdited || colorEdited || presenceEdited },
+              { id: 'develop', lbl: 'Revelado', Icon: SlidersHorizontal, dot: lightEdited || colorEdited || presenceEdited || cropEdited },
               { id: 'curves', lbl: 'Curvas/HSL', Icon: Activity, dot: curvesOrHslEdited },
               { id: 'detail', lbl: 'Detalle', Icon: Wand2, dot: detailEdited },
               { id: 'history', lbl: 'Historial', Icon: History, dot: activeSnapshots.length > 0 || canUndo },
@@ -2023,6 +2633,160 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                     ))}
                   </div>
                 </details>
+
+                {/* Pack A (Fase A3) Accordion 4: Recorte, Enderezamiento y Rotación no destructiva */}
+                <details className="ps-accordion" open={cropEdited}>
+                  <summary className="ps-accordion-head">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Crop size={11} /> Recorte y Rotación {cropEdited && <em className="pg-dot-ind">●</em>}
+                    </span>
+                    <ChevronDown size={12} className="ps-acc-chev" />
+                  </summary>
+                  <div className="ps-accordion-body">
+                    <div className="field-row">
+                      <span className="field-label-row">
+                        Relación de aspecto
+                        {activePhoto && (
+                          <em style={{ fontStyle: 'normal', color: 'var(--text-muted)', fontSize: 10 }}>
+                            {croppedDims.width} × {croppedDims.height}
+                          </em>
+                        )}
+                      </span>
+                      <div className="ps-crop-presets">
+                        {CROP_ASPECT_PRESETS.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`btn btn-sm ${activeCrop.aspectPreset === p.id ? 'btn-active' : ''}`}
+                            style={{ fontSize: 10, padding: '3px 6px' }}
+                            disabled={!activePhoto}
+                            onClick={() => handleApplyAspectPreset(p.id)}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ flex: 1, fontSize: 10.5 }}
+                        disabled={!activePhoto}
+                        onClick={() => handleRotate90(-90)}
+                        title="Rotar 90° a la izquierda (no destructivo)"
+                      >
+                        <RotateCcw size={11} /> -90°
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ flex: 1, fontSize: 10.5 }}
+                        disabled={!activePhoto}
+                        onClick={() => handleRotate90(90)}
+                        title="Rotar 90° a la derecha (no destructivo)"
+                      >
+                        <RotateCw size={11} /> +90°
+                      </button>
+                    </div>
+
+                    <div className="slider-row">
+                      <div className="slider-head">
+                        <span>Enderezar (Auto-encuadre)</span>
+                        <span className="slider-val">
+                          {activeCrop.straightenDeg >= 0 ? '+' : ''}{activeCrop.straightenDeg.toFixed(1)}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        className="range-input"
+                        min={-450}
+                        max={450}
+                        value={Math.round(activeCrop.straightenDeg * 10)}
+                        onChange={(e) => updateCrop({ straightenDeg: Number(e.target.value) / 10 })}
+                        onDoubleClick={() => updateCrop({ straightenDeg: 0 })}
+                      />
+                    </div>
+
+                    <div className="slider-row">
+                      <div className="slider-head">
+                        <span>Reencuadre (Escala)</span>
+                        <span className="slider-val">{Math.round(Math.max(activeCrop.w, activeCrop.h) * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        className="range-input"
+                        min={25}
+                        max={100}
+                        value={Math.round(Math.max(activeCrop.w, activeCrop.h) * 100)}
+                        onChange={(e) => {
+                          const targetMax = Number(e.target.value) / 100;
+                          const curMax = Math.max(0.08, Math.max(activeCrop.w, activeCrop.h));
+                          const scale = targetMax / curMax;
+                          const nw = Math.max(0.1, Math.min(1, activeCrop.w * scale));
+                          const nh = Math.max(0.1, Math.min(1, activeCrop.h * scale));
+                          const cx = activeCrop.x + activeCrop.w * 0.5;
+                          const cy = activeCrop.y + activeCrop.h * 0.5;
+                          updateCrop({
+                            w: nw,
+                            h: nh,
+                            x: Math.max(0, Math.min(1 - nw, cx - nw * 0.5)),
+                            y: Math.max(0, Math.min(1 - nh, cy - nh * 0.5)),
+                          });
+                        }}
+                        onDoubleClick={() => handleApplyAspectPreset(activeCrop.aspectPreset)}
+                      />
+                    </div>
+
+                    {activeCrop.w < 0.995 && (
+                      <div className="slider-row">
+                        <div className="slider-head">
+                          <span>Desplazar X</span>
+                          <span className="slider-val">{Math.round((activeCrop.x / Math.max(0.001, 1 - activeCrop.w)) * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          className="range-input"
+                          min={0}
+                          max={100}
+                          value={Math.round((activeCrop.x / Math.max(0.001, 1 - activeCrop.w)) * 100)}
+                          onChange={(e) => updateCrop({ x: (Number(e.target.value) / 100) * (1 - activeCrop.w) })}
+                          onDoubleClick={() => updateCrop({ x: (1 - activeCrop.w) * 0.5 })}
+                        />
+                      </div>
+                    )}
+
+                    {activeCrop.h < 0.995 && (
+                      <div className="slider-row">
+                        <div className="slider-head">
+                          <span>Desplazar Y</span>
+                          <span className="slider-val">{Math.round((activeCrop.y / Math.max(0.001, 1 - activeCrop.h)) * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          className="range-input"
+                          min={0}
+                          max={100}
+                          value={Math.round((activeCrop.y / Math.max(0.001, 1 - activeCrop.h)) * 100)}
+                          onChange={(e) => updateCrop({ y: (Number(e.target.value) / 100) * (1 - activeCrop.h) })}
+                          onDoubleClick={() => updateCrop({ y: (1 - activeCrop.h) * 0.5 })}
+                        />
+                      </div>
+                    )}
+
+                    {cropEdited && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ width: '100%' }}
+                        onClick={() => updateCrop({ ...DEFAULT_PHOTO_CROP }, 'Restablecer recorte')}
+                      >
+                        <RotateCcw size={10} /> Restablecer recorte y rotación
+                      </button>
+                    )}
+                  </div>
+                </details>
               </>
             )}
 
@@ -2286,7 +3050,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         open={exportModalMode !== null}
         mode={exportModalMode ?? 'single'}
         photoName={activePhoto?.name ?? 'Foto'}
-        resolutionLabel={activePhoto ? `${activePhoto.width} × ${activePhoto.height} px` : '—'}
+        resolutionLabel={activePhoto ? `${croppedDims.width} × ${croppedDims.height} px` : '—'}
         batchCount={batchTargetPhotos.length}
         exporting={isExporting}
         progressText={exportProgressText}

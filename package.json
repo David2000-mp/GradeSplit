@@ -31,7 +31,8 @@
     "test:history": "esbuild scripts/testEditHistory.ts --bundle --platform=node --outfile=scripts/testEditHistory.cjs && node scripts/testEditHistory.cjs",
     "test:stage3": "esbuild scripts/testStage3VideoColor.ts --bundle --platform=node --outfile=scripts/testStage3VideoColor.cjs && node scripts/testStage3VideoColor.cjs",
     "test:stage4": "esbuild scripts/testStage4PhotoStudio.ts --bundle --platform=node --outfile=scripts/testStage4PhotoStudio.cjs && node scripts/testStage4PhotoStudio.cjs",
-    "test:stage5": "esbuild scripts/testStage5LibRaw.ts --bundle --platform=node --outfile=scripts/testStage5LibRaw.cjs && node scripts/testStage5LibRaw.cjs"
+    "test:stage5": "esbuild scripts/testStage5LibRaw.ts --bundle --platform=node --outfile=scripts/testStage5LibRaw.cjs && node scripts/testStage5LibRaw.cjs",
+    "test:packa": "esbuild scripts/testPackAPhotoPro.ts --bundle --platform=node --outfile=scripts/testPackAPhotoPro.cjs && node scripts/testPackAPhotoPro.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

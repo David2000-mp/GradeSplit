@@ -2343,3 +2343,58 @@ ipcMain.handle(
     }
   }
 );
+
+// ============================================================================
+// PACK A (FASE A4): NON-DESTRUCTIVE `.intenza.json` PHOTO / RAW SIDECARS
+// ============================================================================
+
+const SIDECAR_ALLOWED_RE = /\.(png|jpe?g|webp|tiff?|cr2|cr3|nef|arw|dng|raf|orf|rw2|pef|srw|mrw|3fr)$/i;
+
+ipcMain.handle('photo:readSidecar', async (_event, photoPath: string) => {
+  if (!photoPath || !SIDECAR_ALLOWED_RE.test(photoPath)) {
+    return { ok: false, found: false, error: 'Ruta de fotografía no válida.' };
+  }
+  const sidecarPath = `${photoPath}.intenza.json`;
+  try {
+    if (!fs.existsSync(sidecarPath)) {
+      return { ok: true, found: false, sidecarPath };
+    }
+    const raw = fs.readFileSync(sidecarPath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return { ok: true, found: true, sidecarPath, data: parsed };
+  } catch (err) {
+    return {
+      ok: false,
+      found: false,
+      sidecarPath,
+      error: err instanceof Error ? err.message : 'Error leyendo sidecar .intenza.json.',
+    };
+  }
+});
+
+ipcMain.handle(
+  'photo:writeSidecar',
+  async (_event, options: { photoPath: string; data: unknown }) => {
+    const { photoPath, data } = options || {};
+    if (!photoPath || !SIDECAR_ALLOWED_RE.test(photoPath) || !fs.existsSync(photoPath)) {
+      return { ok: false, error: 'La fotografía origen no existe en disco.' };
+    }
+    const sidecarPath = `${photoPath}.intenza.json`;
+    try {
+      const payload = {
+        schema: 'intenza-photo-sidecar-v1',
+        updatedAt: new Date().toISOString(),
+        sourceFile: path.basename(photoPath),
+        develop: data,
+      };
+      fs.writeFileSync(sidecarPath, JSON.stringify(payload, null, 2), 'utf-8');
+      return { ok: true, sidecarPath };
+    } catch (err) {
+      return {
+        ok: false,
+        sidecarPath,
+        error: err instanceof Error ? err.message : 'No se pudo escribir sidecar .intenza.json.',
+      };
+    }
+  }
+);
