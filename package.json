@@ -34,7 +34,8 @@
     "test:stage5": "esbuild scripts/testStage5LibRaw.ts --bundle --platform=node --outfile=scripts/testStage5LibRaw.cjs && node scripts/testStage5LibRaw.cjs",
     "test:packa": "esbuild scripts/testPackAPhotoPro.ts --bundle --platform=node --outfile=scripts/testPackAPhotoPro.cjs && node scripts/testPackAPhotoPro.cjs",
     "test:stagec": "esbuild scripts/testStageCColorBase.ts --bundle --platform=node --outfile=scripts/testStageCColorBase.cjs && node scripts/testStageCColorBase.cjs",
-    "test:staged": "esbuild scripts/testStageDPhotoLooks.ts --bundle --platform=node --outfile=scripts/testStageDPhotoLooks.cjs && node scripts/testStageDPhotoLooks.cjs"
+    "test:staged": "esbuild scripts/testStageDPhotoLooks.ts --bundle --platform=node --outfile=scripts/testStageDPhotoLooks.cjs && node scripts/testStageDPhotoLooks.cjs",
+    "test:stagee": "esbuild scripts/testStageEPhotoProSuite.ts --bundle --platform=node --outfile=scripts/testStageEPhotoProSuite.cjs && node scripts/testStageEPhotoProSuite.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

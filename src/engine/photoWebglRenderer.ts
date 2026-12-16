@@ -20,6 +20,9 @@ import {
 } from './photoDevelopEngine';
 import type { CompiledLut3D } from './lutGenerator';
 import { resolvePhotoLookLut } from './photoLookEngine';
+import { prepareColorGrading } from './photoColorGradingEngine';
+import { hasActiveMaskClarity, MAX_PHOTO_MASKS, PhotoLocalMask } from './photoMasksEngine';
+import { DEFAULT_PHOTO_OPTICS } from './photoOpticsEngine';
 import {
   buildBradfordWbMatrix,
   getInputToLinearSrgbMatrix,
@@ -151,6 +154,28 @@ uniform vec4 uHsl[6];
 uniform int uHasHsl;
 uniform int uHasCurves;
 
+// Stage E: 3-Way Color Grading (Shadows / Midtones / Highlights + Blending / Balance)
+uniform int uHasCg;
+uniform vec4 uCgSh;
+uniform vec4 uCgMid;
+uniform vec4 uCgHi;
+uniform vec2 uCgParams; // (pivot, blendWidth)
+
+// Stage E: Local Masks (up to 4 simultaneous Linear / Radial / Luminance masks)
+uniform int uMaskCount;
+uniform int uMaskOverlayIdx;
+uniform vec4 uMaskMeta[4]; // (kind: 0=linear,1=radial,2=luma; invert; opacity01; feather)
+uniform vec4 uMaskGeom[4]; // linear:(x1,y1,x2,y2), radial:(cx,cy,rx,ry), luma:(min,max,0,0)
+uniform vec4 uMaskAdjA[4]; // (expMul, contrast, highlights, shadows)
+uniform vec4 uMaskAdjB[4]; // (temp, tint, saturation, clarity)
+
+// Stage E: Optics, Film Grain, Halation, Vignette & Lens Corrections
+uniform vec4 uOpticsGrain;    // (amount, size, roughness, resScale)
+uniform vec4 uOpticsHalation; // (amount, threshold, spread, 0)
+uniform vec4 uOpticsVignette; // (amount, midpoint, feather, roundness)
+uniform vec4 uOpticsLens;     // (caRedCyan, caBlueYellow, defringeAmount, lensVignette)
+uniform vec2 uPhotoDims;
+
 const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
 
 vec2 mapOutputUvToSource(vec2 uv) {
@@ -268,6 +293,154 @@ vec3 applyOklchSixColorHsl(vec3 linRgb) {
   return oklabToLinearSrgb(vec3(L1, C1 * cos(hRad), C1 * sin(hRad)));
 }
 
+// Stage E: 3-Way Photographic Color Grading (1:1 CPU parity)
+vec3 applyColorGrading(vec3 col) {
+  float y = clamp(dot(col, LUMA_W), 0.0, 1.0);
+  float p = uCgParams.x;
+  float bw = uCgParams.y;
+  float wShRaw = 1.0 - smoothstep(max(0.02, p - bw), min(0.98, p + bw * 0.55), y);
+  float wHiRaw = smoothstep(max(0.02, p - bw * 0.55), min(0.98, p + bw), y);
+  float wSh = wShRaw * smoothstep(0.0, 0.04, y);
+  float wHi = wHiRaw * (1.0 - smoothstep(0.96, 1.0, y));
+  float wMid = max(0.0, 1.0 - wShRaw - wHiRaw) * smoothstep(0.02, 0.14, y) * (1.0 - smoothstep(0.86, 0.98, y))
+    + 4.0 * y * (1.0 - y) * 0.45 * (0.4 + 0.6 * (bw / 0.54));
+  vec3 tint = uCgSh.rgb * wSh + uCgMid.rgb * wMid + uCgHi.rgb * wHi;
+  float dl = uCgSh.a * wSh + uCgMid.a * wMid + uCgHi.a * wHi;
+  return clamp(col + tint + vec3(dl), 0.0, 1.0);
+}
+
+// Stage E: Local Mask Weight Evaluator (Linear / Radial / Luminance, 1:1 CPU parity)
+float evalMaskWeight(int idx, vec2 suv, float y) {
+  vec4 meta = uMaskMeta[idx];
+  if (meta.z <= 0.002) return 0.0;
+  vec4 g = uMaskGeom[idx];
+  float w = 0.0;
+  if (meta.x < 0.5) {
+    vec2 d = g.zw - g.xy;
+    float len2 = dot(d, d);
+    w = len2 < 1e-6 ? 1.0 : 1.0 - smoothstep(0.0, 1.0, dot(suv - g.xy, d) / len2);
+  } else if (meta.x < 1.5) {
+    vec2 rad = max(vec2(0.02), g.zw);
+    float dist = length((suv - g.xy) / rad);
+    float f = clamp(meta.w, 0.01, 1.0);
+    w = 1.0 - smoothstep(max(0.0, 1.0 - f), 1.0, dist);
+  } else {
+    float lo = min(g.x, g.y);
+    float hi = max(g.x, g.y);
+    float f = max(0.01, meta.w);
+    float loEdge = lo <= 0.001 ? 1.0 : smoothstep(lo - f, lo + f * 0.25, y);
+    float hiEdge = hi >= 0.999 ? 1.0 : 1.0 - smoothstep(hi - f * 0.25, hi + f, y);
+    w = loEdge * hiEdge;
+  }
+  if (meta.y > 0.5) w = 1.0 - w;
+  return clamp(w * meta.z, 0.0, 1.0);
+}
+
+vec3 applyLocalMasksPoint(vec3 col, vec2 suv) {
+  for (int i = 0; i < 4; i++) {
+    if (i >= uMaskCount) break;
+    float y0 = clamp(dot(col, LUMA_W), 0.0, 1.0);
+    float mw = evalMaskWeight(i, suv, y0);
+    if (mw <= 0.0005) continue;
+    vec4 adjA = uMaskAdjA[i];
+    vec4 adjB = uMaskAdjB[i];
+    vec3 mcol = col;
+    if (abs(adjA.x - 1.0) > 0.002 || abs(adjB.x) > 0.2 || abs(adjB.y) > 0.2) {
+      vec3 lin = srgbToLinear(mcol);
+      // Fast local WB tilt aligned with Bradford directionality
+      float t = adjB.x / 100.0;
+      float ti = adjB.y / 100.0;
+      lin *= vec3(1.0 + t * 0.26 + ti * 0.08, 1.0 - ti * 0.16, 1.0 - t * 0.26 + ti * 0.08);
+      lin *= adjA.x;
+      lin = applyHighlightShoulderLinear(lin);
+      mcol = linearToSrgb(lin);
+    }
+    if (abs(adjA.z) > 0.2 || abs(adjA.w) > 0.2) {
+      float hi = adjA.z / 100.0;
+      float sh = adjA.w / 100.0;
+      float y = clamp(dot(mcol, LUMA_W), 0.0, 1.0);
+      float om = 1.0 - y;
+      float shM = om * om * sqrt(max(0.0, om)) * (1.0 - smoothstep(0.45, 0.78, y));
+      float hiM = y * y * smoothstep(0.28, 0.65, y);
+      float dY = sh * 0.26 * shM + hi * 0.25 * hiM;
+      float tY = clamp(y + dY, 0.0, 1.0);
+      if (y > 1e-4) {
+        mcol = mix(clamp(mcol + dY, 0.0, 1.0), clamp(mcol * (tY / y), 0.0, 1.0), smoothstep(0.02, 0.14, y));
+      } else {
+        mcol = clamp(mcol + dY, 0.0, 1.0);
+      }
+    }
+    if (abs(adjA.y) > 0.2) {
+      float cv = adjA.y / 100.0;
+      float gain = cv >= 0.0 ? 1.0 + cv * 0.85 : 1.0 + cv * 0.62;
+      float y = clamp(dot(mcol, LUMA_W), 0.0, 1.0);
+      float sy = y * y * (3.0 - 2.0 * y);
+      float yOut = clamp((y - 0.46) * gain + 0.46 + (sy - y) * cv * 0.22, 0.0, 1.0);
+      vec3 rc = clamp((mcol - 0.46) * gain + 0.46, 0.0, 1.0);
+      vec3 lc = y > 1e-4 ? clamp(mcol * (yOut / y), 0.0, 1.0) : rc;
+      mcol = mix(rc, lc, smoothstep(0.015, 0.08, y) * 0.75);
+    }
+    if (abs(adjB.z) > 0.2) {
+      float y = dot(mcol, LUMA_W);
+      mcol = clamp(vec3(y) + (mcol - vec3(y)) * max(0.0, 1.0 + adjB.z / 100.0), 0.0, 1.0);
+    }
+    col = clamp(mix(col, mcol, mw), 0.0, 1.0);
+  }
+  return col;
+}
+
+// Stage E: Deterministic PCG-style 2D Hash + Organic Silver Halide Film Grain (1:1 CPU parity)
+float pcgHash2D(ivec2 p, uint seed) {
+  uint h = uint(p.x) * 374761393u + uint(p.y) * 668265263u + seed * 2147483647u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  h = h ^ (h >> 16u);
+  return (float(h) / 2147483648.0) - 1.0;
+}
+
+float valueNoise2D(vec2 p, uint seed) {
+  vec2 fl = floor(p);
+  vec2 f = p - fl;
+  vec2 s = f * f * (3.0 - 2.0 * f);
+  ivec2 i = ivec2(fl);
+  float n00 = pcgHash2D(i, seed);
+  float n10 = pcgHash2D(i + ivec2(1, 0), seed);
+  float n01 = pcgHash2D(i + ivec2(0, 1), seed);
+  float n11 = pcgHash2D(i + ivec2(1, 1), seed);
+  return mix(mix(n00, n10, s.x), mix(n01, n11, s.x), s.y);
+}
+
+float evalFilmGrain(vec2 pxCoord, float luma) {
+  float amt = uOpticsGrain.x;
+  if (amt <= 0.25) return 0.0;
+  float effSize = max(0.5, uOpticsGrain.y * max(0.85, uOpticsGrain.w));
+  float invS = 1.0 / effSize;
+  float fine = valueNoise2D(pxCoord * invS, 17u);
+  float coarse = valueNoise2D(pxCoord * invS * 0.47, 53u);
+  float rough = clamp(uOpticsGrain.z / 100.0, 0.0, 1.0);
+  float n = fine * (1.0 - rough * 0.45) + coarse * (rough * 0.65);
+  float y = clamp(luma, 0.0, 1.0);
+  float bell = 0.22 + 0.78 * (4.0 * y * (1.0 - y));
+  return n * (amt / 100.0) * 0.14 * bell;
+}
+
+float evalVignetteGain(vec2 uv) {
+  float amount = uOpticsVignette.x;
+  if (abs(amount) < 0.25) return 1.0;
+  float aspect = uPhotoDims.x / max(1.0, uPhotoDims.y);
+  vec2 d = (uv - 0.5) * 2.0;
+  float rRound = clamp(uOpticsVignette.w / 100.0, -1.0, 1.0);
+  float ax = aspect >= 1.0 ? 1.0 + max(0.0, rRound) * (aspect - 1.0) : 1.0;
+  float ay = aspect < 1.0 ? 1.0 + max(0.0, rRound) * (1.0 / aspect - 1.0) : 1.0;
+  vec2 s = abs(d) * vec2(ax, ay);
+  float e = rRound < 0.0 ? 2.0 - rRound * 2.5 : 2.0;
+  float dist = pow(pow(s.x, e) + pow(s.y, e), 1.0 / e) / 1.41421356;
+  float mid = 0.22 + (clamp(uOpticsVignette.y, 0.0, 100.0) / 100.0) * 0.78;
+  float f = 0.08 + (clamp(uOpticsVignette.z, 0.0, 100.0) / 100.0) * 0.72;
+  float mask = smoothstep(max(0.02, mid - f * 0.6), mid + f * 0.75, dist);
+  float a = amount / 100.0;
+  return a < 0.0 ? 1.0 + a * 0.85 * mask : 1.0 + a * 0.55 * mask;
+}
+
 vec3 evalPointDevelop(vec3 c) {
   vec3 col = clamp(c, 0.0, 1.0);
 
@@ -367,6 +540,10 @@ vec3 evalPointDevelop(vec3 c) {
     col = linearToSrgb(lin);
   }
 
+  if (uHasCg == 1) {
+    col = applyColorGrading(col);
+  }
+
   if (uHasLook == 1 && uLookIntensity > 0.001) {
     vec3 lutCoord = (clamp(col, 0.0, 1.0) * (uLookSize - 1.0) + 0.5) / uLookSize;
     vec3 lutCol = texture(uLookTex, lutCoord).rgb;
@@ -396,6 +573,37 @@ vec3 developAtUv(vec2 uv) {
     return vec3(0.04, 0.04, 0.045);
   }
   vec3 src = decodeInputToSrgb(texture(uPhotoTex, suv).rgb);
+
+  // Stage E Step 0.5: Lens Corrections (Radial CA Red-Cyan/Blue-Yellow, Purple/Green Defringe & Lens Vignette)
+  if (abs(uOpticsLens.x) > 0.25 || abs(uOpticsLens.y) > 0.25) {
+    vec2 dc = suv - 0.5;
+    float kR = (uOpticsLens.x / 100.0) * 0.012;
+    float kB = (uOpticsLens.y / 100.0) * 0.012;
+    vec3 rSmp = decodeInputToSrgb(texture(uPhotoTex, clamp(vec2(0.5) + dc * (1.0 + kR), vec2(0.0), vec2(1.0))).rgb);
+    vec3 bSmp = decodeInputToSrgb(texture(uPhotoTex, clamp(vec2(0.5) + dc * (1.0 + kB), vec2(0.0), vec2(1.0))).rgb);
+    src = vec3(rSmp.r, src.g, bSmp.b);
+  }
+  if (uOpticsLens.z > 0.25) {
+    float lC = dot(src, LUMA_W);
+    float lL = dot(decodeInputToSrgb(texture(uPhotoTex, suv - vec2(uTexelSize.x, 0.0)).rgb), LUMA_W);
+    float lR = dot(decodeInputToSrgb(texture(uPhotoTex, suv + vec2(uTexelSize.x, 0.0)).rgb), LUMA_W);
+    float lU = dot(decodeInputToSrgb(texture(uPhotoTex, suv - vec2(0.0, uTexelSize.y)).rgb), LUMA_W);
+    float lD = dot(decodeInputToSrgb(texture(uPhotoTex, suv + vec2(0.0, uTexelSize.y)).rgb), LUMA_W);
+    float lumN = max(max(abs(lC - lL), abs(lC - lR)), max(abs(lC - lU), abs(lC - lD)));
+    float edgeW = smoothstep(0.04, 0.22, lumN);
+    float pEx = min(src.r, src.b) - src.g;
+    float gEx = src.g - max(src.r, src.b);
+    float fringe = max(smoothstep(0.04, 0.28, pEx), smoothstep(0.06, 0.30, gEx) * 0.75);
+    float kill = fringe * edgeW * clamp(uOpticsLens.z / 100.0, 0.0, 1.0);
+    src = mix(src, vec3(lC), kill);
+  }
+  if (abs(uOpticsLens.w) > 0.25) {
+    vec2 dv = (suv - 0.5) * 2.0;
+    float r2 = min(2.0, dot(dv, dv));
+    float gain = max(0.25, 1.0 + (uOpticsLens.w / 100.0) * 0.55 * (r2 * 0.55 + r2 * r2 * 0.22));
+    src = clamp(src * gain, 0.0, 1.0);
+  }
+
   vec3 blurFine = decodeInputToSrgb(uUseSeparableBlur == 1 ? texture(uBlurFineTex, suv).rgb : sampleRing9(suv, 2.0));
   vec3 blurWide = decodeInputToSrgb(uUseSeparableBlur == 1 ? texture(uBlurWideTex, suv).rgb : sampleRing9(suv, 10.0));
   vec3 col = src;
@@ -433,10 +641,15 @@ vec3 developAtUv(vec2 uv) {
     }
   }
 
-  // Step 3: Point Tone + Bradford WB + OKLCh Color + Curves + OKLCh HSL
+  // Step 3: Point Tone + Bradford WB + OKLCh Color + Curves + OKLCh HSL + 3-Way Color Grading + Look LUT
   col = evalPointDevelop(col);
 
-  // Step 4: C7 Presence (Texture + Edge-Aware Clarity) & Edge-Masked Sharpening
+  // Step 3.7: Stage E Local Masks (Point adjustments)
+  if (uMaskCount > 0) {
+    col = applyLocalMasksPoint(col, suv);
+  }
+
+  // Step 4: C7 Presence (Texture + Edge-Aware Clarity + Local Mask Clarity) & Edge-Masked Sharpening
   float yDelta = 0.0;
   float ySrc = dot(src, LUMA_W);
   if (abs(uTexture) > 0.5) {
@@ -445,14 +658,24 @@ vec3 developAtUv(vec2 uv) {
     float clamped = hiFreq / (1.0 + abs(hiFreq) * 4.0);
     yDelta += clamped * (uTexture / 100.0) * 0.55;
   }
-  if (abs(uClarity) > 0.5) {
+  float localClaritySum = 0.0;
+  if (uMaskCount > 0) {
+    float yMaskCur = clamp(dot(col, LUMA_W), 0.0, 1.0);
+    for (int i = 0; i < 4; i++) {
+      if (i >= uMaskCount) break;
+      if (abs(uMaskAdjB[i].w) > 0.5) {
+        localClaritySum += (uMaskAdjB[i].w / 100.0) * evalMaskWeight(i, suv, yMaskCur);
+      }
+    }
+  }
+  if (abs(uClarity) > 0.5 || abs(localClaritySum) > 0.005) {
     float yMid = dot(blurWide, LUMA_W);
     float yCur = dot(col, LUMA_W);
     float midMask = 4.0 * yCur * (1.0 - yCur);
     float detail = ySrc - yMid;
     // Edge-aware halo suppression matching CPU Guided Filter!
     float haloGuard = exp(-(detail * detail) / (2.0 * 0.16 * 0.16));
-    yDelta += detail * haloGuard * (uClarity / 100.0) * 0.72 * midMask;
+    yDelta += detail * haloGuard * ((uClarity / 100.0) + localClaritySum) * 0.72 * midMask;
   }
   if (uSharpenAmount > 0.5) {
     float yShp = uUseSeparableBlur == 1 && abs(uSharpenRadius - 1.2) < 0.6
@@ -465,6 +688,40 @@ vec3 developAtUv(vec2 uv) {
   }
 
   col = clamp(col + vec3(yDelta), 0.0, 1.0);
+
+  // Step 4.5: Stage E Film Halation, Post-Crop Vignette & Organic Film Grain
+  if (uOpticsHalation.x > 0.25) {
+    float thr = clamp(uOpticsHalation.y, 0.5, 0.98);
+    float invSpan = 1.0 / max(0.02, 1.0 - thr);
+    float spread = uOpticsHalation.z * 6.5 * max(0.6, uOpticsGrain.w);
+    vec3 wGlow = uUseSeparableBlur == 1 ? blurWide : sampleRing9(suv, spread);
+    vec3 ringGlow = sampleRing9(suv, spread);
+    vec3 hMix = mix(ringGlow, wGlow, 0.55);
+    float pk = max(hMix.r, max(hMix.g, hMix.b));
+    if (pk > thr) {
+      float ex = (pk - thr) * invSpan;
+      float gVal = ex * ex * (uOpticsHalation.x / 100.0) * 0.65;
+      vec3 lin = srgbToLinear(col) + vec3(gVal * 1.0, gVal * 0.24, gVal * 0.05);
+      col = linearToSrgb(lin);
+    }
+  }
+
+  if (abs(uOpticsVignette.x) > 0.25) {
+    col = clamp(col * evalVignetteGain(suv), 0.0, 1.0);
+  }
+
+  if (uOpticsGrain.x > 0.25) {
+    float yLum = dot(col, LUMA_W);
+    float dg = evalFilmGrain(suv * uPhotoDims, yLum);
+    col = clamp(col + vec3(dg), 0.0, 1.0);
+  }
+
+  // Optional Rubylith Mask Overlay when hovering/inspecting a local mask in UI
+  if (uMaskOverlayIdx >= 0 && uMaskOverlayIdx < uMaskCount) {
+    float ovW = evalMaskWeight(uMaskOverlayIdx, suv, clamp(dot(col, LUMA_W), 0.0, 1.0));
+    col = mix(col, vec3(0.95, 0.16, 0.22), ovW * 0.42);
+  }
+
   return col;
 }
 
@@ -519,6 +776,9 @@ export class PhotoWebGLRenderer {
   private lookTex: WebGLTexture | null = null;
   private uploadedLookSig: string | null = null;
   private uploadedLookSize = 2;
+  private lookTexA: WebGLTexture | null = null;
+  private uploadedLookSigA: string | null = null;
+  private uploadedLookSizeA = 2;
   private blurTemp: BlurTarget | null = null;
   private blurFine: BlurTarget | null = null;
   private blurWide: BlurTarget | null = null;
@@ -571,6 +831,9 @@ export class PhotoWebGLRenderer {
       'uTexture', 'uClarity', 'uDehaze',
       'uSharpenAmount', 'uSharpenRadius', 'uSharpenMasking', 'uDenoiseLuma', 'uDenoiseChroma',
       'uHsl', 'uHasHsl', 'uHasCurves',
+      'uHasCg', 'uCgSh', 'uCgMid', 'uCgHi', 'uCgParams',
+      'uMaskCount', 'uMaskOverlayIdx', 'uMaskMeta', 'uMaskGeom', 'uMaskAdjA', 'uMaskAdjB',
+      'uOpticsGrain', 'uOpticsHalation', 'uOpticsVignette', 'uOpticsLens', 'uPhotoDims',
     ];
     for (const name of uNames) {
       this.uniforms[name] = gl.getUniformLocation(this.program, name);
@@ -585,6 +848,7 @@ export class PhotoWebGLRenderer {
     this.photoTex = this.createTex(gl);
     this.curveTex = this.createTex(gl);
     this.lookTex = this.createLookTex3D(gl);
+    this.lookTexA = this.createLookTex3D(gl);
   }
 
   private createLookTex3D(gl: WebGL2RenderingContext): WebGLTexture | null {
@@ -607,8 +871,10 @@ export class PhotoWebGLRenderer {
     return tex;
   }
 
-  private uploadLookIfNeeded(gl: WebGL2RenderingContext, key: string, lut: CompiledLut3D) {
-    if (!this.lookTex || this.uploadedLookSig === key) return;
+  private uploadLookIfNeeded(gl: WebGL2RenderingContext, key: string, lut: CompiledLut3D, slot: 'main' | 'a' = 'main') {
+    const tex = slot === 'a' ? this.lookTexA : this.lookTex;
+    const prevSig = slot === 'a' ? this.uploadedLookSigA : this.uploadedLookSig;
+    if (!tex || prevSig === key) return;
     const s = lut.size;
     const total = s * s * s;
     const rgba = new Uint8Array(total * 4);
@@ -624,10 +890,15 @@ export class PhotoWebGLRenderer {
       rgba[p4 + 2] = Math.round((b < 0 ? 0 : b > 1 ? 1 : b) * 255);
       rgba[p4 + 3] = 255;
     }
-    gl.bindTexture(gl.TEXTURE_3D, this.lookTex);
+    gl.bindTexture(gl.TEXTURE_3D, tex);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, s, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
-    this.uploadedLookSig = key;
-    this.uploadedLookSize = s;
+    if (slot === 'a') {
+      this.uploadedLookSigA = key;
+      this.uploadedLookSizeA = s;
+    } else {
+      this.uploadedLookSig = key;
+      this.uploadedLookSize = s;
+    }
   }
 
   private createTex(gl: WebGL2RenderingContext): WebGLTexture | null {
@@ -912,27 +1183,30 @@ export class PhotoWebGLRenderer {
     st: PhotoDevelopState,
     inputColorSpace: PhotoInputColorSpace,
     inputLinear: boolean,
-    externalLookLut?: CompiledLut3D | null
+    externalLookLut?: CompiledLut3D | null,
+    lookSlot: 'main' | 'a' = 'main',
+    maskOverlayIdx = -1
   ) {
     this.uploadCurvesIfNeeded(st);
+    const activeTex = lookSlot === 'a' ? this.lookTexA : this.lookTex;
     const resolvedLook = resolvePhotoLookLut(st.look, externalLookLut);
-    if (resolvedLook && this.lookTex) {
-      this.uploadLookIfNeeded(gl, resolvedLook.key, resolvedLook.lut);
+    if (resolvedLook && activeTex) {
+      this.uploadLookIfNeeded(gl, resolvedLook.key, resolvedLook.lut, lookSlot);
       gl.activeTexture(gl.TEXTURE4);
-      gl.bindTexture(gl.TEXTURE_3D, this.lookTex);
+      gl.bindTexture(gl.TEXTURE_3D, activeTex);
       gl.uniform1i(this.uniforms.uLookTex, 4);
       gl.uniform1i(this.uniforms.uHasLook, 1);
       gl.uniform1f(this.uniforms.uLookIntensity, resolvedLook.intensity);
-      gl.uniform1f(this.uniforms.uLookSize, this.uploadedLookSize);
+      gl.uniform1f(this.uniforms.uLookSize, lookSlot === 'a' ? this.uploadedLookSizeA : this.uploadedLookSize);
     } else {
-      if (this.lookTex) {
+      if (activeTex) {
         gl.activeTexture(gl.TEXTURE4);
-        gl.bindTexture(gl.TEXTURE_3D, this.lookTex);
+        gl.bindTexture(gl.TEXTURE_3D, activeTex);
         gl.uniform1i(this.uniforms.uLookTex, 4);
       }
       gl.uniform1i(this.uniforms.uHasLook, 0);
       gl.uniform1f(this.uniforms.uLookIntensity, 0);
-      gl.uniform1f(this.uniforms.uLookSize, this.uploadedLookSize);
+      gl.uniform1f(this.uniforms.uLookSize, lookSlot === 'a' ? this.uploadedLookSizeA : this.uploadedLookSize);
     }
     const inMat = getInputToLinearSrgbMatrix(inputColorSpace);
     const inTransfer = inputLinear ? 1 : inputColorSpace === 'adobe_rgb' ? 2 : 0;
@@ -982,6 +1256,64 @@ export class PhotoWebGLRenderer {
     gl.uniform4fv(this.uniforms.uHsl, hslFlat);
     gl.uniform1i(this.uniforms.uHasHsl, anyHsl);
     gl.uniform1i(this.uniforms.uHasCurves, 1);
+
+    // Stage E: 3-Way Color Grading uniforms
+    const cg = prepareColorGrading(st.colorGrading);
+    if (cg) {
+      gl.uniform1i(this.uniforms.uHasCg, 1);
+      gl.uniform4f(this.uniforms.uCgSh, cg.shR, cg.shG, cg.shB, cg.shLum);
+      gl.uniform4f(this.uniforms.uCgMid, cg.midR, cg.midG, cg.midB, cg.midLum);
+      gl.uniform4f(this.uniforms.uCgHi, cg.hiR, cg.hiG, cg.hiB, cg.hiLum);
+      gl.uniform2f(this.uniforms.uCgParams, cg.pivot, cg.blendWidth);
+    } else {
+      gl.uniform1i(this.uniforms.uHasCg, 0);
+    }
+
+    // Stage E: Local Masks uniforms (up to 4)
+    const activeMasks: PhotoLocalMask[] = (st.masks ?? []).slice(0, MAX_PHOTO_MASKS);
+    const metaFlat = new Float32Array(16);
+    const geomFlat = new Float32Array(16);
+    const adjAFlat = new Float32Array(16);
+    const adjBFlat = new Float32Array(16);
+    for (let i = 0; i < activeMasks.length; i++) {
+      const m = activeMasks[i];
+      const o4 = i * 4;
+      const kindCode = m.kind === 'radial' ? 1 : m.kind === 'luma' ? 2 : 0;
+      metaFlat[o4] = kindCode;
+      metaFlat[o4 + 1] = m.invert ? 1 : 0;
+      metaFlat[o4 + 2] = m.enabled ? m.opacity / 100 : 0;
+      metaFlat[o4 + 3] = m.kind === 'luma' ? m.lumaFeather : m.feather / 100;
+      if (m.kind === 'linear') {
+        geomFlat[o4] = m.x1; geomFlat[o4 + 1] = m.y1; geomFlat[o4 + 2] = m.x2; geomFlat[o4 + 3] = m.y2;
+      } else if (m.kind === 'radial') {
+        geomFlat[o4] = m.cx; geomFlat[o4 + 1] = m.cy; geomFlat[o4 + 2] = m.rx; geomFlat[o4 + 3] = m.ry;
+      } else {
+        geomFlat[o4] = m.lumaMin; geomFlat[o4 + 1] = m.lumaMax; geomFlat[o4 + 2] = 0; geomFlat[o4 + 3] = 0;
+      }
+      adjAFlat[o4] = Math.abs(m.exposure) > 0.002 ? Math.pow(2, m.exposure) : 1;
+      adjAFlat[o4 + 1] = m.contrast;
+      adjAFlat[o4 + 2] = m.highlights;
+      adjAFlat[o4 + 3] = m.shadows;
+      adjBFlat[o4] = m.temp;
+      adjBFlat[o4 + 1] = m.tint;
+      adjBFlat[o4 + 2] = m.saturation;
+      adjBFlat[o4 + 3] = m.clarity;
+    }
+    gl.uniform1i(this.uniforms.uMaskCount, activeMasks.length);
+    gl.uniform1i(this.uniforms.uMaskOverlayIdx, maskOverlayIdx);
+    gl.uniform4fv(this.uniforms.uMaskMeta, metaFlat);
+    gl.uniform4fv(this.uniforms.uMaskGeom, geomFlat);
+    gl.uniform4fv(this.uniforms.uMaskAdjA, adjAFlat);
+    gl.uniform4fv(this.uniforms.uMaskAdjB, adjBFlat);
+
+    // Stage E: Optics, Grain, Halation, Vignette & Lens Corrections
+    const opt = st.optics ?? DEFAULT_PHOTO_OPTICS;
+    const resScale = Math.max(0.6, Math.min(3.0, Math.max(this.photoW, this.photoH) / 1400));
+    gl.uniform4f(this.uniforms.uOpticsGrain, opt.grainAmount, opt.grainSize, opt.grainRoughness, resScale);
+    gl.uniform4f(this.uniforms.uOpticsHalation, opt.halationAmount, opt.halationThreshold, opt.halationSpread, 0);
+    gl.uniform4f(this.uniforms.uOpticsVignette, opt.vignetteAmount, opt.vignetteMidpoint, opt.vignetteFeather, opt.vignetteRoundness);
+    gl.uniform4f(this.uniforms.uOpticsLens, opt.caRedCyan, opt.caBlueYellow, opt.defringeAmount, opt.lensVignette);
+    gl.uniform2f(this.uniforms.uPhotoDims, Math.max(1, this.photoW), Math.max(1, this.photoH));
   }
 
   render(params: {
@@ -997,6 +1329,10 @@ export class PhotoWebGLRenderer {
     develop: PhotoDevelopState;
     compareDevelopA?: PhotoDevelopState | null;
     lookLut?: CompiledLut3D | null;
+    /** Optional independent `.cube` LUT for Snapshot A during split-view A/B comparison */
+    lookLutA?: CompiledLut3D | null;
+    /** Optional active mask index (0..3) to draw rubylith mask overlay on canvas */
+    maskOverlayIdx?: number;
     compareMode: PhotoCompareMode;
     splitPos: number;
     bypassOriginal?: boolean;
@@ -1007,13 +1343,19 @@ export class PhotoWebGLRenderer {
     const inputColorSpace: PhotoInputColorSpace = params.raw16Override?.inputColorSpace ?? 'srgb';
     const inputLinear = Boolean(params.raw16Override?.inputLinear);
 
-    const needSpatial =
-      Math.abs(params.develop.texture) > 0.5 ||
-      Math.abs(params.develop.clarity) > 0.5 ||
-      Math.abs(params.develop.dehaze) > 0.5 ||
-      params.develop.sharpenAmount > 0.5 ||
-      params.develop.denoiseLuma > 0.5 ||
-      params.develop.denoiseChroma > 0.5;
+    const checkSpatial = (d?: PhotoDevelopState | null) =>
+      Boolean(
+        d &&
+          (Math.abs(d.texture) > 0.5 ||
+            Math.abs(d.clarity) > 0.5 ||
+            Math.abs(d.dehaze) > 0.5 ||
+            d.sharpenAmount > 0.5 ||
+            d.denoiseLuma > 0.5 ||
+            d.denoiseChroma > 0.5 ||
+            hasActiveMaskClarity(d.masks) ||
+            (d.optics?.halationAmount ?? 0) > 0.25)
+      );
+    const needSpatial = checkSpatial(params.develop) || checkSpatial(params.compareDevelopA);
     if (needSpatial) {
       this.ensureBlurPyramids(gl);
     }
@@ -1062,12 +1404,20 @@ export class PhotoWebGLRenderer {
 
       gl.scissor(0, 0, splitPx, targetH);
       gl.uniform1i(this.uniforms.uCompareMode, 0);
-      this.bindDevelopUniforms(gl, params.compareDevelopA, inputColorSpace, inputLinear, params.lookLut);
+      this.bindDevelopUniforms(
+        gl,
+        params.compareDevelopA,
+        inputColorSpace,
+        inputLinear,
+        params.lookLutA ?? params.lookLut,
+        'a',
+        -1
+      );
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       gl.scissor(splitPx, 0, targetW - splitPx, targetH);
       gl.uniform1i(this.uniforms.uCompareMode, 0);
-      this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut);
+      this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut, 'main', params.maskOverlayIdx ?? -1);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
       gl.disable(gl.SCISSOR_TEST);
@@ -1084,7 +1434,7 @@ export class PhotoWebGLRenderer {
 
     gl.uniform1i(this.uniforms.uCompareMode, modeInt);
     gl.uniform1f(this.uniforms.uSplitPos, params.splitPos);
-    this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut);
+    this.bindDevelopUniforms(gl, params.develop, inputColorSpace, inputLinear, params.lookLut, 'main', params.maskOverlayIdx ?? -1);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -1094,6 +1444,7 @@ export class PhotoWebGLRenderer {
     if (this.photoTex) this.gl.deleteTexture(this.photoTex);
     if (this.curveTex) this.gl.deleteTexture(this.curveTex);
     if (this.lookTex) this.gl.deleteTexture(this.lookTex);
+    if (this.lookTexA) this.gl.deleteTexture(this.lookTexA);
     if (this.program) this.gl.deleteProgram(this.program);
     if (this.blurProgram) this.gl.deleteProgram(this.blurProgram);
     this.gl = null;

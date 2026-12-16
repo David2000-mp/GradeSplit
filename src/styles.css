@@ -5487,3 +5487,152 @@ input[type='range']::-webkit-slider-thumb:hover {
   font-size: 10px;
   line-height: 1.35;
 }
+
+/* Stage E: Live Look Thumbnails, 3-Way Color Grading Wheels, Local Masks & Canvas Handles */
+.ps-look-thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  max-height: 215px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ps-look-thumb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.ps-look-thumb-card:hover {
+  border-color: rgba(255, 200, 40, 0.5);
+  background: rgba(255, 200, 40, 0.06);
+  color: var(--text-primary);
+}
+
+.ps-look-thumb-card.active {
+  border-color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.12);
+  color: var(--text-primary);
+}
+
+.ps-look-thumb-card img,
+.ps-look-thumb-ph {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+  border-radius: 3px;
+  background: #101216;
+  display: block;
+}
+
+.ps-look-thumb-card span {
+  font-size: 9.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-cg-wheels-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ps-cg-wheel-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ps-cg-wheel-head {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  color: var(--text-primary);
+}
+
+.ps-cg-wheel-val {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.ps-cg-wheel-ring {
+  position: relative;
+  border-radius: 50%;
+  padding: 2px;
+  background: conic-gradient(from 90deg, #ff4d4d, #ffd84d, #4dff88, #4de8ff, #5c7cff, #ff4de8, #ff4d4d);
+}
+
+.ps-cg-wheel-ring svg {
+  border-radius: 50%;
+  width: 100%;
+  height: 100%;
+}
+
+.ps-mask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.ps-mask-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+}
+
+.ps-mask-row.active {
+  border-color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.1);
+}
+
+.ps-mask-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-canvas-stage-inner {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.ps-mask-canvas-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}

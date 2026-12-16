@@ -16,6 +16,20 @@ import type { SixColorHueMap } from '../components/HueVectorsMini';
 export type PhotoInputColorSpace = 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
 export type Mat3x3 = [number, number, number, number, number, number, number, number, number];
 
+/** Signed extended sRGB -> linear (preserves negative wide-gamut excursions cleanly) */
+export function signedSrgbToLinear(c: number): number {
+  const s = c < 0 ? -1 : 1;
+  const a = c < 0 ? -c : c;
+  return s * (a <= 0.04045 ? a / 12.92 : Math.pow((a + 0.055) / 1.055, 2.4));
+}
+
+/** Signed extended linear -> sRGB (preserves negative wide-gamut excursions cleanly) */
+export function signedLinearToSrgb(c: number): number {
+  const s = c < 0 ? -1 : 1;
+  const a = c < 0 ? -c : c;
+  return s * (a <= 0.0031308 ? a * 12.92 : 1.055 * Math.pow(a, 1 / 2.4) - 0.055);
+}
+
 const IDENTITY_MAT3: Mat3x3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
 // ---------------------------------------------------------------------------

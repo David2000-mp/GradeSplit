@@ -37,9 +37,13 @@ export interface PhotoAttributeSelection {
   light: boolean; // exposure, contrast, highlights, shadows, whites, blacks
   color: boolean; // temp, tint, vibrance, saturation
   presence: boolean; // texture, clarity, dehaze
+  look?: boolean; // Film Engine / .cube LUT look
   curves: boolean; // rgbCurves
   hsl: boolean; // 6-color HSL
+  colorGrading?: boolean; // 3-way Shadows/Midtones/Highlights color grading
+  masks?: boolean; // Local non-destructive masks
   detail: boolean; // sharpen + denoise
+  optics?: boolean; // Grain, Halation, Vignette & Lens CA
 }
 
 export const DEFAULT_PHOTO_ATTR_SELECTION: PhotoAttributeSelection = {
@@ -47,9 +51,13 @@ export const DEFAULT_PHOTO_ATTR_SELECTION: PhotoAttributeSelection = {
   light: true,
   color: true,
   presence: true,
+  look: true,
   curves: true,
   hsl: true,
+  colorGrading: true,
+  masks: true,
   detail: true,
+  optics: true,
 };
 
 export interface PhotoClipboardPacket {
@@ -479,11 +487,20 @@ export function applyPhotoClipboardSelective(
     next.clarity = src.clarity;
     next.dehaze = src.dehaze;
   }
+  if (sel.look !== false) {
+    next.look = clonePhotoDevelop(src).look;
+  }
   if (sel.curves) {
     next.rgbCurves = clonePhotoDevelop(src).rgbCurves;
   }
   if (sel.hsl) {
     next.hsl = clonePhotoDevelop(src).hsl;
+  }
+  if (sel.colorGrading !== false) {
+    next.colorGrading = clonePhotoDevelop(src).colorGrading;
+  }
+  if (sel.masks !== false) {
+    next.masks = clonePhotoDevelop(src).masks;
   }
   if (sel.detail) {
     next.sharpenAmount = src.sharpenAmount;
@@ -491,6 +508,9 @@ export function applyPhotoClipboardSelective(
     next.sharpenMasking = src.sharpenMasking;
     next.denoiseLuma = src.denoiseLuma;
     next.denoiseChroma = src.denoiseChroma;
+  }
+  if (sel.optics !== false) {
+    next.optics = clonePhotoDevelop(src).optics;
   }
   return next;
 }
