@@ -1206,6 +1206,28 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     };
   }, [activeLook.kind, activeLook.cubePath]);
 
+  const ensureCubeLutLoaded = useCallback(async (look?: PhotoLookState | null): Promise<CompiledLut3D | null> => {
+    if (!look || look.kind !== 'cube') return null;
+    const key = look.cubePath || look.cubeName || '';
+    if (!key) return null;
+    const cached = cubeLutsByKeyRef.current.get(key);
+    if (cached) return cached.lut;
+    if (!look.cubePath || !window.electronAPI?.readLutTextByPath) return null;
+    try {
+      const res = await window.electronAPI.readLutTextByPath(look.cubePath);
+      if (!res?.content) return null;
+      const audited = parseAndAuditPhotoCubeLut(res.content, { name: res.name, relPath: res.filePath });
+      cubeLutsByKeyRef.current.set(look.cubePath, {
+        lut: audited.lut,
+        warning: audited.warningMessage,
+      });
+      setCubeLutVersion((v) => v + 1);
+      return audited.lut;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const updateLook = useCallback(
     (patch: Partial<PhotoLookState>, label?: string) => {
       if (label) nextHistoryLabelRef.current = { label };
@@ -1596,13 +1618,14 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             if (raw?.buffer) origBytes = raw.buffer;
           }
           setExportPct(35);
+          const singleLookLut = activeCubeEntry?.lut ?? (await ensureCubeLutLoaded(activeDevelop.look));
           const result = await exportDevelopedPhotoBytes({
             still: activePhoto,
             develop: activeDevelop,
             settings,
             originalFileBytes: origBytes,
             rgb16Input: rawFullInput,
-            lookLut: activeCubeEntry?.lut ?? null,
+            lookLut: singleLookLut,
             onProgress: (p) => setExportPct(Math.round(35 + p * 0.55)),
           });
           setExportPct(92);
@@ -1686,8 +1709,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               const raw = await window.electronAPI.readFileByPath(ph.filePath);
               if (raw?.buffer) origBytes = raw.buffer;
             }
-            const batchCubeKey = dev.look?.kind === 'cube' ? (dev.look.cubePath || dev.look.cubeName || '') : '';
-            const batchLookLut = batchCubeKey ? cubeLutsByKeyRef.current.get(batchCubeKey)?.lut ?? null : null;
+            const batchLookLut = await ensureCubeLutLoaded(dev.look);
             const res = await exportDevelopedPhotoBytes({
               still: ph,
               develop: dev,
@@ -1729,7 +1751,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         setExportProgressText('');
       }
     },
-    [activeCubeEntry, activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, exportModalMode, onNotify]
+    [activeCubeEntry, activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, ensureCubeLutLoaded, exportModalMode, onNotify]
   );
 
   const updateSplitFromClientX = useCallback((clientX: number) => {
