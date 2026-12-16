@@ -11,6 +11,7 @@ import {
   DevelopPhotoOutput,
   PhotoColorSpace,
   PhotoDevelopState,
+  PhotoInputColorSpace,
 } from './photoDevelopEngine';
 import type { PhotoTileWorkerRequest, PhotoTileWorkerResponse } from './photoTileWorker';
 
@@ -23,7 +24,7 @@ export function computeTileOverlapPad(width: number, height: number, st: PhotoDe
   if (st.denoiseLuma > 0.5) maxRad = Math.max(maxRad, Math.round(3.5 * resScale));
   if (st.sharpenAmount > 0.5) maxRad = Math.max(maxRad, Math.round(st.sharpenRadius * resScale));
   if (Math.abs(st.texture) > 0.5) maxRad = Math.max(maxRad, Math.round(2 * resScale));
-  return maxRad > 0 ? Math.min(64, maxRad * 2 + 4) : 0;
+  return maxRad > 0 ? Math.min(84, maxRad * 2 + 8) : 0;
 }
 
 export async function developPhotoTiledParallel(params: {
@@ -33,6 +34,8 @@ export async function developPhotoTiledParallel(params: {
   height: number;
   develop: PhotoDevelopState;
   colorSpace?: PhotoColorSpace;
+  inputColorSpace?: PhotoInputColorSpace;
+  inputLinear?: boolean;
   include16BitRgb?: boolean;
   onTileProgress?: (pct: number) => void;
 }): Promise<DevelopPhotoOutput> {
@@ -43,6 +46,8 @@ export async function developPhotoTiledParallel(params: {
     height,
     develop,
     colorSpace = 'srgb',
+    inputColorSpace = 'srgb',
+    inputLinear = false,
     include16BitRgb = false,
     onTileProgress,
   } = params;
@@ -53,7 +58,17 @@ export async function developPhotoTiledParallel(params: {
     width * height >= 400_000; // Only spawn workers for >= 0.4 MP images
 
   if (!canUseWorkers) {
-    const out = developPhotoBuffer({ rgba, rgb16, width, height, develop, colorSpace, include16BitRgb });
+    const out = developPhotoBuffer({
+      rgba,
+      rgb16,
+      width,
+      height,
+      develop,
+      colorSpace,
+      inputColorSpace,
+      inputLinear,
+      include16BitRgb,
+    });
     onTileProgress?.(100);
     return out;
   }
@@ -111,6 +126,8 @@ export async function developPhotoTiledParallel(params: {
         rgb16: tileRgb16Buf,
         develop,
         colorSpace,
+        inputColorSpace,
+        inputLinear,
         include16BitRgb,
         refMaxEdge: Math.max(width, height),
       };
@@ -138,7 +155,17 @@ export async function developPhotoTiledParallel(params: {
     return { width, height, rgba8: rgba8Out, rgb16: rgb16Out };
   } catch {
     // Graceful fallback if worker instantiation fails in restricted environments
-    const out = developPhotoBuffer({ rgba, rgb16, width, height, develop, colorSpace, include16BitRgb });
+    const out = developPhotoBuffer({
+      rgba,
+      rgb16,
+      width,
+      height,
+      develop,
+      colorSpace,
+      inputColorSpace,
+      inputLinear,
+      include16BitRgb,
+    });
     onTileProgress?.(100);
     return out;
   } finally {

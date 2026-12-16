@@ -273,7 +273,13 @@ export async function exportDevelopedPhotoBytes(params: {
   develop: PhotoDevelopState;
   settings: PhotoExportSettings;
   originalFileBytes?: Uint8Array | null;
-  rgb16Input?: { rgb16: Uint16Array; width: number; height: number } | null;
+  rgb16Input?: {
+    rgb16: Uint16Array;
+    width: number;
+    height: number;
+    inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+    inputLinear?: boolean;
+  } | null;
   onProgress?: (pct: number) => void;
 }): Promise<{
   bytes: Uint8Array;
@@ -298,12 +304,19 @@ export async function exportDevelopedPhotoBytes(params: {
   let rawDeveloped;
 
   if (activeRgb16) {
+    const inSpace =
+      ('inputColorSpace' in activeRgb16 && activeRgb16.inputColorSpace) ||
+      develop.raw?.outputSpace ||
+      'srgb';
+    const inLin = 'inputLinear' in activeRgb16 ? Boolean(activeRgb16.inputLinear) : false;
     rawDeveloped = await developPhotoTiledParallel({
       rgb16: activeRgb16.rgb16,
       width: srcW,
       height: srcH,
       develop,
       colorSpace: settings.colorSpace,
+      inputColorSpace: inSpace,
+      inputLinear: inLin,
       include16BitRgb: settings.format === 'tiff16',
       onTileProgress: onProgress,
     });

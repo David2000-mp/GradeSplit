@@ -269,7 +269,18 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [rawDecodeMsByPhotoId, setRawDecodeMsByPhotoId] = useState<Record<string, number>>({});
   const [rawBufferVersion, setRawBufferVersion] = useState(0);
   const rawBufferCacheRef = useRef<
-    Map<string, { rgb16: Uint16Array; width: number; height: number; key: string; qualityMode: 'fast' | 'full' }>
+    Map<
+      string,
+      {
+        rgb16: Uint16Array;
+        width: number;
+        height: number;
+        key: string;
+        qualityMode: 'fast' | 'full';
+        inputColorSpace: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+        inputLinear: boolean;
+      }
+    >
   >(new Map());
   const rawReqSeqRef = useRef(0);
 
@@ -393,6 +404,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     const effectiveParams: RawDevelopParams = {
       ...activeRawParams,
       qualityMode: rawViewMode === 'full' ? 'full' : 'fast',
+      linearOutput: true,
     };
     const cacheKey = `${activePhoto.id}|${JSON.stringify(effectiveParams)}`;
     const existing = rawBufferCacheRef.current.get(activePhoto.id);
@@ -422,6 +434,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             height: res.height,
             key: cacheKey,
             qualityMode: effectiveParams.qualityMode,
+            inputColorSpace: res.inputColorSpace ?? effectiveParams.outputSpace ?? 'srgb',
+            inputLinear: res.inputLinear ?? true,
           });
           if (res.meta) {
             setRawMetaByPhotoId((prev) => ({ ...prev, [activePhoto.id]: res.meta! }));
@@ -468,6 +482,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         const params: RawDevelopParams = {
           ...cloneRawDevelopParams(nbDev.raw),
           qualityMode: 'fast',
+          linearOutput: true,
         };
         const cacheKey = `${nb.id}|${JSON.stringify(params)}`;
         const existing = rawBufferCacheRef.current.get(nb.id);
@@ -492,6 +507,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               height: res.height,
               key: cacheKey,
               qualityMode: 'fast',
+              inputColorSpace: res.inputColorSpace ?? params.outputSpace ?? 'srgb',
+              inputLinear: res.inputLinear ?? true,
             });
             if (res.meta) {
               setRawMetaByPhotoId((prev) => ({ ...prev, [nb.id]: res.meta! }));
@@ -1188,6 +1205,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         width: rawOverride.width,
         height: rawOverride.height,
         develop: holdOriginal ? DEFAULT_PHOTO_DEVELOP : effectivePreviewDevelop,
+        inputColorSpace: rawOverride.inputColorSpace,
+        inputLinear: rawOverride.inputLinear,
       });
       if (canvas.width !== rawOverride.width || canvas.height !== rawOverride.height) {
         canvas.width = rawOverride.width;
@@ -1363,18 +1382,31 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
       try {
         if (exportModalMode === 'single') {
           if (!activePhoto) return;
-          let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
+          let rawFullInput: {
+            rgb16: Uint16Array;
+            width: number;
+            height: number;
+            inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+            inputLinear?: boolean;
+          } | null = null;
           if (activePhoto.isRaw && activePhoto.filePath && window.electronAPI?.rawDevelopFile) {
             const cached = rawBufferCacheRef.current.get(activePhoto.id);
             const fullParams: RawDevelopParams = {
               ...cloneRawDevelopParams(activeDevelop.raw),
               qualityMode: 'full',
+              linearOutput: true,
             };
             const fullKey = `${activePhoto.id}|${JSON.stringify(fullParams)}`;
             if (cached && cached.key === fullKey && cached.qualityMode === 'full') {
-              rawFullInput = { rgb16: cached.rgb16, width: cached.width, height: cached.height };
+              rawFullInput = {
+                rgb16: cached.rgb16,
+                width: cached.width,
+                height: cached.height,
+                inputColorSpace: cached.inputColorSpace,
+                inputLinear: cached.inputLinear,
+              };
             } else {
-              setExportProgressText(`Decodificando RAW 16-bit a resolución nativa (${activePhoto.name})…`);
+              setExportProgressText(`Decodificando RAW 16-bit lineal a resolución nativa (${activePhoto.name})…`);
               setExportPct(20);
               const devRes = await window.electronAPI.rawDevelopFile({
                 filePath: activePhoto.filePath,
@@ -1387,6 +1419,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 rgb16: bytesToRgb16(devRes.rgb16Bytes),
                 width: devRes.width,
                 height: devRes.height,
+                inputColorSpace: devRes.inputColorSpace ?? fullParams.outputSpace ?? 'srgb',
+                inputLinear: devRes.inputLinear ?? true,
               };
             }
           }
@@ -1455,11 +1489,18 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             setExportProgressText(`Revelando ${i + 1}/${targets.length}: ${ph.name}…`);
             setExportPct(Math.round(((i + 0.5) / targets.length) * 90));
             const dev = developByPhotoId[ph.id] ?? DEFAULT_PHOTO_DEVELOP;
-            let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
+            let rawFullInput: {
+              rgb16: Uint16Array;
+              width: number;
+              height: number;
+              inputColorSpace?: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
+              inputLinear?: boolean;
+            } | null = null;
             if (ph.isRaw && ph.filePath && window.electronAPI?.rawDevelopFile) {
               const fullParams: RawDevelopParams = {
                 ...cloneRawDevelopParams(dev.raw),
                 qualityMode: 'full',
+                linearOutput: true,
               };
               const devRes = await window.electronAPI.rawDevelopFile({
                 filePath: ph.filePath,
@@ -1470,6 +1511,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                   rgb16: bytesToRgb16(devRes.rgb16Bytes),
                   width: devRes.width,
                   height: devRes.height,
+                  inputColorSpace: devRes.inputColorSpace ?? fullParams.outputSpace ?? 'srgb',
+                  inputLinear: devRes.inputLinear ?? true,
                 };
               }
             }

@@ -8,6 +8,7 @@ import {
   developPhotoBuffer,
   PhotoColorSpace,
   PhotoDevelopState,
+  PhotoInputColorSpace,
 } from './photoDevelopEngine';
 
 export interface PhotoTileWorkerRequest {
@@ -20,6 +21,8 @@ export interface PhotoTileWorkerRequest {
   rgb16?: ArrayBuffer;
   develop: PhotoDevelopState;
   colorSpace: PhotoColorSpace;
+  inputColorSpace?: PhotoInputColorSpace;
+  inputLinear?: boolean;
   include16BitRgb: boolean;
   refMaxEdge: number;
 }
@@ -43,6 +46,8 @@ self.onmessage = (ev: MessageEvent<PhotoTileWorkerRequest>) => {
     height: req.tileHeight,
     develop: req.develop,
     colorSpace: req.colorSpace,
+    inputColorSpace: req.inputColorSpace,
+    inputLinear: req.inputLinear,
     include16BitRgb: req.include16BitRgb,
     refMaxEdge: req.refMaxEdge,
   });

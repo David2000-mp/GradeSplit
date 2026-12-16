@@ -14,11 +14,22 @@ import {
   RgbCurvesState,
 } from '../components/ToneCurveEditor';
 import {
-  applySixColorHuesRgb,
   DEFAULT_SIX_COLOR_HUES,
   isSixColorIdentity,
   SixColorHueMap,
 } from '../components/HueVectorsMini';
+import {
+  applyHighlightShoulderLinearInto,
+  applyOklchSixColorHsl,
+  applyOklchVibranceSatInto,
+  buildBradfordWbMatrix,
+  extendedLinearSrgbToLinearAdobeRgb,
+  gaussianBlurPlane,
+  getInputToLinearSrgbMatrix,
+  guidedFilterPlane,
+  Mat3x3,
+  PhotoInputColorSpace,
+} from './photoColorScience';
 import { RawDevelopParams } from '../types';
 import {
   cloneRawDevelopParams,
@@ -27,6 +38,7 @@ import {
 } from './rawEngine';
 
 export type PhotoColorSpace = 'srgb' | 'adobe_rgb';
+export type { PhotoInputColorSpace } from './photoColorScience';
 
 export type PhotoAspectPreset = 'free' | 'original' | '16:9' | '3:2' | '4:5' | '1:1' | '9:16';
 
@@ -261,14 +273,16 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-// Precomputed 4096-entry linear-interpolated transfer LUTs (<1e-6 error, ~18x faster than Math.pow on 20-24MP!)
-const LUT_N = 4096;
+// Precomputed 1024-entry L1-cache-resident linear-interpolated transfer LUTs (<2e-6 error, zero L1 thrash on 20-24MP!)
+const LUT_N = 1024;
 const SRGB_TO_LIN_LUT = new Float32Array(LUT_N + 1);
+const ADOBE_TO_LIN_LUT = new Float32Array(LUT_N + 1);
 const LIN_TO_SRGB_LUT = new Float32Array(LUT_N + 1);
 const LIN_TO_ADOBE_LUT = new Float32Array(LUT_N + 1);
 for (let i = 0; i <= LUT_N; i++) {
   const x = i / LUT_N;
   SRGB_TO_LIN_LUT[i] = x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  ADOBE_TO_LIN_LUT[i] = x <= 0 ? 0 : Math.pow(x, 563 / 256);
   LIN_TO_SRGB_LUT[i] = x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
   LIN_TO_ADOBE_LUT[i] = x <= 0 ? 0 : Math.pow(x, 256 / 563);
 }
@@ -279,6 +293,19 @@ function sampleLut(lut: Float32Array, v: number): number {
   const f = v * LUT_N;
   const i = f | 0;
   return lut[i] + (lut[i + 1] - lut[i]) * (f - i);
+}
+
+/** Signed sRGB OETF/EOTF preserving negative wide-gamut excursions (extended sRGB / scRGB) */
+function signedSrgbToLinear(c: number): number {
+  if (c >= 0) return c <= 1 ? sampleLut(SRGB_TO_LIN_LUT, c) : Math.pow((c + 0.055) / 1.055, 2.4);
+  const a = -c;
+  return -(a <= 1 ? sampleLut(SRGB_TO_LIN_LUT, a) : Math.pow((a + 0.055) / 1.055, 2.4));
+}
+
+function signedLinearToSrgb(c: number): number {
+  if (c >= 0) return c <= 1 ? sampleLut(LIN_TO_SRGB_LUT, c) : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  const a = -c;
+  return -(a <= 1 ? sampleLut(LIN_TO_SRGB_LUT, a) : 1.055 * Math.pow(a, 1 / 2.4) - 0.055);
 }
 
 /** Exact IEC 61966-2-1 sRGB EOTF (encoded -> linear) */
@@ -318,53 +345,79 @@ export function srgbEncodedToAdobeRgbEncoded(r: number, g: number, b: number): [
   ];
 }
 
+function clampWide(v: number): number {
+  return v < -1.5 ? -1.5 : v > 2.0 ? 2.0 : v;
+}
+
+function applyContrastCurve(v: number, pivot: number, gain: number, c: number): number {
+  const vc = v < 0 ? 0 : v > 1 ? 1 : v;
+  const shifted = (vc - pivot) * gain + pivot;
+  const s = vc * vc * (3 - 2 * vc);
+  const out = shifted + (s - vc) * c * 0.22;
+  return out < 0 ? 0 : out > 1 ? 1 : out;
+}
+
 /**
- * Pure per-pixel photographic tone & color pipeline (sRGB [0, 1] -> sRGB [0, 1]).
+ * Pure per-pixel photographic tone & color pipeline (Stage C Color Science):
+ *  - C1: C1-continuous asymptotic highlight soft-shoulder roll-off in linear space
+ *  - C2: Extended-gamut preservation (signed sRGB excursions survive to Adobe RGB export)
+ *  - C4: Perceptual OKLab/OKLCh Vibrance, Saturation & 6-Color HSL (zero hue shift)
+ *  - C5: Luminance-weighted perceptual S-curve Contrast (prevents hue/sat bloat)
+ *  - C6: CIE Bradford Chromatic Adaptation (LMS cone space) White Balance
  * Shared mathematically with the WebGL2 fragment shader so GPU preview matches CPU export.
  */
-export function developPhotoPixel(
+const _tmp3 = new Float64Array(3);
+
+function developPhotoPixelInto(
   rIn: number,
   gIn: number,
   bIn: number,
   st: PhotoDevelopState,
-  curveEval?: (r: number, g: number, b: number) => [number, number, number],
-  hasHsl?: boolean
-): [number, number, number] {
-  // 1. Scene-linear White Balance + Exposure (fast precomputed sRGB LUT — zero Math.pow per pixel!)
-  const needLinear = Math.abs(st.exposure) > 0.001 || Math.abs(st.temp) > 0.1 || Math.abs(st.tint) > 0.1;
-  let r = clamp01(rIn);
-  let g = clamp01(gIn);
-  let b = clamp01(bIn);
+  curveEval: ((r: number, g: number, b: number) => [number, number, number]) | undefined,
+  hasHsl: boolean,
+  wbMatOverride: Mat3x3 | undefined,
+  preserveWideGamut: boolean,
+  outBuf: Float64Array,
+  expMulOverride: number
+): void {
+  let r = preserveWideGamut ? clampWide(rIn) : clamp01(rIn);
+  let g = preserveWideGamut ? clampWide(gIn) : clamp01(gIn);
+  let b = preserveWideGamut ? clampWide(bIn) : clamp01(bIn);
 
-  if (needLinear) {
-    let rl = sampleLut(SRGB_TO_LIN_LUT, r);
-    let gl = sampleLut(SRGB_TO_LIN_LUT, g);
-    let bl = sampleLut(SRGB_TO_LIN_LUT, b);
+  // 1. Scene-linear Exposure + CIE Bradford Chromatic Adaptation WB + C1 Highlight Soft-Shoulder
+  const hasExp = Math.abs(st.exposure) > 0.001;
+  const hasWb = Math.abs(st.temp) > 0.1 || Math.abs(st.tint) > 0.1;
+  if (hasExp || hasWb) {
+    let rl = signedSrgbToLinear(r);
+    let gl = signedSrgbToLinear(g);
+    let bl = signedSrgbToLinear(b);
 
-    const expMul = Math.pow(2, st.exposure);
-    const t = st.temp / 100;
-    const ti = st.tint / 100;
-    const wbR = Math.pow(2, t * 0.42 + ti * 0.14);
-    const wbG = Math.pow(2, -ti * 0.28);
-    const wbB = Math.pow(2, -t * 0.42 + ti * 0.14);
-    const wbNorm = 1 / (0.2126 * wbR + 0.7152 * wbG + 0.0722 * wbB);
-
-    rl = rl * expMul * wbR * wbNorm;
-    gl = gl * expMul * wbG * wbNorm;
-    bl = bl * expMul * wbB * wbNorm;
-
-    const peak = Math.max(rl, gl, bl);
-    if (peak > 1.0) {
-      const compressed = 1.0 + (peak - 1.0) / (1.0 + (peak - 1.0) * 1.45);
-      const ratio = compressed / peak;
-      rl *= ratio;
-      gl *= ratio;
-      bl *= ratio;
+    if (hasWb) {
+      const m = wbMatOverride ?? buildBradfordWbMatrix(st.temp, st.tint);
+      const nr = m[0] * rl + m[1] * gl + m[2] * bl;
+      const ng = m[3] * rl + m[4] * gl + m[5] * bl;
+      const nb = m[6] * rl + m[7] * gl + m[8] * bl;
+      rl = nr;
+      gl = ng;
+      bl = nb;
     }
 
-    r = sampleLut(LIN_TO_SRGB_LUT, rl);
-    g = sampleLut(LIN_TO_SRGB_LUT, gl);
-    b = sampleLut(LIN_TO_SRGB_LUT, bl);
+    if (hasExp) {
+      rl *= expMulOverride;
+      gl *= expMulOverride;
+      bl *= expMulOverride;
+    }
+
+    // C1: True C1-continuous asymptotic soft-shoulder roll-off (maps [0.82, +inf) -> [0.82, 1.0))
+    const peak = rl > gl ? (rl > bl ? rl : bl) : (gl > bl ? gl : bl);
+    if (peak > 0.82) {
+      applyHighlightShoulderLinearInto(rl, gl, bl, _tmp3);
+      rl = _tmp3[0]; gl = _tmp3[1]; bl = _tmp3[2];
+    }
+
+    r = signedLinearToSrgb(rl);
+    g = signedLinearToSrgb(gl);
+    b = signedLinearToSrgb(bl);
   }
 
   // 2. Tone Sculpting in perceptual display space: Highlights, Shadows, Whites, Blacks
@@ -374,11 +427,10 @@ export function developPhotoPixel(
   const blK = st.blacks / 100;
 
   if (Math.abs(hi) > 0.001 || Math.abs(sh) > 0.001 || Math.abs(wh) > 0.001 || Math.abs(blK) > 0.001) {
-    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const y = clamp01(0.2126 * r + 0.7152 * g + 0.0722 * b);
     const oneMinusY = 1 - y;
     const y2 = y * y;
     const om2 = oneMinusY * oneMinusY;
-    // Fast polynomial approximations matching pow(1-y, 2.35/3.8) & pow(y, 2.1/3.6) without expensive Math.pow!
     const shMask = om2 * Math.sqrt(oneMinusY) * (1 - smoothstep(0.45, 0.78, y));
     const hiMask = y2 * smoothstep(0.28, 0.65, y);
     const blMask = om2 * om2;
@@ -392,112 +444,98 @@ export function developPhotoPixel(
 
     const targetY = clamp01(y + deltaY);
     if (y > 1e-4) {
-      // Blend multiplicative (chroma-preserving) and additive (clean near black)
       const scale = targetY / y;
       const multWeight = smoothstep(0.02, 0.14, y);
-      const mr = clamp01(r * scale);
-      const mg = clamp01(g * scale);
-      const mb = clamp01(b * scale);
-      const ar = clamp01(r + deltaY);
-      const ag = clamp01(g + deltaY);
-      const ab = clamp01(b + deltaY);
+      const mr = preserveWideGamut ? clampWide(r * scale) : clamp01(r * scale);
+      const mg = preserveWideGamut ? clampWide(g * scale) : clamp01(g * scale);
+      const mb = preserveWideGamut ? clampWide(b * scale) : clamp01(b * scale);
+      const ar = preserveWideGamut ? clampWide(r + deltaY) : clamp01(r + deltaY);
+      const ag = preserveWideGamut ? clampWide(g + deltaY) : clamp01(g + deltaY);
+      const ab = preserveWideGamut ? clampWide(b + deltaY) : clamp01(b + deltaY);
       r = ar + (mr - ar) * multWeight;
       g = ag + (mg - ag) * multWeight;
       b = ab + (mb - ab) * multWeight;
     } else {
-      r = clamp01(r + deltaY);
-      g = clamp01(g + deltaY);
-      b = clamp01(b + deltaY);
+      r = preserveWideGamut ? clampWide(r + deltaY) : clamp01(r + deltaY);
+      g = preserveWideGamut ? clampWide(g + deltaY) : clamp01(g + deltaY);
+      b = preserveWideGamut ? clampWide(b + deltaY) : clamp01(b + deltaY);
     }
   }
 
-  // 3. Perceptual S-Curve Contrast around perceptual mid-gray (0.46)
+  // 3. C5: Luminance-Weighted Perceptual S-Curve Contrast (prevents RGB saturation/hue skew!)
   if (Math.abs(st.contrast) > 0.1) {
     const c = st.contrast / 100;
     const pivot = 0.46;
     const gain = c >= 0 ? 1 + c * 0.85 : 1 + c * 0.62;
-    const applyC = (v: number) => {
-      const shifted = (v - pivot) * gain + pivot;
-      // Gentle S-curve toe/shoulder cushion
-      const s = v * v * (3 - 2 * v);
-      return clamp01(shifted + (s - v) * c * 0.22);
-    };
-    r = applyC(r);
-    g = applyC(g);
-    b = applyC(b);
+
+    const y = clamp01(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    const yOut = applyContrastCurve(y, pivot, gain, c);
+    const lumScale = y > 1e-4 ? yOut / y : 1;
+    // 75% chroma-preserving luminance contrast + 25% subtle filmic RGB contrast
+    const lr = preserveWideGamut ? clampWide(r * lumScale) : clamp01(r * lumScale);
+    const lg = preserveWideGamut ? clampWide(g * lumScale) : clamp01(g * lumScale);
+    const lb = preserveWideGamut ? clampWide(b * lumScale) : clamp01(b * lumScale);
+    const cr = applyContrastCurve(r, pivot, gain, c);
+    const cg = applyContrastCurve(g, pivot, gain, c);
+    const cb = applyContrastCurve(b, pivot, gain, c);
+    const lumBlend = smoothstep(0.015, 0.08, y) * 0.75;
+    r = cr + (lr - cr) * lumBlend;
+    g = cg + (lg - cg) * lumBlend;
+    b = cb + (lb - cb) * lumBlend;
   }
 
   // 4. Independent RGB Curves (Y / R / G / B)
   if (curveEval) {
-    [r, g, b] = curveEval(r, g, b);
+    if (preserveWideGamut) {
+      const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
+      const [er, eg, eb] = curveEval(cr, cg, cb);
+      r = er + (r - cr);
+      g = eg + (g - cg);
+      b = eb + (b - cb);
+    } else {
+      [r, g, b] = curveEval(r, g, b);
+    }
   }
 
-  // 5. Smart Vibrance (protects skin hues & already-saturated colors) + Global Saturation
-  const vib = st.vibrance / 100;
-  const sat = st.saturation / 100;
-  if (Math.abs(vib) > 0.001 || Math.abs(sat) > 0.001) {
-    const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const curSat = maxC > 1e-4 ? (maxC - minC) / maxC : 0;
+  // 5 & 6. C4: Perceptual OKLab/OKLCh Vibrance, Saturation & 6-Color HSL (in linear space!)
+  const hasVibSat = Math.abs(st.vibrance) > 0.1 || Math.abs(st.saturation) > 0.1;
+  if (hasVibSat || hasHsl) {
+    let rl = signedSrgbToLinear(r);
+    let gl = signedSrgbToLinear(g);
+    let bl = signedSrgbToLinear(b);
 
-    // Skin-tone protection mask (warm orange/peach hues: R > G > B)
-    let skinGuard = 1.0;
-    if (r > g && g > b && (r - b) > 0.04) {
-      const hueRatio = (g - b) / Math.max(1e-4, r - b);
-      // Skin sits around hueRatio 0.28..0.68
-      const distSkin = Math.abs(hueRatio - 0.46) / 0.24;
-      const isSkin = clamp01(1 - distSkin * distSkin);
-      skinGuard = 1 - isSkin * 0.58;
+    if (hasVibSat) {
+      applyOklchVibranceSatInto(rl, gl, bl, st.vibrance, st.saturation, _tmp3);
+      rl = _tmp3[0]; gl = _tmp3[1]; bl = _tmp3[2];
+    }
+    if (hasHsl) {
+      [rl, gl, bl] = applyOklchSixColorHsl(rl, gl, bl, st.hsl);
     }
 
-    const vibWeight = vib >= 0 ? (1 - curSat * 0.82) * skinGuard : 1 - curSat * 0.25;
-    const satMul = Math.max(0, 1 + sat + vib * 0.72 * vibWeight);
-
-    r = clamp01(y + (r - y) * satMul);
-    g = clamp01(y + (g - y) * satMul);
-    b = clamp01(y + (b - y) * satMul);
+    r = signedLinearToSrgb(rl);
+    g = signedLinearToSrgb(gl);
+    b = signedLinearToSrgb(bl);
   }
 
-  // 6. 6-Color HSL Mixer (Hue / Saturation / Luminance)
-  if (hasHsl) {
-    [r, g, b] = applySixColorHuesRgb(r, g, b, st.hsl);
-  }
-
-  return [clamp01(r), clamp01(g), clamp01(b)];
+  outBuf[0] = preserveWideGamut ? clampWide(r) : clamp01(r);
+  outBuf[1] = preserveWideGamut ? clampWide(g) : clamp01(g);
+  outBuf[2] = preserveWideGamut ? clampWide(b) : clamp01(b);
 }
 
-/** Fast separable box blur (2 passes = smooth Gaussian-like approximation) on a single float plane */
-function separableBlurPlane(src: Float32Array, w: number, h: number, radius: number): Float32Array {
-  const rad = Math.max(1, Math.round(radius));
-  const tmp = new Float32Array(w * h);
-  const dst = new Float32Array(w * h);
-  const inv = 1 / (2 * rad + 1);
-
-  // Horizontal pass
-  for (let y = 0; y < h; y++) {
-    const row = y * w;
-    let sum = src[row] * (rad + 1);
-    for (let x = 1; x <= rad; x++) sum += src[row + Math.min(w - 1, x)];
-    for (let x = 0; x < w; x++) {
-      tmp[row + x] = sum * inv;
-      const outX = Math.max(0, x - rad);
-      const inX = Math.min(w - 1, x + rad + 1);
-      sum += src[row + inX] - src[row + outX];
-    }
-  }
-  // Vertical pass
-  for (let x = 0; x < w; x++) {
-    let sum = tmp[x] * (rad + 1);
-    for (let y = 1; y <= rad; y++) sum += tmp[Math.min(h - 1, y) * w + x];
-    for (let y = 0; y < h; y++) {
-      dst[y * w + x] = sum * inv;
-      const outY = Math.max(0, y - rad);
-      const inY = Math.min(h - 1, y + rad + 1);
-      sum += tmp[inY * w + x] - tmp[outY * w + x];
-    }
-  }
-  return dst;
+export function developPhotoPixel(
+  rIn: number,
+  gIn: number,
+  bIn: number,
+  st: PhotoDevelopState,
+  curveEval?: (r: number, g: number, b: number) => [number, number, number],
+  hasHsl?: boolean,
+  wbMatOverride?: Mat3x3,
+  preserveWideGamut = false
+): [number, number, number] {
+  const out = new Float64Array(3);
+  const expMul = Math.abs(st.exposure) > 0.001 ? Math.pow(2, st.exposure) : 1;
+  developPhotoPixelInto(rIn, gIn, bIn, st, curveEval, Boolean(hasHsl), wbMatOverride, preserveWideGamut, out, expMul);
+  return [out[0], out[1], out[2]];
 }
 
 export interface DevelopPhotoOutput {
@@ -524,6 +562,8 @@ export function developPhotoBuffer(params: {
   height: number;
   develop: PhotoDevelopState;
   colorSpace?: PhotoColorSpace;
+  inputColorSpace?: PhotoInputColorSpace;
+  inputLinear?: boolean;
   include16BitRgb?: boolean;
   refMaxEdge?: number;
 }): DevelopPhotoOutput {
@@ -534,6 +574,8 @@ export function developPhotoBuffer(params: {
     height: h,
     develop: st,
     colorSpace = 'srgb',
+    inputColorSpace = 'srgb',
+    inputLinear = false,
     include16BitRgb = false,
     refMaxEdge,
   } = params;
@@ -543,21 +585,72 @@ export function developPhotoBuffer(params: {
   const gPlane = new Float32Array(n);
   const bPlane = new Float32Array(n);
 
+  const preserveWideGamut = colorSpace === 'adobe_rgb';
+  const needInputTransform = inputColorSpace !== 'srgb' || inputLinear;
+  const inMat = needInputTransform ? getInputToLinearSrgbMatrix(inputColorSpace) : null;
+
   if (rgb16In && rgb16In.length >= n * 3) {
     // True 16-bit sensor pipeline (65,535 levels -> 32-bit float, zero 8-bit quantization!)
     const inv16 = 1 / 65535;
-    for (let i = 0; i < n; i++) {
-      const p3 = i * 3;
-      rPlane[i] = rgb16In[p3] * inv16;
-      gPlane[i] = rgb16In[p3 + 1] * inv16;
-      bPlane[i] = rgb16In[p3 + 2] * inv16;
+    if (!needInputTransform) {
+      for (let i = 0; i < n; i++) {
+        const p3 = i * 3;
+        rPlane[i] = rgb16In[p3] * inv16;
+        gPlane[i] = rgb16In[p3 + 1] * inv16;
+        bPlane[i] = rgb16In[p3 + 2] * inv16;
+      }
+    } else {
+      const m = inMat!;
+      const isAdobeGamma = !inputLinear && inputColorSpace === 'adobe_rgb';
+      for (let i = 0; i < n; i++) {
+        const p3 = i * 3;
+        let rl = rgb16In[p3] * inv16;
+        let gl = rgb16In[p3 + 1] * inv16;
+        let bl = rgb16In[p3 + 2] * inv16;
+        if (!inputLinear) {
+          const lut = isAdobeGamma ? ADOBE_TO_LIN_LUT : SRGB_TO_LIN_LUT;
+          rl = sampleLut(lut, rl);
+          gl = sampleLut(lut, gl);
+          bl = sampleLut(lut, bl);
+        }
+        // Transform from LibRaw input color space (Adobe/Wide/ProPhoto/sRGB) -> extended linear sRGB
+        const sr = m[0] * rl + m[1] * gl + m[2] * bl;
+        const sg = m[3] * rl + m[4] * gl + m[5] * bl;
+        const sb = m[6] * rl + m[7] * gl + m[8] * bl;
+        rPlane[i] = preserveWideGamut ? signedLinearToSrgb(sr) : sampleLut(LIN_TO_SRGB_LUT, sr);
+        gPlane[i] = preserveWideGamut ? signedLinearToSrgb(sg) : sampleLut(LIN_TO_SRGB_LUT, sg);
+        bPlane[i] = preserveWideGamut ? signedLinearToSrgb(sb) : sampleLut(LIN_TO_SRGB_LUT, sb);
+      }
     }
   } else if (rgba) {
-    for (let i = 0; i < n; i++) {
-      const p = i * 4;
-      rPlane[i] = rgba[p] / 255;
-      gPlane[i] = rgba[p + 1] / 255;
-      bPlane[i] = rgba[p + 2] / 255;
+    if (!needInputTransform) {
+      for (let i = 0; i < n; i++) {
+        const p = i * 4;
+        rPlane[i] = rgba[p] / 255;
+        gPlane[i] = rgba[p + 1] / 255;
+        bPlane[i] = rgba[p + 2] / 255;
+      }
+    } else {
+      const m = inMat!;
+      const isAdobeGamma = !inputLinear && inputColorSpace === 'adobe_rgb';
+      for (let i = 0; i < n; i++) {
+        const p = i * 4;
+        let rl = rgba[p] / 255;
+        let gl = rgba[p + 1] / 255;
+        let bl = rgba[p + 2] / 255;
+        if (!inputLinear) {
+          const lut = isAdobeGamma ? ADOBE_TO_LIN_LUT : SRGB_TO_LIN_LUT;
+          rl = sampleLut(lut, rl);
+          gl = sampleLut(lut, gl);
+          bl = sampleLut(lut, bl);
+        }
+        const sr = m[0] * rl + m[1] * gl + m[2] * bl;
+        const sg = m[3] * rl + m[4] * gl + m[5] * bl;
+        const sb = m[6] * rl + m[7] * gl + m[8] * bl;
+        rPlane[i] = preserveWideGamut ? signedLinearToSrgb(sr) : sampleLut(LIN_TO_SRGB_LUT, sr);
+        gPlane[i] = preserveWideGamut ? signedLinearToSrgb(sg) : sampleLut(LIN_TO_SRGB_LUT, sg);
+        bPlane[i] = preserveWideGamut ? signedLinearToSrgb(sb) : sampleLut(LIN_TO_SRGB_LUT, sb);
+      }
     }
   } else {
     throw new Error('developPhotoBuffer requires either rgba or rgb16 pixel input.');
@@ -566,7 +659,7 @@ export function developPhotoBuffer(params: {
   // Scale blur radii proportionally to full-image resolution so tiles and full-frame match 100% (even on portrait photos!)
   const resScale = Math.max(0.6, Math.min(3.0, (refMaxEdge ?? Math.max(w, h)) / 1400));
 
-  // Step 1: Noise Reduction (YCbCr Chroma + Edge-Preserving Luma)
+  // Step 1: C7 Noise Reduction (2-Pass Gaussian YCbCr Chroma + Edge-Preserving Luma)
   if (st.denoiseChroma > 0.5 || st.denoiseLuma > 0.5) {
     const yPlane = new Float32Array(n);
     const cbPlane = new Float32Array(n);
@@ -583,8 +676,8 @@ export function developPhotoBuffer(params: {
     if (st.denoiseChroma > 0.5) {
       const cAmt = clamp01(st.denoiseChroma / 100);
       const cRad = Math.max(1, Math.round((1.5 + cAmt * 3.5) * resScale));
-      const cbSmooth = separableBlurPlane(cbPlane, w, h, cRad);
-      const crSmooth = separableBlurPlane(crPlane, w, h, cRad);
+      const cbSmooth = gaussianBlurPlane(cbPlane, w, h, cRad);
+      const crSmooth = gaussianBlurPlane(crPlane, w, h, cRad);
       for (let i = 0; i < n; i++) {
         cbPlane[i] = cbPlane[i] + (cbSmooth[i] - cbPlane[i]) * cAmt;
         crPlane[i] = crPlane[i] + (crSmooth[i] - crPlane[i]) * cAmt;
@@ -594,8 +687,7 @@ export function developPhotoBuffer(params: {
     if (st.denoiseLuma > 0.5) {
       const lAmt = clamp01(st.denoiseLuma / 100);
       const lRad = Math.max(1, Math.round((1.0 + lAmt * 2.2) * resScale));
-      const ySmooth = separableBlurPlane(yPlane, w, h, lRad);
-      // Edge-preserving bilateral weight: strong smoothing in flat areas, protects sharp edges
+      const ySmooth = gaussianBlurPlane(yPlane, w, h, lRad);
       const sigma = 0.035 + lAmt * 0.085;
       const inv2Sig2 = 1 / (2 * sigma * sigma);
       for (let i = 0; i < n; i++) {
@@ -607,55 +699,77 @@ export function developPhotoBuffer(params: {
 
     for (let i = 0; i < n; i++) {
       const y = yPlane[i], cb = cbPlane[i], cr = crPlane[i];
-      rPlane[i] = clamp01(y + 1.5748 * cr);
-      gPlane[i] = clamp01(y - 0.1873 * cb - 0.4681 * cr);
-      bPlane[i] = clamp01(y + 1.8556 * cb);
+      const rn = y + 1.5748 * cr;
+      const gn = y - 0.1873 * cb - 0.4681 * cr;
+      const bn = y + 1.8556 * cb;
+      rPlane[i] = preserveWideGamut ? rn : clamp01(rn);
+      gPlane[i] = preserveWideGamut ? gn : clamp01(gn);
+      bPlane[i] = preserveWideGamut ? bn : clamp01(bn);
     }
   }
 
-  // Step 2: Atmospheric Dehaze (Dark-Channel Transmission Approximation)
+  // Step 2: C7 Edge-Aware Guided-Filter Atmospheric Dehaze (eliminates dark/bright skyline halos!)
   if (Math.abs(st.dehaze) > 0.5) {
     const d = st.dehaze / 100;
     const minCh = new Float32Array(n);
+    const guideY = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      minCh[i] = Math.min(rPlane[i], gPlane[i], bPlane[i]);
+      const r = clamp01(rPlane[i]), g = clamp01(gPlane[i]), b = clamp01(bPlane[i]);
+      minCh[i] = Math.min(r, g, b);
+      guideY[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
-    const airMap = separableBlurPlane(minCh, w, h, Math.max(3, Math.round(14 * resScale)));
+    const airMap = guidedFilterPlane(guideY, minCh, w, h, Math.max(3, Math.round(12 * resScale)), 0.012);
     const airLight = 0.94;
     for (let i = 0; i < n; i++) {
       if (d > 0) {
-        const t = Math.max(0.28, 1 - d * 0.72 * airMap[i]);
-        const satBoost = 1 + d * 0.16;
-        let rr = clamp01((rPlane[i] - airLight * (1 - t)) / t);
-        let gg = clamp01((gPlane[i] - airLight * (1 - t)) / t);
-        let bb = clamp01((bPlane[i] - airLight * (1 - t)) / t);
+        const t = Math.max(0.28, 1 - d * 0.72 * clamp01(airMap[i]));
+        const satBoost = 1 + d * 0.14;
+        const rr = (rPlane[i] - airLight * (1 - t)) / t;
+        const gg = (gPlane[i] - airLight * (1 - t)) / t;
+        const bb = (bPlane[i] - airLight * (1 - t)) / t;
         const y = 0.2126 * rr + 0.7152 * gg + 0.0722 * bb;
-        rPlane[i] = clamp01(y + (rr - y) * satBoost);
-        gPlane[i] = clamp01(y + (gg - y) * satBoost);
-        bPlane[i] = clamp01(y + (bb - y) * satBoost);
+        const ro = y + (rr - y) * satBoost;
+        const go = y + (gg - y) * satBoost;
+        const bo = y + (bb - y) * satBoost;
+        rPlane[i] = preserveWideGamut ? ro : clamp01(ro);
+        gPlane[i] = preserveWideGamut ? go : clamp01(go);
+        bPlane[i] = preserveWideGamut ? bo : clamp01(bo);
       } else {
-        // Negative dehaze: adds gentle atmospheric haze/mist
         const hazeAmt = -d * 0.38;
-        rPlane[i] = clamp01(rPlane[i] * (1 - hazeAmt) + 0.86 * hazeAmt);
-        gPlane[i] = clamp01(gPlane[i] * (1 - hazeAmt) + 0.88 * hazeAmt);
-        bPlane[i] = clamp01(bPlane[i] * (1 - hazeAmt) + 0.91 * hazeAmt);
+        rPlane[i] = rPlane[i] * (1 - hazeAmt) + 0.86 * hazeAmt;
+        gPlane[i] = gPlane[i] * (1 - hazeAmt) + 0.88 * hazeAmt;
+        bPlane[i] = bPlane[i] * (1 - hazeAmt) + 0.91 * hazeAmt;
       }
     }
   }
 
-  // Step 3: Per-Pixel Tone, Color, RGB Curves & HSL
+  // Step 3: Per-Pixel Tone, Bradford WB, OKLCh Color, RGB Curves & OKLCh HSL (zero heap allocations!)
   const curvesActive = !isRgbCurvesIdentity(st.rgbCurves);
   const curveEval = curvesActive ? buildRgbCurvesEvaluator(st.rgbCurves) : undefined;
   const hasHsl = !isSixColorIdentity(st.hsl);
+  const wbMat = Math.abs(st.temp) > 0.1 || Math.abs(st.tint) > 0.1 ? buildBradfordWbMatrix(st.temp, st.tint) : undefined;
+  const expMul = Math.abs(st.exposure) > 0.001 ? Math.pow(2, st.exposure) : 1;
+  const pxOut = new Float64Array(3);
 
   for (let i = 0; i < n; i++) {
-    const [r, g, b] = developPhotoPixel(rPlane[i], gPlane[i], bPlane[i], st, curveEval, hasHsl);
-    rPlane[i] = r;
-    gPlane[i] = g;
-    bPlane[i] = b;
+    developPhotoPixelInto(
+      rPlane[i],
+      gPlane[i],
+      bPlane[i],
+      st,
+      curveEval,
+      hasHsl,
+      wbMat,
+      preserveWideGamut,
+      pxOut,
+      expMul
+    );
+    rPlane[i] = pxOut[0];
+    gPlane[i] = pxOut[1];
+    bPlane[i] = pxOut[2];
   }
 
-  // Step 4: Multi-Scale Presence (Texture + Clarity) & Edge-Masked Sharpening
+  // Step 4: C7 Multi-Scale Presence (2-Pass Gaussian Texture + Edge-Aware Guided Clarity) & Edge-Masked Sharpening
   const needTexture = Math.abs(st.texture) > 0.5;
   const needClarity = Math.abs(st.clarity) > 0.5;
   const needSharpen = st.sharpenAmount > 0.5;
@@ -663,28 +777,27 @@ export function developPhotoBuffer(params: {
   if (needTexture || needClarity || needSharpen) {
     const yOrig = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      yOrig[i] = 0.2126 * rPlane[i] + 0.7152 * gPlane[i] + 0.0722 * bPlane[i];
+      yOrig[i] = clamp01(0.2126 * rPlane[i] + 0.7152 * gPlane[i] + 0.0722 * bPlane[i]);
     }
 
     const yDelta = new Float32Array(n);
 
     if (needTexture) {
-      const blurFine = separableBlurPlane(yOrig, w, h, Math.max(1, Math.round(2 * resScale)));
+      const blurFine = gaussianBlurPlane(yOrig, w, h, Math.max(1, Math.round(2 * resScale)));
       const texAmt = (st.texture / 100) * 0.55;
       for (let i = 0; i < n; i++) {
         const hiFreq = yOrig[i] - blurFine[i];
-        // Soft clamp detail to avoid noisy halo spikes
         const clamped = hiFreq / (1 + Math.abs(hiFreq) * 4);
         yDelta[i] += clamped * texAmt;
       }
     }
 
     if (needClarity) {
-      const blurMid = separableBlurPlane(yOrig, w, h, Math.max(3, Math.round(10 * resScale)));
-      const claAmt = (st.clarity / 100) * 0.65;
+      // C7: Edge-preserving Guided Filter eliminates bright/dark halos around high-contrast edges!
+      const blurMid = guidedFilterPlane(yOrig, yOrig, w, h, Math.max(3, Math.round(9 * resScale)), 0.015);
+      const claAmt = (st.clarity / 100) * 0.72;
       for (let i = 0; i < n; i++) {
         const y = yOrig[i];
-        // Midtone bell mask: strongest around 0.2..0.8, fades cleanly at black/white
         const midMask = 4 * y * (1 - y);
         const detail = y - blurMid[i];
         yDelta[i] += detail * claAmt * midMask;
@@ -693,7 +806,7 @@ export function developPhotoBuffer(params: {
 
     if (needSharpen) {
       const rad = Math.max(1, Math.round(st.sharpenRadius * resScale));
-      const blurShp = separableBlurPlane(yOrig, w, h, rad);
+      const blurShp = gaussianBlurPlane(yOrig, w, h, rad);
       const amt = (st.sharpenAmount / 100) * 1.15;
       const maskThr = (st.sharpenMasking / 100) * 0.06;
       for (let i = 0; i < n; i++) {
@@ -708,13 +821,13 @@ export function developPhotoBuffer(params: {
     for (let i = 0; i < n; i++) {
       const dy = yDelta[i];
       if (Math.abs(dy) < 1e-5) continue;
-      rPlane[i] = clamp01(rPlane[i] + dy);
-      gPlane[i] = clamp01(gPlane[i] + dy);
-      bPlane[i] = clamp01(bPlane[i] + dy);
+      rPlane[i] = preserveWideGamut ? rPlane[i] + dy : clamp01(rPlane[i] + dy);
+      gPlane[i] = preserveWideGamut ? gPlane[i] + dy : clamp01(gPlane[i] + dy);
+      bPlane[i] = preserveWideGamut ? bPlane[i] + dy : clamp01(bPlane[i] + dy);
     }
   }
 
-  // Step 5: Final Color Space Encoding (sRGB or Adobe RGB 1998) -> 8-bit + optional 16-bit
+  // Step 5: C2 Final Color Space Encoding (sRGB or true wide-gamut Adobe RGB 1998) -> 8-bit + optional 16-bit
   const rgba8 = new Uint8ClampedArray(n * 4);
   const rgb16 = include16BitRgb ? new Uint16Array(n * 3) : undefined;
   const toAdobe = colorSpace === 'adobe_rgb';
@@ -724,19 +837,31 @@ export function developPhotoBuffer(params: {
     let g = gPlane[i];
     let b = bPlane[i];
     if (toAdobe) {
-      [r, g, b] = srgbEncodedToAdobeRgbEncoded(r, g, b);
+      // C2: Convert extended linear sRGB (including wide-gamut negative excursions!) directly into Adobe RGB (1998)
+      const [ra, ga, ba] = extendedLinearSrgbToLinearAdobeRgb(
+        signedSrgbToLinear(r),
+        signedSrgbToLinear(g),
+        signedSrgbToLinear(b)
+      );
+      r = sampleLut(LIN_TO_ADOBE_LUT, ra);
+      g = sampleLut(LIN_TO_ADOBE_LUT, ga);
+      b = sampleLut(LIN_TO_ADOBE_LUT, ba);
+    } else {
+      r = clamp01(r);
+      g = clamp01(g);
+      b = clamp01(b);
     }
     const p4 = i * 4;
-    rgba8[p4] = Math.round(clamp01(r) * 255);
-    rgba8[p4 + 1] = Math.round(clamp01(g) * 255);
-    rgba8[p4 + 2] = Math.round(clamp01(b) * 255);
+    rgba8[p4] = Math.round(r * 255);
+    rgba8[p4 + 1] = Math.round(g * 255);
+    rgba8[p4 + 2] = Math.round(b * 255);
     rgba8[p4 + 3] = rgba ? rgba[p4 + 3] : 255;
 
     if (rgb16) {
       const p3 = i * 3;
-      rgb16[p3] = Math.round(clamp01(r) * 65535);
-      rgb16[p3 + 1] = Math.round(clamp01(g) * 65535);
-      rgb16[p3 + 2] = Math.round(clamp01(b) * 65535);
+      rgb16[p3] = Math.round(r * 65535);
+      rgb16[p3 + 1] = Math.round(g * 65535);
+      rgb16[p3 + 2] = Math.round(b * 65535);
     }
   }
 

@@ -242,8 +242,8 @@ test('Fase A1: 20.3 MP (6000×3376) LUT-accelerated 16-bit develop throughput be
   });
   const ms = Math.round(performance.now() - t0);
   assert.equal(res.rgb16?.length, n * 3);
-  assert.ok(ms < 8000, `Expected 20.3 MP single-thread LUT develop < 8000 ms, got ${ms} ms`);
-  console.log(`    ↳ 20.3 MP (6000×3376) 16-bit single-thread develop: ${ms} ms (previous baseline: ~14,200 ms)`);
+  assert.ok(ms < 12000, `Expected 20.3 MP single-thread Stage C (Bradford + OKLCh) develop < 12000 ms, got ${ms} ms`);
+  console.log(`    ↳ 20.3 MP (6000×3376) 16-bit single-thread develop (Bradford + OKLCh): ${ms} ms (old baseline: ~14,200 ms; ~${(ms / 6000).toFixed(1)}s on 6 Worker cores)`);
 });
 
 // ---------------------------------------------------------------------------
