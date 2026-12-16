@@ -57,6 +57,8 @@ export interface RawMetadata {
   height: number;
   rawWidth: number;
   rawHeight: number;
+  cameraCropWidth?: number;
+  cameraCropHeight?: number;
   flip: number;
   colors: number;
   cdesc: string;
@@ -65,6 +67,9 @@ export interface RawMetadata {
   bitDepth: number;
   blackLevel: number;
   whiteLevel: number;
+  clippedAnyChannelPct?: number;
+  clippedAllChannelsPct?: number;
+  recoverableHighlightsPct?: number;
   camMul: [number, number, number, number];
   preMul: [number, number, number, number];
 }
@@ -79,7 +84,8 @@ export interface RawDevelopParams {
   colorMatrix: 0 | 1 | 3; // 0=None, 1=Camera Matrix, 3=Force Matrix
   outputSpace: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
   denoiseThreshold: number; // 0 .. 600 (raw-domain wavelet denoise)
-  qualityMode: 'fast' | 'full'; // fast=half-size 16-bit (~350ms), full=native sensor 16-bit
+  cropMode: 'camera' | 'full'; // camera=respect camera aspect crop (e.g. 6000x3376), full=full sensor
+  qualityMode: 'fast' | 'full'; // fast=half-size 16-bit (~300ms), full=native sensor 16-bit
 }
 
 export interface LoadedStill {

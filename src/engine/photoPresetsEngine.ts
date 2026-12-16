@@ -33,6 +33,7 @@ export interface PhotoPresetExportPack {
 }
 
 export interface PhotoAttributeSelection {
+  raw?: boolean; // LibRaw sensor pre-conversion settings
   light: boolean; // exposure, contrast, highlights, shadows, whites, blacks
   color: boolean; // temp, tint, vibrance, saturation
   presence: boolean; // texture, clarity, dehaze
@@ -42,6 +43,7 @@ export interface PhotoAttributeSelection {
 }
 
 export const DEFAULT_PHOTO_ATTR_SELECTION: PhotoAttributeSelection = {
+  raw: true,
   light: true,
   color: true,
   presence: true,
@@ -455,6 +457,9 @@ export function applyPhotoClipboardSelective(
   const src = normalizePhotoDevelop(packet.develop);
   const next = clonePhotoDevelop(target);
 
+  if (sel.raw !== false && src.raw) {
+    next.raw = clonePhotoDevelop(src).raw;
+  }
   if (sel.light) {
     next.exposure = src.exposure;
     next.contrast = src.contrast;

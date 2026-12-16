@@ -19,6 +19,12 @@ import {
   isSixColorIdentity,
   SixColorHueMap,
 } from '../components/HueVectorsMini';
+import { RawDevelopParams } from '../types';
+import {
+  cloneRawDevelopParams,
+  DEFAULT_RAW_DEVELOP_PARAMS,
+  isRawDevelopParamsEqual,
+} from './rawEngine';
 
 export type PhotoColorSpace = 'srgb' | 'adobe_rgb';
 
@@ -52,6 +58,9 @@ export interface PhotoDevelopState {
   sharpenMasking: number; // 0 .. 100 (Edge protection)
   denoiseLuma: number; // 0 .. 100 (Edge-preserving luminance denoise)
   denoiseChroma: number; // 0 .. 100 (YCbCr chroma denoise)
+
+  // Stage 5: Optional LibRaw 16-bit sensor pre-conversion parameters (non-destructive, included in History/Snapshots/Presets)
+  raw?: RawDevelopParams;
 }
 
 export const DEFAULT_PHOTO_DEVELOP: PhotoDevelopState = {
@@ -87,6 +96,7 @@ export function clonePhotoDevelop(state: PhotoDevelopState): PhotoDevelopState {
     ...state,
     rgbCurves: normalizeRgbCurves(state.rgbCurves?.y, state.rgbCurves),
     hsl: JSON.parse(JSON.stringify(state.hsl ?? DEFAULT_SIX_COLOR_HUES)) as SixColorHueMap,
+    raw: state.raw ? cloneRawDevelopParams(state.raw) : undefined,
   };
 }
 
@@ -100,12 +110,15 @@ export function normalizePhotoDevelop(partial?: Partial<PhotoDevelopState> | nul
       ...JSON.parse(JSON.stringify(DEFAULT_SIX_COLOR_HUES)),
       ...(partial.hsl ? JSON.parse(JSON.stringify(partial.hsl)) : {}),
     } as SixColorHueMap,
+    raw: partial.raw ? cloneRawDevelopParams(partial.raw) : undefined,
   };
 }
 
 export function isPhotoDevelopIdentity(st?: PhotoDevelopState | null): boolean {
   if (!st) return true;
+  const rawNeutral = !st.raw || isRawDevelopParamsEqual(st.raw, DEFAULT_RAW_DEVELOP_PARAMS);
   return (
+    rawNeutral &&
     Math.abs(st.exposure) < 0.005 &&
     Math.abs(st.contrast) < 0.2 &&
     Math.abs(st.highlights) < 0.2 &&
@@ -133,6 +146,29 @@ export function inferPhotoEditMeta(
 ): { label: string; groupKey?: string } {
   if (!prev) return { label: 'Foto original' };
   const fmt = (v: number, dec = 0, suffix = '') => `${v >= 0 ? '+' : ''}${v.toFixed(dec)}${suffix}`;
+  const pr = prev.raw ?? DEFAULT_RAW_DEVELOP_PARAMS;
+  const nr = next.raw ?? DEFAULT_RAW_DEVELOP_PARAMS;
+  if (!isRawDevelopParamsEqual(pr, nr)) {
+    if (pr.exposureEv !== nr.exposureEv) {
+      return { label: `RAW Exposición ${fmt(nr.exposureEv, 2, ' EV')}`, groupKey: 'raw.exp' };
+    }
+    if (pr.wbMode !== nr.wbMode || pr.wbTemp !== nr.wbTemp || pr.wbTint !== nr.wbTint) {
+      return { label: `RAW Balance WB (${nr.wbMode})`, groupKey: 'raw.wb' };
+    }
+    if (pr.highlightMode !== nr.highlightMode) {
+      return { label: `RAW Altas Luces (modo ${nr.highlightMode})`, groupKey: 'raw.hi' };
+    }
+    if (pr.demosaic !== nr.demosaic) {
+      return { label: `RAW Demosaicing (${nr.demosaic.toUpperCase()})`, groupKey: 'raw.dem' };
+    }
+    if (pr.cropMode !== nr.cropMode) {
+      return { label: `RAW Encuadre (${nr.cropMode === 'full' ? 'Sensor completo' : 'Cámara'})`, groupKey: 'raw.crop' };
+    }
+    if (pr.denoiseThreshold !== nr.denoiseThreshold) {
+      return { label: `RAW Ruido Wavelet (${Math.round(nr.denoiseThreshold)})`, groupKey: 'raw.dn' };
+    }
+    return { label: 'RAW Sensor LibRaw', groupKey: 'raw.misc' };
+  }
   if (prev.exposure !== next.exposure) return { label: `Exposición ${fmt(next.exposure, 2, ' EV')}`, groupKey: 'p.exp' };
   if (prev.contrast !== next.contrast) return { label: `Contraste ${fmt(next.contrast)}`, groupKey: 'p.con' };
   if (prev.highlights !== next.highlights) return { label: `Altas Luces ${fmt(next.highlights)}`, groupKey: 'p.hi' };

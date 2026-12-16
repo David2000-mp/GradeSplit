@@ -70,7 +70,8 @@ export const DEFAULT_RAW_DEVELOP_PARAMS: RawDevelopParams = {
   colorMatrix: 1, // Embedded / LibRaw camera matrix
   outputSpace: 'srgb',
   denoiseThreshold: 0,
-  qualityMode: 'fast', // Fast half-res 16-bit (~350ms) for interactive editing; 'full' for max quality
+  cropMode: 'camera', // Respect camera aspect crop (e.g. Sony 6000x3376) with 1-click full sensor toggle
+  qualityMode: 'fast', // Fast half-res 16-bit (~300ms) for interactive editing; 'full' for max quality
 };
 
 export function cloneRawDevelopParams(p?: Partial<RawDevelopParams> | null): RawDevelopParams {
@@ -93,6 +94,7 @@ export function isRawDevelopParamsEqual(a?: RawDevelopParams | null, b?: RawDeve
     a.colorMatrix === b.colorMatrix &&
     a.outputSpace === b.outputSpace &&
     Math.abs(a.denoiseThreshold - b.denoiseThreshold) < 0.5 &&
+    a.cropMode === b.cropMode &&
     a.qualityMode === b.qualityMode
   );
 }

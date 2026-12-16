@@ -123,6 +123,7 @@ interface PhotoStudioProps {
 const PHOTO_SNAPSHOTS_KEY = 'intenza_photo_snapshots_v1';
 
 const PHOTO_ATTR_LABELS: Array<{ key: keyof PhotoAttributeSelection; title: string; desc: string }> = [
+  { key: 'raw', title: 'Sensor RAW (LibRaw)', desc: 'Balance WB RAW, Exposición previa, Altas Luces, Demosaicing, Encuadre y Ruido RAW' },
   { key: 'light', title: 'Luz y Tono', desc: 'Exposición, Contraste, Altas Luces, Sombras, Blancos y Negros' },
   { key: 'color', title: 'Color y WB', desc: 'Temperatura, Matiz, Intensidad (Vibrance) y Saturación' },
   { key: 'presence', title: 'Presencia', desc: 'Textura, Claridad y Eliminación de neblina' },
@@ -165,8 +166,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [appliedPresetByPhotoId, setAppliedPresetByPhotoId] = useState<Record<string, string>>({});
   const [selectedBatchIds, setSelectedBatchIds] = useState<Record<string, boolean>>({});
 
-  // Stage 5: Native 16-bit LibRaw sensor develop params, LRU decoded buffer cache & fast/full switcher
-  const [rawParamsByPhotoId, setRawParamsByPhotoId] = useState<Record<string, RawDevelopParams>>({});
+  // Stage 5: Native 16-bit LibRaw decoded LRU buffer cache, live sensor telemetry & fast/full switcher
+  const [rawMetaByPhotoId, setRawMetaByPhotoId] = useState<Record<string, NonNullable<LoadedStill['rawMeta']>>>({});
   const [rawViewMode, setRawViewMode] = useState<'preview' | 'fast' | 'full'>('fast');
   const [rawDecodingId, setRawDecodingId] = useState<string | null>(null);
   const [rawDecodeMsByPhotoId, setRawDecodeMsByPhotoId] = useState<Record<string, number>>({});
@@ -244,24 +245,26 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     () => (activePhoto ? developByPhotoId[activePhoto.id] ?? DEFAULT_PHOTO_DEVELOP : DEFAULT_PHOTO_DEVELOP),
     [activePhoto, developByPhotoId]
   );
+  const activeRawMeta = useMemo(
+    () => (activePhoto ? rawMetaByPhotoId[activePhoto.id] ?? activePhoto.rawMeta ?? null : null),
+    [activePhoto, rawMetaByPhotoId]
+  );
   const activeRawParams: RawDevelopParams = useMemo(
-    () =>
-      activePhoto
-        ? rawParamsByPhotoId[activePhoto.id] ?? DEFAULT_RAW_DEVELOP_PARAMS
-        : DEFAULT_RAW_DEVELOP_PARAMS,
-    [activePhoto, rawParamsByPhotoId]
+    () => cloneRawDevelopParams(activeDevelop.raw),
+    [activeDevelop.raw]
   );
 
   const updateRawParam = useCallback(
     <K extends keyof RawDevelopParams>(key: K, value: RawDevelopParams[K]) => {
       if (!activePhoto?.isRaw) return;
-      setRawParamsByPhotoId((prev) => ({
-        ...prev,
-        [activePhoto.id]: {
-          ...(prev[activePhoto.id] ?? DEFAULT_RAW_DEVELOP_PARAMS),
+      setDevelopByPhotoId((prev) => {
+        const cur = prev[activePhoto.id] ?? DEFAULT_PHOTO_DEVELOP;
+        const nextRaw = {
+          ...cloneRawDevelopParams(cur.raw),
           [key]: value,
-        },
-      }));
+        };
+        return { ...prev, [activePhoto.id]: normalizePhotoDevelop({ ...cur, raw: nextRaw }) };
+      });
       if (rawViewMode === 'preview') setRawViewMode('fast');
     },
     [activePhoto, rawViewMode]
@@ -293,7 +296,6 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         if (cancelled || reqId !== rawReqSeqRef.current) return;
         if (res.ok && res.rgb16Bytes && res.width && res.height) {
           const rgb16 = bytesToRgb16(res.rgb16Bytes);
-          // LRU cap at 6 active RAW 16-bit buffers (~200-800 MB peak safety)
           const cache = rawBufferCacheRef.current;
           if (cache.size >= 6 && !cache.has(activePhoto.id)) {
             const oldestKey = cache.keys().next().value;
@@ -306,6 +308,9 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             key: cacheKey,
             qualityMode: effectiveParams.qualityMode,
           });
+          if (res.meta) {
+            setRawMetaByPhotoId((prev) => ({ ...prev, [activePhoto.id]: res.meta! }));
+          }
           setRawDecodeMsByPhotoId((prev) => ({ ...prev, [activePhoto.id]: res.decodeMs ?? 0 }));
           setRawBufferVersion((v) => v + 1);
         } else if (res.error) {
@@ -847,7 +852,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
           if (activePhoto.isRaw && activePhoto.filePath && window.electronAPI?.rawDevelopFile) {
             const cached = rawBufferCacheRef.current.get(activePhoto.id);
             const fullParams: RawDevelopParams = {
-              ...(rawParamsByPhotoId[activePhoto.id] ?? DEFAULT_RAW_DEVELOP_PARAMS),
+              ...cloneRawDevelopParams(activeDevelop.raw),
               qualityMode: 'full',
             };
             const fullKey = `${activePhoto.id}|${JSON.stringify(fullParams)}`;
@@ -933,10 +938,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             const ph = targets[i];
             setExportProgressText(`Revelando ${i + 1}/${targets.length}: ${ph.name}…`);
             setExportPct(Math.round(((i + 0.5) / targets.length) * 90));
+            const dev = developByPhotoId[ph.id] ?? DEFAULT_PHOTO_DEVELOP;
             let rawFullInput: { rgb16: Uint16Array; width: number; height: number } | null = null;
             if (ph.isRaw && ph.filePath && window.electronAPI?.rawDevelopFile) {
               const fullParams: RawDevelopParams = {
-                ...(rawParamsByPhotoId[ph.id] ?? DEFAULT_RAW_DEVELOP_PARAMS),
+                ...cloneRawDevelopParams(dev.raw),
                 qualityMode: 'full',
               };
               const devRes = await window.electronAPI.rawDevelopFile({
@@ -956,7 +962,6 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               const raw = await window.electronAPI.readFileByPath(ph.filePath);
               if (raw?.buffer) origBytes = raw.buffer;
             }
-            const dev = developByPhotoId[ph.id] ?? DEFAULT_PHOTO_DEVELOP;
             const res = await exportDevelopedPhotoBytes({
               still: ph,
               develop: dev,
@@ -995,7 +1000,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         setExportProgressText('');
       }
     },
-    [activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, exportModalMode, onNotify, rawParamsByPhotoId]
+    [activeDevelop, activePhoto, batchTargetPhotos, developByPhotoId, exportModalMode, onNotify]
   );
 
   const updateSplitFromClientX = useCallback((clientX: number) => {
@@ -1272,29 +1277,33 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             <div className="ps-meta-card">
               <div className="ps-meta-name" title={activePhoto.name}>
                 {activePhoto.name}
-                {activePhoto.isRaw && <span className="ps-raw-badge">RAW 16-bit</span>}
+                {activePhoto.isRaw && (
+                  <span className="ps-raw-badge">
+                    RAW {activeRawMeta?.bitDepth ?? activePhoto.bitDepth ?? 14}b → 16b
+                  </span>
+                )}
               </div>
-              {activePhoto.rawMeta && (
+              {activeRawMeta && (
                 <div className="ps-raw-exif-summary">
-                  {formatRawCameraSummary(activePhoto.rawMeta)}
+                  {formatRawCameraSummary(activeRawMeta)}
                 </div>
               )}
               <div className="ps-meta-grid">
                 <span>{activePhoto.width} × {activePhoto.height}</span>
                 <span>{((activePhoto.width * activePhoto.height) / 1e6).toFixed(1)} MP</span>
                 <span>{activePhoto.format}</span>
-                <span>{activePhoto.bitDepth ?? 8}-bit</span>
-                {activePhoto.rawMeta?.isXTrans && <span>X-Trans</span>}
-                {activePhoto.rawMeta && activePhoto.rawMeta.shutterSec > 0 && (
-                  <span>{formatShutterSpeed(activePhoto.rawMeta.shutterSec)}</span>
+                <span>{activeRawMeta?.bitDepth ?? activePhoto.bitDepth ?? 8}-bit captura</span>
+                {activeRawMeta?.isXTrans && <span>X-Trans</span>}
+                {activeRawMeta && activeRawMeta.shutterSec > 0 && (
+                  <span>{formatShutterSpeed(activeRawMeta.shutterSec)}</span>
                 )}
                 {activePhoto.isRaw && rawDecodeMsByPhotoId[activePhoto.id] ? (
                   <span>LibRaw {rawDecodeMsByPhotoId[activePhoto.id]} ms</span>
                 ) : null}
               </div>
-              {activePhoto.rawMeta?.lensModel && (
-                <div className="ps-raw-lens" title={activePhoto.rawMeta.lensModel}>
-                  {activePhoto.rawMeta.lensModel}
+              {activeRawMeta?.lensModel && (
+                <div className="ps-raw-lens" title={activeRawMeta.lensModel}>
+                  {activeRawMeta.lensModel}
                 </div>
               )}
             </div>
@@ -1670,12 +1679,75 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                   <details className="ps-accordion ps-raw-accordion" open>
                     <summary className="ps-accordion-head">
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        <span className="ps-raw-badge">RAW 16-bit</span>
-                        Sensor LibRaw {activePhoto.rawMeta?.isXTrans ? '(X-Trans)' : ''}
+                        <span className="ps-raw-badge">RAW {activeRawMeta?.bitDepth ?? 14}b</span>
+                        Sensor LibRaw {activeRawMeta?.isXTrans ? '(X-Trans)' : ''}
                       </span>
                       <ChevronDown size={12} className="ps-acc-chev" />
                     </summary>
                     <div className="ps-accordion-body">
+                      {/* Honest Sensor Bit-Depth & Highlight Clipping Telemetry */}
+                      {activeRawMeta && (
+                        <div className="ps-raw-telemetry-box">
+                          <div className="ps-raw-telemetry-row">
+                            <span>Sensor real: <strong>{activeRawMeta.bitDepth}-bit</strong></span>
+                            <span>Salida motor: <strong>16-bit/canal</strong></span>
+                          </div>
+                          {typeof activeRawMeta.clippedAnyChannelPct === 'number' && (
+                            <div className="ps-raw-telemetry-row">
+                              <span>
+                                Recuperable (1–2 ch):{' '}
+                                <strong style={{ color: '#7ef2a6' }}>
+                                  {(activeRawMeta.recoverableHighlightsPct ?? 0).toFixed(2)}%
+                                </strong>
+                              </span>
+                              <span>
+                                Saturado 3 ch:{' '}
+                                <strong
+                                  style={{
+                                    color: (activeRawMeta.clippedAllChannelsPct ?? 0) > 0.1 ? '#ff8b92' : 'var(--text-secondary)',
+                                  }}
+                                >
+                                  {(activeRawMeta.clippedAllChannelsPct ?? 0).toFixed(2)}%
+                                </strong>
+                              </span>
+                            </div>
+                          )}
+                          {(activeRawMeta.clippedAllChannelsPct ?? 0) > 0.1 && (
+                            <span className="ps-raw-telemetry-note">
+                              Las zonas saturadas en los 3 canales del sensor no contienen detalle recuperable.
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Camera Aspect Crop vs Full Sensor Selector (e.g. Sony ZV-E10 16:9 6000x3376 vs 3:2 6024x4024) */}
+                      {activeRawMeta &&
+                        activeRawMeta.cameraCropWidth &&
+                        activeRawMeta.cameraCropHeight &&
+                        (activeRawMeta.cameraCropWidth < activeRawMeta.width ||
+                          activeRawMeta.cameraCropHeight < activeRawMeta.height) && (
+                          <div className="field-row">
+                            <span className="field-label-row">Encuadre del sensor</span>
+                            <div className="seg-group" style={{ width: '100%' }}>
+                              <button
+                                type="button"
+                                className={`seg-btn ${activeRawParams.cropMode === 'camera' ? 'active' : ''}`}
+                                style={{ flex: 1, fontSize: 10 }}
+                                onClick={() => updateRawParam('cropMode', 'camera')}
+                              >
+                                Cámara ({activeRawMeta.cameraCropWidth}×{activeRawMeta.cameraCropHeight})
+                              </button>
+                              <button
+                                type="button"
+                                className={`seg-btn ${activeRawParams.cropMode === 'full' ? 'active' : ''}`}
+                                style={{ flex: 1, fontSize: 10 }}
+                                onClick={() => updateRawParam('cropMode', 'full')}
+                              >
+                                Sensor 3:2 ({activeRawMeta.width}×{activeRawMeta.height})
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       <div className="field-row">
                         <span className="field-label-row">Balance de blancos (Sensor)</span>
                         <div className="seg-group" style={{ width: '100%' }}>
@@ -1834,9 +1906,9 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                         className="btn btn-sm"
                         style={{ width: '100%' }}
                         onClick={() =>
-                          setRawParamsByPhotoId((prev) => ({
+                          setActiveDevelop((prev) => ({
                             ...prev,
-                            [activePhoto.id]: cloneRawDevelopParams(DEFAULT_RAW_DEVELOP_PARAMS),
+                            raw: cloneRawDevelopParams(DEFAULT_RAW_DEVELOP_PARAMS),
                           }))
                         }
                       >

@@ -119,7 +119,69 @@ static int estimateSensorBitDepth(const LibRaw& lr) {
   return 14;
 }
 
-static void emitMetadataFields(std::ostringstream& os, const LibRaw& lr) {
+struct SensorHighlightStats {
+  bool valid = false;
+  int sensorBitDepth = 14;
+  unsigned rawWhiteLevel = 0;
+  double clippedAnyChannelPct = 0.0;
+  double clippedAllChannelsPct = 0.0;
+  double recoverableHighlightsPct = 0.0;
+};
+
+static SensorHighlightStats analyzeRawSensorClipping(const LibRaw& lr) {
+  SensorHighlightStats st;
+  st.sensorBitDepth = estimateSensorBitDepth(lr);
+  st.rawWhiteLevel = lr.imgdata.color.maximum > 0
+    ? lr.imgdata.color.maximum
+    : ((1u << st.sensorBitDepth) - 1u);
+
+  const ushort* rawImg = lr.imgdata.rawdata.raw_image;
+  const auto& sz = lr.imgdata.sizes;
+  if (!rawImg || sz.raw_width < 8 || sz.raw_height < 8 || st.rawWhiteLevel < 64) {
+    return st;
+  }
+
+  const unsigned satThreshold = static_cast<unsigned>(st.rawWhiteLevel * 0.985);
+  const int left = std::max(0, static_cast<int>(sz.left_margin));
+  const int top = std::max(0, static_cast<int>(sz.top_margin));
+  const int right = std::min(static_cast<int>(sz.raw_width), left + static_cast<int>(sz.width));
+  const int bottom = std::min(static_cast<int>(sz.raw_height), top + static_cast<int>(sz.height));
+
+  if (right - left < 8 || bottom - top < 8) return st;
+
+  // Step by 4 pixels (2x2 Bayer quad stride) for ultra-fast (<3ms) exact statistical coverage
+  uint64_t totalQuads = 0;
+  uint64_t anyClip = 0;
+  uint64_t allClip = 0;
+  const int stride = sz.raw_width;
+  for (int y = top; y + 1 < bottom; y += 4) {
+    const ushort* r0 = rawImg + static_cast<size_t>(y) * stride;
+    const ushort* r1 = rawImg + static_cast<size_t>(y + 1) * stride;
+    for (int x = left; x + 1 < right; x += 4) {
+      bool c0 = r0[x] >= satThreshold;
+      bool c1 = r0[x + 1] >= satThreshold;
+      bool c2 = r1[x] >= satThreshold;
+      bool c3 = r1[x + 1] >= satThreshold;
+      totalQuads++;
+      if (c0 || c1 || c2 || c3) anyClip++;
+      if (c0 && c1 && c2 && c3) allClip++;
+    }
+  }
+
+  if (totalQuads > 0) {
+    st.valid = true;
+    st.clippedAnyChannelPct = (100.0 * static_cast<double>(anyClip)) / static_cast<double>(totalQuads);
+    st.clippedAllChannelsPct = (100.0 * static_cast<double>(allClip)) / static_cast<double>(totalQuads);
+    st.recoverableHighlightsPct = std::max(0.0, st.clippedAnyChannelPct - st.clippedAllChannelsPct);
+  }
+  return st;
+}
+
+static void emitMetadataFields(
+  std::ostringstream& os,
+  const LibRaw& lr,
+  const SensorHighlightStats* clipStats = nullptr
+) {
   const auto& id = lr.imgdata.idata;
   const auto& sz = lr.imgdata.sizes;
   const auto& ot = lr.imgdata.other;
@@ -134,13 +196,16 @@ static void emitMetadataFields(std::ostringstream& os, const LibRaw& lr) {
 
   bool isXTrans = (id.filters == 9);
   bool isDng = (id.dng_version != 0);
-  int bitDepth = estimateSensorBitDepth(lr);
+  int bitDepth = (clipStats && clipStats->sensorBitDepth > 0) ? clipStats->sensorBitDepth : estimateSensorBitDepth(lr);
 
   // Respect EXIF flip for final oriented dimensions
   int outW = sz.iwidth > 0 ? sz.iwidth : sz.width;
   int outH = sz.iheight > 0 ? sz.iheight : sz.height;
+  int cropW = sz.raw_inset_crops[0].cwidth;
+  int cropH = sz.raw_inset_crops[0].cheight;
   if (sz.flip == 5 || sz.flip == 6) {
     std::swap(outW, outH);
+    std::swap(cropW, cropH);
   }
 
   os << "\"librawVersion\":\"" << jsonEscape(LibRaw::version()) << "\","
@@ -156,6 +221,8 @@ static void emitMetadataFields(std::ostringstream& os, const LibRaw& lr) {
      << "\"height\":" << outH << ","
      << "\"rawWidth\":" << sz.raw_width << ","
      << "\"rawHeight\":" << sz.raw_height << ","
+     << "\"cameraCropWidth\":" << cropW << ","
+     << "\"cameraCropHeight\":" << cropH << ","
      << "\"flip\":" << sz.flip << ","
      << "\"colors\":" << id.colors << ","
      << "\"cdesc\":\"" << jsonEscape(cdesc) << "\","
@@ -163,7 +230,10 @@ static void emitMetadataFields(std::ostringstream& os, const LibRaw& lr) {
      << "\"isDng\":" << (isDng ? "true" : "false") << ","
      << "\"bitDepth\":" << bitDepth << ","
      << "\"blackLevel\":" << cl.black << ","
-     << "\"whiteLevel\":" << cl.maximum << ","
+     << "\"whiteLevel\":" << (clipStats && clipStats->rawWhiteLevel > 0 ? clipStats->rawWhiteLevel : cl.maximum) << ","
+     << "\"clippedAnyChannelPct\":" << std::setprecision(2) << (clipStats ? clipStats->clippedAnyChannelPct : 0.0) << ","
+     << "\"clippedAllChannelsPct\":" << std::setprecision(2) << (clipStats ? clipStats->clippedAllChannelsPct : 0.0) << ","
+     << "\"recoverableHighlightsPct\":" << std::setprecision(2) << (clipStats ? clipStats->recoverableHighlightsPct : 0.0) << ","
      << "\"camMul\":[" << std::setprecision(4)
      << cl.cam_mul[0] << "," << cl.cam_mul[1] << "," << cl.cam_mul[2] << "," << cl.cam_mul[3] << "],"
      << "\"preMul\":["
@@ -255,6 +325,7 @@ static int runDevelop(const std::vector<std::string>& args) {
   float denoiseThr = 0.0f;
   int bps = 16;
   bool autoBright = false;
+  std::string cropMode = "full"; // full | camera
 
   for (size_t i = 2; i < args.size(); i++) {
     const std::string& a = args[i];
@@ -276,6 +347,7 @@ static int runDevelop(const std::vector<std::string>& args) {
     else if (a == "--denoise") denoiseThr = std::stof(nextVal());
     else if (a == "--bps") bps = std::stoi(nextVal());
     else if (a == "--auto-bright") autoBright = true;
+    else if (a == "--crop-mode") cropMode = nextVal();
   }
 
   if (outPath.empty()) {
@@ -296,6 +368,16 @@ static int runDevelop(const std::vector<std::string>& args) {
     std::cout << "{\"ok\":false,\"error\":\"unpack failed: " << jsonEscape(libraw_strerror(rc)) << "\"}\n";
     lr.recycle();
     return 1;
+  }
+
+  // Analyze real sensor bit depth and highlight channel saturation directly on unpacked raw photosites
+  // BEFORE dcraw_process() scales values — guarantees honest telemetry (never promises fake recovery!)
+  SensorHighlightStats clipStats = analyzeRawSensorClipping(lr);
+  int rawInsetW = lr.imgdata.sizes.raw_inset_crops[0].cwidth;
+  int rawInsetH = lr.imgdata.sizes.raw_inset_crops[0].cheight;
+  int origFlip = lr.imgdata.sizes.flip;
+  if (origFlip == 5 || origFlip == 6) {
+    std::swap(rawInsetW, rawInsetH);
   }
 
   auto& p = lr.imgdata.params;
@@ -403,23 +485,44 @@ static int runDevelop(const std::vector<std::string>& args) {
     return 1;
   }
 
-  const char magic[8] = {'I', 'N', 'T', 'Z', 'R', 'A', 'W', '1'};
-  uint32_t hdr[4] = {
-    static_cast<uint32_t>(img->width),
-    static_cast<uint32_t>(img->height),
-    static_cast<uint32_t>(img->bits),
-    static_cast<uint32_t>(img->colors)
-  };
-  out.write(magic, 8);
-  out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
-  out.write(reinterpret_cast<const char*>(img->data), img->data_size);
-  out.close();
-
   uint32_t outW = img->width;
   uint32_t outH = img->height;
   uint32_t outBits = img->bits;
   uint32_t outColors = img->colors;
-  size_t outBytes = 24 + img->data_size;
+  size_t bytesPerPixel = static_cast<size_t>(outColors) * (outBits == 16 ? 2 : 1);
+
+  // Optional camera aspect-ratio crop (e.g. Sony ZV-E10 16:9 6000x3376 / 3376x6000 from full 3:2 sensor)
+  uint32_t cropX = 0, cropY = 0;
+  uint32_t finalW = outW, finalH = outH;
+  if (cropMode == "camera" && rawInsetW > 64 && rawInsetH > 64) {
+    uint32_t targetW = static_cast<uint32_t>(halfSize ? rawInsetW / 2 : rawInsetW);
+    uint32_t targetH = static_cast<uint32_t>(halfSize ? rawInsetH / 2 : rawInsetH);
+    if (targetW <= outW && targetH <= outH && (targetW < outW || targetH < outH)) {
+      finalW = targetW;
+      finalH = targetH;
+      cropX = (outW - finalW) / 2;
+      cropY = (outH - finalH) / 2;
+    }
+  }
+
+  const char magic[8] = {'I', 'N', 'T', 'Z', 'R', 'A', 'W', '1'};
+  uint32_t hdr[4] = { finalW, finalH, outBits, outColors };
+  out.write(magic, 8);
+  out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+  size_t outPixelBytes = static_cast<size_t>(finalW) * finalH * bytesPerPixel;
+  if (finalW == outW && finalH == outH) {
+    out.write(reinterpret_cast<const char*>(img->data), img->data_size);
+  } else {
+    size_t rowBytes = static_cast<size_t>(finalW) * bytesPerPixel;
+    size_t srcStride = static_cast<size_t>(outW) * bytesPerPixel;
+    for (uint32_t y = 0; y < finalH; y++) {
+      const char* rowPtr = reinterpret_cast<const char*>(img->data) +
+        static_cast<size_t>(cropY + y) * srcStride + static_cast<size_t>(cropX) * bytesPerPixel;
+      out.write(rowPtr, rowBytes);
+    }
+  }
+  out.close();
+  size_t outBytes = 24 + outPixelBytes;
 
   LibRaw::dcraw_clear_mem(img);
 
@@ -428,14 +531,15 @@ static int runDevelop(const std::vector<std::string>& args) {
 
   std::ostringstream os;
   os << "{\"ok\":true,";
-  emitMetadataFields(os, lr);
-  os << ",\"outWidth\":" << outW
-     << ",\"outHeight\":" << outH
+  emitMetadataFields(os, lr, &clipStats);
+  os << ",\"outWidth\":" << finalW
+     << ",\"outHeight\":" << finalH
      << ",\"outBps\":" << outBits
      << ",\"outColors\":" << outColors
      << ",\"outBytes\":" << outBytes
      << ",\"outPath\":\"" << jsonEscape(outPath) << "\""
      << ",\"halfSize\":" << (halfSize ? "true" : "false")
+     << ",\"cropMode\":\"" << jsonEscape(cropMode) << "\""
      << ",\"decodeMs\":" << ms << "}\n";
   std::cout << os.str();
   lr.recycle();

@@ -28,11 +28,20 @@ import {
   SUPPORTED_RAW_EXTENSIONS,
 } from '../src/engine/rawEngine';
 import {
+  clonePhotoDevelop,
   DEFAULT_PHOTO_DEVELOP,
   developPhotoBuffer,
+  inferPhotoEditMeta,
+  PhotoDevelopState,
 } from '../src/engine/photoDevelopEngine';
 import { encodeRgb16Tiff } from '../src/engine/photoExporter';
-import { BUILTIN_PHOTO_PRESETS } from '../src/engine/photoPresetsEngine';
+import {
+  applyPhotoClipboardSelective,
+  applyPhotoPresetNonDestructive,
+  BUILTIN_PHOTO_PRESETS,
+  createUserPhotoPreset,
+  PhotoClipboardPacket,
+} from '../src/engine/photoPresetsEngine';
 import {
   createHistoryStore,
   ensureTimeline,
@@ -122,17 +131,51 @@ test('16-bit Develop Pipeline: synthetic 16-bit sensor ramp preserves >256 tonal
   assert.deepEqual(ifds[0].t258, [16, 16, 16]);
 });
 
-test('RAW History: undo/redo & non-destructive RAW sensor param tracking', () => {
-  let store = createHistoryStore({ maxEntries: 30, maxMedia: 8 });
-  const key = 'raw:test_sony.arw';
-  store = ensureTimeline(store, key, cloneRawDevelopParams(), 'Inicio RAW');
-  const p1 = cloneRawDevelopParams({ exposureEv: 0.75, highlightMode: 5 });
-  store = pushHistoryState(store, key, p1, 'Exposición RAW +0.75 EV', { coalesceMs: 0 });
+test('RAW History, Presets & Clipboard: non-destructive PhotoDevelopState.raw integration', () => {
+  let store = createHistoryStore<PhotoDevelopState>({ maxEntries: 30, maxMedia: 8 });
+  const key = 'photo-dev:sony_zve10.arw';
+  store = ensureTimeline(store, key, DEFAULT_PHOTO_DEVELOP, 'Inicio RAW');
+
+  const s1: PhotoDevelopState = {
+    ...clonePhotoDevelop(DEFAULT_PHOTO_DEVELOP),
+    raw: cloneRawDevelopParams({ exposureEv: 0.75, highlightMode: 5, cropMode: 'camera' }),
+    contrast: 16,
+  };
+  const meta = inferPhotoEditMeta(DEFAULT_PHOTO_DEVELOP, s1);
+  assert.ok(meta.label.includes('RAW Exposición'), `Expected RAW history label, got ${meta.label}`);
+  store = pushHistoryState(store, key, s1, meta.label, { coalesceMs: 0 });
+
   const u = undoHistory(store, key);
-  assert.equal(u.entry?.state.exposureEv, 0);
+  assert.equal(u.entry?.state.raw, undefined);
   const r = redoHistory(u.store, key);
-  assert.equal(r.entry?.state.exposureEv, 0.75);
-  assert.equal(r.entry?.state.highlightMode, 5);
+  assert.equal(r.entry?.state.raw?.exposureEv, 0.75);
+  assert.equal(r.entry?.state.raw?.highlightMode, 5);
+  assert.equal(r.entry?.state.raw?.cropMode, 'camera');
+
+  // Preset preserves RAW params non-destructively
+  const preset = createUserPhotoPreset({ name: 'Sony ZV-E10 Cine', category: 'Mis Estilos', develop: s1 });
+  const applied = applyPhotoPresetNonDestructive(preset);
+  applied.raw!.exposureEv = -1.0;
+  assert.equal(preset.develop.raw?.exposureEv, 0.75);
+
+  // Selective clipboard copies RAW sensor settings independently
+  const pkt: PhotoClipboardPacket = {
+    schema: 'intenza-photo-clipboard-v1',
+    copiedAt: Date.now(),
+    sourceLabel: '_DSC9141.ARW',
+    develop: s1,
+  };
+  const pasted = applyPhotoClipboardSelective(pkt, DEFAULT_PHOTO_DEVELOP, {
+    raw: true,
+    light: false,
+    color: false,
+    presence: false,
+    curves: false,
+    hsl: false,
+    detail: false,
+  });
+  assert.equal(pasted.raw?.exposureEv, 0.75);
+  assert.equal(pasted.contrast, 0);
 });
 
 // 2. Native LibRaw Binary & Real Multi-Manufacturer RAW File Tests
@@ -299,6 +342,83 @@ if (fs.existsSync(decoderExe)) {
       assert.ok(pRgb[1] > bRgb[1] * 1.25, 'Pre-conversion +1 EV RAW exposure must significantly brighten sensor output');
 
       for (const f of [binWarm, binCool, binBase, binPlus]) {
+        try { fs.unlinkSync(f); } catch { /* ignore */ }
+      }
+    });
+
+    test('Sony ZV-E10 Full 20.3 MP (3376x6000 camera crop) & 24.2 MP (4024x6024 full sensor): 14-bit sensor vs 16-bit output & honest highlight telemetry', () => {
+      const binCamCrop = path.join(tmpOutDir, 'zve10_20mp_crop.bin');
+      const binFullSensor = path.join(tmpOutDir, 'zve10_24mp_full.bin');
+
+      // 1. Exact Sony ZV-E10 16:9 camera crop (6000x3376 oriented portrait -> 3376x6000, 20.3 MP)
+      const resCrop = runDecoder([
+        'develop',
+        sonyArw,
+        '--out',
+        binCamCrop,
+        '--full',
+        '--bps',
+        '16',
+        '--crop-mode',
+        'camera',
+        '--wb',
+        'camera',
+        '--highlight',
+        '2',
+        '--demosaic',
+        'dht',
+      ]);
+      assert.equal(resCrop.ok, true);
+      assert.equal(resCrop.bitDepth, 14, `Expected true 14-bit sensor capture, got ${resCrop.bitDepth}`);
+      assert.equal(resCrop.outBps, 16, 'Output container must be 16-bit/channel');
+      assert.equal(resCrop.outWidth, 3376, `Expected 3376 portrait width (6000x3376 crop), got ${resCrop.outWidth}`);
+      assert.equal(resCrop.outHeight, 6000, `Expected 6000 portrait height (6000x3376 crop), got ${resCrop.outHeight}`);
+      assert.ok(Number(resCrop.clippedAnyChannelPct) >= Number(resCrop.clippedAllChannelsPct));
+      assert.ok(
+        Math.abs(
+          Number(resCrop.recoverableHighlightsPct) -
+            (Number(resCrop.clippedAnyChannelPct) - Number(resCrop.clippedAllChannelsPct))
+        ) <= 0.05
+      );
+
+      // Export full 20.3 MP 16-bit TIFF and verify header & dimensions back with UTIF
+      const frameCrop = readIntzRawBin(binCamCrop);
+      const tiff20Mp = encodeRgb16Tiff({
+        rgb16: frameCrop.rgb16,
+        width: frameCrop.width,
+        height: frameCrop.height,
+        colorSpace: 'srgb',
+      });
+      const ab20 = tiff20Mp.buffer.slice(tiff20Mp.byteOffset, tiff20Mp.byteOffset + tiff20Mp.byteLength);
+      const ifds20 = UTIF.decode(ab20);
+      assert.deepEqual(ifds20[0].t256, [3376]);
+      assert.deepEqual(ifds20[0].t257, [6000]);
+      assert.deepEqual(ifds20[0].t258, [16, 16, 16]);
+
+      // 2. Full 3:2 24.2 MP sensor (4024x6024 portrait)
+      const resFull = runDecoder([
+        'develop',
+        sonyArw,
+        '--out',
+        binFullSensor,
+        '--full',
+        '--bps',
+        '16',
+        '--crop-mode',
+        'full',
+        '--wb',
+        'camera',
+      ]);
+      assert.equal(resFull.ok, true);
+      assert.equal(resFull.bitDepth, 14);
+      assert.equal(resFull.outWidth, 4024);
+      assert.equal(resFull.outHeight, 6024);
+
+      console.log(
+        `         ZV-E10 20.3MP crop (3376x6000): ${resCrop.decodeMs}ms | 24.2MP sensor (4024x6024): ${resFull.decodeMs}ms | sensor=14b->out=16b | recov=${resCrop.recoverableHighlightsPct}% irrecov3ch=${resCrop.clippedAllChannelsPct}% | TIFF16=${(tiff20Mp.byteLength / 1048576).toFixed(1)}MB`
+      );
+
+      for (const f of [binCamCrop, binFullSensor]) {
         try { fs.unlinkSync(f); } catch { /* ignore */ }
       }
     });

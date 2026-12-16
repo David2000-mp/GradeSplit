@@ -2171,6 +2171,8 @@ ipcMain.handle('raw:probe', async (_event, filePath: string) => {
       height: Number(res.height) || 0,
       rawWidth: Number(res.rawWidth) || 0,
       rawHeight: Number(res.rawHeight) || 0,
+      cameraCropWidth: Number(res.cameraCropWidth) || 0,
+      cameraCropHeight: Number(res.cameraCropHeight) || 0,
       flip: Number(res.flip) || 0,
       colors: Number(res.colors) || 3,
       cdesc: String(res.cdesc || 'RGBG'),
@@ -2179,6 +2181,9 @@ ipcMain.handle('raw:probe', async (_event, filePath: string) => {
       bitDepth: Number(res.bitDepth) || 14,
       blackLevel: Number(res.blackLevel) || 0,
       whiteLevel: Number(res.whiteLevel) || 16383,
+      clippedAnyChannelPct: Number(res.clippedAnyChannelPct) || 0,
+      clippedAllChannelsPct: Number(res.clippedAllChannelsPct) || 0,
+      recoverableHighlightsPct: Number(res.recoverableHighlightsPct) || 0,
       camMul: Array.isArray(res.camMul) ? res.camMul : [1, 1, 1, 1],
       preMul: Array.isArray(res.preMul) ? res.preMul : [1, 1, 1, 1],
     };
@@ -2218,6 +2223,7 @@ ipcMain.handle(
         colorMatrix: 0 | 1 | 3;
         outputSpace: 'srgb' | 'adobe_rgb' | 'wide' | 'prophoto';
         denoiseThreshold: number;
+        cropMode?: 'camera' | 'full';
         qualityMode: 'fast' | 'full';
       };
     }
@@ -2264,6 +2270,8 @@ ipcMain.handle(
       'srgb',
       '--denoise',
       String(params.denoiseThreshold ?? 0),
+      '--crop-mode',
+      params.cropMode === 'full' ? 'full' : 'camera',
     ];
 
     try {
@@ -2297,6 +2305,8 @@ ipcMain.handle(
         height: Number(res.height) || height,
         rawWidth: Number(res.rawWidth) || width,
         rawHeight: Number(res.rawHeight) || height,
+        cameraCropWidth: Number(res.cameraCropWidth) || 0,
+        cameraCropHeight: Number(res.cameraCropHeight) || 0,
         flip: Number(res.flip) || 0,
         colors: Number(res.colors) || 3,
         cdesc: String(res.cdesc || 'RGBG'),
@@ -2305,6 +2315,9 @@ ipcMain.handle(
         bitDepth: Number(res.bitDepth) || 14,
         blackLevel: Number(res.blackLevel) || 0,
         whiteLevel: Number(res.whiteLevel) || 16383,
+        clippedAnyChannelPct: Number(res.clippedAnyChannelPct) || 0,
+        clippedAllChannelsPct: Number(res.clippedAllChannelsPct) || 0,
+        recoverableHighlightsPct: Number(res.recoverableHighlightsPct) || 0,
         camMul: Array.isArray(res.camMul) ? res.camMul : [1, 1, 1, 1],
         preMul: Array.isArray(res.preMul) ? res.preMul : [1, 1, 1, 1],
       };
