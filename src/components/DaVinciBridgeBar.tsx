@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -17,6 +18,7 @@ import {
   DaVinciSendMode,
   DaVinciSyncRecord,
 } from '../types';
+import { auditClipNodeStructure } from '../engine/nodeStructureAudit';
 
 interface DaVinciBridgeBarProps {
   status: DaVinciBridgeStatus | null;
@@ -53,19 +55,23 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const nodeAudit = useMemo(() => auditClipNodeStructure(status), [status]);
+
   useEffect(() => {
-    if (!menuOpen && !historyOpen) return;
+    if (!menuOpen && !historyOpen && !auditOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
         setHistoryOpen(false);
+        setAuditOpen(false);
       }
     };
     window.addEventListener('mousedown', onDocClick);
     return () => window.removeEventListener('mousedown', onDocClick);
-  }, [menuOpen, historyOpen]);
+  }, [menuOpen, historyOpen, auditOpen]);
 
   const connected = Boolean(status?.connected);
   const procRunning = Boolean(status?.processRunning);
@@ -178,12 +184,37 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
             <RefreshCw size={11} className={isChecking ? 'spin-icon' : ''} />
           </button>
 
+          {connected && (
+            <button
+              className={`btn btn-ghost btn-sm dvr-icon-btn ${auditOpen ? 'active-btn' : ''}`}
+              onClick={() => {
+                setAuditOpen((v) => !v);
+                setMenuOpen(false);
+                setHistoryOpen(false);
+              }}
+              title={`Node Structure Audit (solo lectura) · Salud ${nodeAudit.healthScore}% · ${nodeAudit.findings.length} hallazgo(s)`}
+            >
+              <Activity
+                size={11}
+                style={{
+                  color:
+                    nodeAudit.findings.some((f) => f.severity === 'critical')
+                      ? '#F04424'
+                      : nodeAudit.findings.some((f) => f.severity === 'warning')
+                        ? '#FFC400'
+                        : '#7DBB91',
+                }}
+              />
+            </button>
+          )}
+
           {history.length > 0 && (
             <button
               className={`btn btn-ghost btn-sm dvr-icon-btn ${historyOpen ? 'active-btn' : ''}`}
               onClick={() => {
                 setHistoryOpen((v) => !v);
                 setMenuOpen(false);
+                setAuditOpen(false);
               }}
               title={`Historial de envíos (${history.length})`}
             >
@@ -390,6 +421,65 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
               </span>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Read-Only Node Structure Audit Popup */}
+      {auditOpen && (
+        <div className="dvr-popover dvr-history-pop" style={{ minWidth: 320, maxWidth: 380 }}>
+          <div className="dvr-pop-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Node Structure Audit (Solo lectura)</span>
+            <span
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontWeight: 700,
+                color: nodeAudit.healthScore >= 85 ? '#7DBB91' : nodeAudit.healthScore >= 65 ? '#FFC400' : '#F04424',
+              }}
+            >
+              Salud {nodeAudit.healthScore}%
+            </span>
+          </div>
+          <div style={{ padding: '6px 10px', fontSize: 10.5, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border)' }}>
+            <strong>{nodeAudit.clipName}</strong> · {nodeAudit.totalNodes} nodos ({nodeAudit.enabledNodes} activos, {nodeAudit.disabledNodes} apagados, {nodeAudit.lutNodes} con LUT)
+          </div>
+          {nodeAudit.findings.length === 0 ? (
+            <div style={{ padding: '10px', fontSize: 11, color: '#7DBB91' }}>
+              Sin anomalías estructurales detectadas en este grafo de nodos.
+            </div>
+          ) : (
+            <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+              {nodeAudit.findings.map((f, idx) => (
+                <div
+                  key={`${f.code}-${idx}`}
+                  style={{
+                    padding: '7px 10px',
+                    borderBottom: '1px solid rgba(255,255,255,0.06)',
+                    fontSize: 10.5,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      color:
+                        f.severity === 'critical'
+                          ? '#F04424'
+                          : f.severity === 'warning'
+                            ? '#FFC400'
+                            : 'var(--text-primary)',
+                    }}
+                  >
+                    {f.title}
+                  </div>
+                  <div style={{ color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.35 }}>
+                    {f.detail}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ padding: '6px 10px', fontSize: 9.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+            {nodeAudit.apiLimitations[0]}
+          </div>
         </div>
       )}
     </div>

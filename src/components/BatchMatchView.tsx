@@ -1,6 +1,9 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
+  Ban,
+  CheckCircle2,
   ClipboardCopy,
   ClipboardPaste,
   Download,
@@ -12,14 +15,22 @@ import {
   LayoutGrid,
   Layers,
   Redo2,
+  RotateCcw,
+  Send,
   Sparkles,
   Trash2,
   Undo2,
   Upload,
+  XCircle,
 } from 'lucide-react';
 import { LoadedStill, TimelineFrameItem } from '../types';
 import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
 import type { GradeAdjustmentPacket } from '../engine/gradeClipboard';
+import { auditTimelineNodeConsistency } from '../engine/nodeStructureAudit';
+import {
+  TimelineOperationRun,
+  summarizeTimelineRun,
+} from '../engine/timelineOperationLog';
 
 interface BatchMatchViewProps {
   clientRefs: LoadedStill[];
@@ -62,6 +73,14 @@ interface BatchMatchViewProps {
   onCopyClipGrade?: (clipId: string) => void;
   onPasteToClip?: (clipId: string) => void;
   onPasteToAllClips?: () => void;
+  /** Timeline Intelligence: per-clip exclusion & safe non-destructive multi-clip apply */
+  excludedClipIds?: Record<string, boolean>;
+  onToggleExcludeClip?: (clipId: string) => void;
+  timelineRun?: TimelineOperationRun | null;
+  isApplyingTimeline?: boolean;
+  onApplyTimelineSafe?: (resumeOnly?: boolean) => void;
+  onCancelTimelineApply?: () => void;
+  onClearTimelineRun?: () => void;
 }
 
 type SortMode = 'worst-first' | 'best-first' | 'original';
@@ -112,6 +131,13 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onCopyClipGrade,
   onPasteToClip,
   onPasteToAllClips,
+  excludedClipIds = {},
+  onToggleExcludeClip,
+  timelineRun = null,
+  isApplyingTimeline = false,
+  onApplyTimelineSafe,
+  onCancelTimelineApply,
+  onClearTimelineRun,
 }) => {
   const [sortMode, setSortMode] = useState<SortMode>('worst-first');
   const [dragRefOver, setDragRefOver] = useState(false);
@@ -119,6 +145,20 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
 
   const refsInputRef = useRef<HTMLInputElement>(null);
   const clipsInputRef = useRef<HTMLInputElement>(null);
+
+  const timelineItemsList = useMemo(() => Object.values(timelineInfo), [timelineInfo]);
+  const timelineAudit = useMemo(
+    () => auditTimelineNodeConsistency(timelineItemsList),
+    [timelineItemsList]
+  );
+  const excludedCount = useMemo(
+    () => summary.items.filter((it) => Boolean(excludedClipIds[it.clip.id])).length,
+    [summary.items, excludedClipIds]
+  );
+  const activeRunSummary = useMemo(
+    () => (timelineRun ? summarizeTimelineRun(timelineRun) : null),
+    [timelineRun]
+  );
 
   const sortedItems = useMemo(() => {
     const arr = [...summary.items];
@@ -448,8 +488,108 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                 <Layers size={13} />
                 LUT Maestra
               </button>
+
+              {onApplyTimelineSafe && timelineItemsList.length > 0 && (
+                isApplyingTimeline ? (
+                  <button
+                    className="btn btn-sm"
+                    style={{ borderColor: '#F04424', color: '#F04424' }}
+                    onClick={onCancelTimelineApply}
+                    title="Detener la aplicación en timeline tras el clip actual (puedes reanudar después)"
+                  >
+                    <XCircle size={13} />
+                    Cancelar envío
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-sm"
+                    style={{ borderColor: '#FFC400', color: '#FFC400' }}
+                    onClick={() => onApplyTimelineSafe(false)}
+                    disabled={isBatchExporting || summary.items.length - excludedCount <= 0}
+                    title="Aplica en DaVinci Resolve creando SIEMPRE una nueva versión por clip (respeta clips excluidos y nunca sobrescribe originales)"
+                  >
+                    <Send size={13} />
+                    Aplicar Timeline ({summary.items.length - excludedCount})
+                  </button>
+                )
+              )}
             </div>
           </div>
+
+          {/* Read-Only Timeline Node Consistency Audit & Operation Log Recovery Strip */}
+          {(timelineAudit.totalClips > 0 || activeRunSummary) && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '7px 12px',
+                borderRadius: 8,
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border)',
+                fontSize: 11,
+              }}
+            >
+              {timelineAudit.totalClips > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Activity
+                    size={13}
+                    style={{
+                      color:
+                        timelineAudit.consistencyScore >= 85
+                          ? '#7DBB91'
+                          : timelineAudit.consistencyScore >= 65
+                            ? '#FFC400'
+                            : '#F04424',
+                    }}
+                  />
+                  <span>
+                    <strong>Auditoría Timeline (solo lectura):</strong> {timelineAudit.gradedClips}/{timelineAudit.totalClips} con grade ·
+                    nodos {timelineAudit.minNodes}–{timelineAudit.maxNodes} (mediana {timelineAudit.medianNodes}) ·
+                    consistencia <strong>{timelineAudit.consistencyScore}%</strong>
+                  </span>
+                  {excludedCount > 0 && (
+                    <span style={{ color: '#FFC400', fontWeight: 600 }}>
+                      · {excludedCount} excluido{excludedCount > 1 ? 's' : ''}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {activeRunSummary && timelineRun && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <CheckCircle2 size={12} style={{ color: '#7DBB91' }} />
+                  <span>
+                    Registro: <strong>{activeRunSummary.applied}</strong> aplicados ·{' '}
+                    {activeRunSummary.excluded} excluidos · {activeRunSummary.failed} fallidos
+                    {activeRunSummary.pending > 0 ? ` · ${activeRunSummary.pending} pendientes` : ''}
+                  </span>
+                  {activeRunSummary.canResume && onApplyTimelineSafe && !isApplyingTimeline && (
+                    <button
+                      className="btn btn-sm"
+                      style={{ padding: '2px 8px', fontSize: 10.5, borderColor: '#FFC400', color: '#FFC400' }}
+                      onClick={() => onApplyTimelineSafe(true)}
+                      title="Reanuda únicamente los clips pendientes o fallidos sin tocar los ya aplicados"
+                    >
+                      <RotateCcw size={11} />
+                      Reanudar ({activeRunSummary.pending + activeRunSummary.failed})
+                    </button>
+                  )}
+                  {onClearTimelineRun && !isApplyingTimeline && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 6px', fontSize: 10 }}
+                      onClick={onClearTimelineRun}
+                    >
+                      Limpiar log
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Auto-Matched Results List */}
           <div className="batch-results-list">
@@ -463,10 +603,12 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
               const isSelected =
                 selectedClipId === item.clip.id ||
                 (!selectedClipId && activeFinalId === item.clip.id && activeRefId === item.bestRef.id);
+              const isExcluded = Boolean(excludedClipIds[item.clip.id]);
               return (
                 <div
                   key={item.clip.id}
                   className={`batch-match-row ${isSelected ? 'selected' : ''}`}
+                  style={isExcluded ? { opacity: 0.48, filter: 'grayscale(0.45)' } : undefined}
                   onClick={() => onSelectClip?.(item.clip.id)}
                 >
                   {/* Pair Preview: Clip -> Best Matching Ref */}
@@ -492,6 +634,30 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                         emparejado con <strong>{item.bestRef.name}</strong> · luz {item.affinityPct}%
                         {tl && !tl.hasGrade ? ' · sin grade' : ''}
                       </span>
+                      {onToggleExcludeClip && (
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isExcluded ? 'btn-active' : 'btn-ghost'}`}
+                          style={{
+                            padding: '1px 6px',
+                            fontSize: 10,
+                            color: isExcluded ? '#F04424' : 'var(--text-muted)',
+                            borderColor: isExcluded ? 'rgba(240, 68, 36, 0.45)' : undefined,
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleExcludeClip(item.clip.id);
+                          }}
+                          title={
+                            isExcluded
+                              ? 'Clip excluido de operaciones de lote/timeline — clic para incluir'
+                              : 'Excluir este clip de envíos masivos a timeline y exportación de LUTs'
+                          }
+                        >
+                          <Ban size={10} />
+                          {isExcluded ? 'Excluido' : 'Excluir'}
+                        </button>
+                      )}
                       {pasted && (
                         <span className="batch-pasted-pill" title={`Ajustes pegados desde ${pasted.sourceLabel}`}>
                           Ajustes: {pasted.sourceLabel}

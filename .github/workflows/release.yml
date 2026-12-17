@@ -28,6 +28,7 @@ jobs:
       - run: npm run test:stageg
       - run: npm run test:hardening
       - run: npm run test:v4
+      - run: npm run test:commercial
       - run: npm run dist:win
       - name: Upload Release Assets (idempotent)
         env:

@@ -77,10 +77,26 @@ import {
 } from './engine/colorSimilarity';
 import { GuideOverlay, QCViewMode } from './engine/qcViewEffects';
 import {
+  buildCommercialClientReportHtml,
   buildMatchReportJson,
   buildMatchReportText,
   renderMatchReportPngBytes,
 } from './engine/reportExporter';
+import {
+  analyzeReferenceStill,
+  compareReferenceProfiles,
+} from './engine/referenceIntelligence';
+import {
+  TimelineOperationRun,
+  clearTimelineOperationRun,
+  createTimelineOperationRun,
+  finalizeTimelineRun,
+  getPendingEntries,
+  loadTimelineOperationRun,
+  saveTimelineOperationRun,
+  summarizeTimelineRun,
+  updateTimelineEntry,
+} from './engine/timelineOperationLog';
 import {
   BatchClipMatch,
   buildBatchReportText,
@@ -191,7 +207,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('4.0.0');
+  const [appVersion, setAppVersion] = useState<string>('4.1.0');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [followPremiere, setFollowPremiere] = useState<boolean>(true);
   const lastFollowedPremiereKeyRef = useRef<string>('');
@@ -498,6 +514,44 @@ export default function App() {
       return null;
     }
   }, [refStill, lutPreviewStill, roi]);
+
+  // Commercial Pillar A: Deterministic Reference Intelligence & Reference-to-Reference Comparison
+  const refIntelligence = useMemo(() => {
+    if (!refStill) return null;
+    try {
+      return analyzeReferenceStill(refStill, roi);
+    } catch {
+      return null;
+    }
+  }, [refStill, roi]);
+
+  const refComparison = useMemo(() => {
+    if (!refIntelligence || galleryRefs.length < 2) return null;
+    const peer = galleryRefs.find((r) => r.id !== refStill?.id);
+    if (!peer) return null;
+    try {
+      return compareReferenceProfiles(refIntelligence, analyzeReferenceStill(peer));
+    } catch {
+      return null;
+    }
+  }, [refIntelligence, galleryRefs, refStill?.id]);
+
+  // Commercial Pillar C: Per-clip exclusion & non-destructive Timeline Operation Log / Recovery
+  const [excludedClipIds, setExcludedClipIds] = useState<Record<string, boolean>>({});
+  const [timelineRun, setTimelineRun] = useState<TimelineOperationRun | null>(() =>
+    loadTimelineOperationRun()
+  );
+  const [isApplyingTimeline, setIsApplyingTimeline] = useState(false);
+  const cancelTimelineApplyRef = useRef(false);
+
+  const handleToggleExcludeClip = useCallback((clipId: string) => {
+    setExcludedClipIds((prev) => {
+      const next = { ...prev };
+      if (next[clipId]) delete next[clipId];
+      else next[clipId] = true;
+      return next;
+    });
+  }, []);
 
   // Stage stills: either Ref | Final(+LUT) OR Clip Original | Clip + LUT!
   const displayedRefStill =
@@ -1695,11 +1749,12 @@ export default function App() {
 
   const handleExportAllLutsToDaVinci = useCallback(
     async (onlyPriority: boolean) => {
+      const included = batchSummary.items.filter((i) => !excludedClipIds[i.clip.id]);
       const targets = onlyPriority
-        ? batchSummary.items.filter((i) => i.bestReport.overall < 75)
-        : batchSummary.items;
+        ? included.filter((i) => i.bestReport.overall < 75)
+        : included;
       if (targets.length === 0) {
-        showToast({ message: 'No hay clips que exportar en este criterio.', type: 'info' });
+        showToast({ message: 'No hay clips activos (no excluidos) para exportar en este criterio.', type: 'info' });
         return;
       }
       if (!window.electronAPI?.batchWriteFiles) return;
@@ -1732,8 +1787,214 @@ export default function App() {
         setIsBatchExporting(false);
       }
     },
-    [batchSummary.items, lutSettings, davinciLutDir, showToast]
+    [batchSummary.items, excludedClipIds, lutSettings, davinciLutDir, showToast]
   );
+
+  const handleApplyTimelineSafe = useCallback(
+    async (resumeOnly = false) => {
+      if (isApplyingTimeline) return;
+      const api = window.electronAPI;
+      if (!api?.applyPowerGradeToItem) {
+        showToast({ message: 'Conecta DaVinci Resolve Studio para aplicar correcciones a la línea de tiempo.', type: 'info' });
+        return;
+      }
+
+      let run: TimelineOperationRun;
+      if (resumeOnly && timelineRun) {
+        run = timelineRun;
+      } else {
+        run = createTimelineOperationRun({
+          timelineName: resolveStatus?.timelineName || config.metaProject || 'Timeline activa',
+          clips: batchSummary.items.map((item) => ({
+            clipId: item.clip.id,
+            resolveItemId: timelineInfo[item.clip.id]?.uniqueId ?? null,
+            clipName: item.clip.name,
+            refName: item.bestRef.name,
+            excluded: Boolean(excludedClipIds[item.clip.id]),
+          })),
+        });
+      }
+
+      const pending = getPendingEntries(run);
+      if (pending.length === 0) {
+        showToast({ message: 'No quedan clips pendientes en este registro de timeline.', type: 'info' });
+        return;
+      }
+
+      cancelTimelineApplyRef.current = false;
+      setIsApplyingTimeline(true);
+      setTimelineRun(run);
+      saveTimelineOperationRun(run);
+
+      try {
+        for (const entry of pending) {
+          if (cancelTimelineApplyRef.current) break;
+          if (excludedClipIds[entry.clipId]) {
+            run = updateTimelineEntry(run, entry.clipId, { status: 'excluded' });
+            setTimelineRun(run);
+            saveTimelineOperationRun(run);
+            continue;
+          }
+          const pg = pgSuggestions[entry.clipId];
+          if (!entry.resolveItemId || !pg?.drxPath) {
+            run = updateTimelineEntry(run, entry.clipId, {
+              status: 'failed',
+              error: !entry.resolveItemId
+                ? 'Clip no proviene de lectura de timeline de Resolve'
+                : 'Sin PowerGrade (.drx) sugerido — usa "Todas LUTs → IGUALAR" para este clip',
+            });
+            setTimelineRun(run);
+            saveTimelineOperationRun(run);
+            continue;
+          }
+          const versionName = `INTENZA_${pg.label.replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 24)}`;
+          const res = await api.applyPowerGradeToItem({
+            itemId: entry.resolveItemId,
+            drxPath: pg.drxPath,
+            versionName,
+          });
+          run = updateTimelineEntry(run, entry.clipId, {
+            status: res.ok ? 'applied' : 'failed',
+            previousVersion: res.previousVersion ?? null,
+            createdVersion: res.activeVersion ?? versionName,
+            error: res.ok ? null : res.error ?? 'Error al aplicar en Resolve',
+          });
+          setTimelineRun(run);
+          saveTimelineOperationRun(run);
+        }
+
+        const finalRun = finalizeTimelineRun(run, cancelTimelineApplyRef.current);
+        setTimelineRun(finalRun);
+        saveTimelineOperationRun(finalRun);
+        const st = summarizeTimelineRun(finalRun);
+        showToast(
+          {
+            message: cancelTimelineApplyRef.current
+              ? `Envío pausado: ${st.applied} aplicados, ${st.pending + st.failed} pendientes (puedes reanudar).`
+              : `Timeline actualizada sin sobrescribir originales: ${st.applied} aplicados, ${st.excluded} excluidos, ${st.failed} omitidos.`,
+            type: st.applied > 0 ? 'success' : 'info',
+          },
+          7000
+        );
+      } finally {
+        setIsApplyingTimeline(false);
+      }
+    },
+    [
+      isApplyingTimeline,
+      timelineRun,
+      resolveStatus?.timelineName,
+      config.metaProject,
+      batchSummary.items,
+      timelineInfo,
+      excludedClipIds,
+      pgSuggestions,
+      showToast,
+    ]
+  );
+
+  const handleExportReferenceJson = useCallback(async () => {
+    if (!refIntelligence) return;
+    const json = JSON.stringify(refIntelligence, null, 2);
+    const bytes = new TextEncoder().encode(json);
+    const baseName = (refIntelligence.name || 'Referencia').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+    if (window.electronAPI?.saveBinaryDialog) {
+      const res = await window.electronAPI.saveBinaryDialog({
+        title: 'Guardar análisis Reference Intelligence (.json)',
+        defaultName: `${baseName}_ReferenceIntelligence`,
+        ext: 'json',
+        filterName: 'JSON (*.json)',
+        bytes,
+      });
+      if (!res.canceled && res.filePath) {
+        showToast({ message: 'Análisis Reference Intelligence (.json) guardado.', type: 'success', filePath: res.filePath }, 5000);
+      }
+    }
+  }, [refIntelligence, showToast]);
+
+  const handleExportClientReport = useCallback(async () => {
+    if (!refStill || !finalStill || !similarityReport) return;
+    const encodePreview = (still: LoadedStill): string | null => {
+      try {
+        const maxW = 960;
+        const sc = Math.min(1, maxW / Math.max(1, still.width));
+        const c = document.createElement('canvas');
+        c.width = Math.max(16, Math.round(still.width * sc));
+        c.height = Math.max(16, Math.round(still.height * sc));
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(still.source, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/jpeg', 0.86);
+        c.width = 0;
+        c.height = 0;
+        return url;
+      } catch {
+        return null;
+      }
+    };
+
+    const targetFinal = previewLutActive && lutPreviewStill ? lutPreviewStill : finalStill;
+    const activeReport =
+      previewLutActive && lutPreviewStill
+        ? computeColorSimilarity(refStill, lutPreviewStill, roi)
+        : similarityReport;
+
+    const html = buildCommercialClientReportHtml({
+      softwareVersion: appVersion,
+      projectName: config.metaProject.trim() || resolveStatus?.projectName || 'Proyecto INTENZA Color',
+      timelineName: resolveStatus?.timelineName || '—',
+      resolveVersion: resolveStatus?.currentVersion || '—',
+      clipName: resolveStatus?.clipName || finalStill.name,
+      refName: refStill.name,
+      finalName: previewLutActive ? `${finalStill.name} (+LUT)` : finalStill.name,
+      refImageDataUrl: encodePreview(refStill),
+      finalImageDataUrl: encodePreview(targetFinal),
+      report: activeReport,
+      refIntelligence,
+      parameters: {
+        'Modo LUT / Look': externalLut?.name || `Match Automático (${lutSettings.cubeSize}³)`,
+        'Intensidad LUT': `${Math.round((externalLut ? externalLutStrength : lutSettings.strength) * 100)}%`,
+        'Curva / Luma': `${Math.round(lutSettings.lumaWeight * 100)}%`,
+        'Split-Toning': `${Math.round(lutSettings.splitToneWeight * 100)}%`,
+        'Protección de Piel': `${Math.round(lutSettings.skinProtection * 100)}%`,
+        'Cámara / Notas': config.metaCamera.trim() || '—',
+      },
+      notes: config.metaNotes.trim(),
+    });
+
+    const bytes = new TextEncoder().encode(html);
+    const baseName = `${(config.metaProject.trim() || 'INTENZA').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_ClientReport`;
+    if (window.electronAPI?.saveBinaryDialog) {
+      const res = await window.electronAPI.saveBinaryDialog({
+        title: 'Exportar Reporte Comercial de Cliente (.html imprimible a PDF)',
+        defaultName: baseName,
+        ext: 'html',
+        filterName: 'Reporte HTML / PDF (*.html)',
+        bytes,
+      });
+      if (!res.canceled && res.filePath) {
+        showToast(
+          { message: 'Reporte Cliente (.html) exportado. Ábrelo en tu navegador e imprime a PDF.', type: 'success', filePath: res.filePath },
+          7000
+        );
+      }
+    }
+  }, [
+    refStill,
+    finalStill,
+    lutPreviewStill,
+    previewLutActive,
+    similarityReport,
+    roi,
+    appVersion,
+    config,
+    resolveStatus,
+    refIntelligence,
+    externalLut,
+    externalLutStrength,
+    lutSettings,
+    showToast,
+  ]);
 
   const handleExportMasterProjectLut = useCallback(async () => {
     if (batchClips.length === 0 || batchRefs.length === 0) return;
@@ -2873,7 +3134,23 @@ export default function App() {
                   onRedoBatch={handleBatchRedo}
                   onCopyClipGrade={(cid) => handleBatchCopyGrade(cid)}
                   onPasteToClip={(cid) => handleBatchPasteToTargets([cid])}
-                  onPasteToAllClips={() => handleBatchPasteToTargets(batchClips.map((c) => c.id))}
+                  onPasteToAllClips={() =>
+                    handleBatchPasteToTargets(
+                      batchClips.filter((c) => !excludedClipIds[c.id]).map((c) => c.id)
+                    )
+                  }
+                  excludedClipIds={excludedClipIds}
+                  onToggleExcludeClip={handleToggleExcludeClip}
+                  timelineRun={timelineRun}
+                  isApplyingTimeline={isApplyingTimeline}
+                  onApplyTimelineSafe={handleApplyTimelineSafe}
+                  onCancelTimelineApply={() => {
+                    cancelTimelineApplyRef.current = true;
+                  }}
+                  onClearTimelineRun={() => {
+                    clearTimelineOperationRun();
+                    setTimelineRun(null);
+                  }}
                 />
               </Suspense>
             ) : (
@@ -2929,6 +3206,8 @@ export default function App() {
                 surroundColor={surroundColor}
                 watermark={watermark}
                 similarityReport={similarityReport}
+                refIntelligence={refIntelligence}
+                refComparison={refComparison}
                 postLutScore={postLutScore}
                 lutSettings={lutSettings}
                 previewLutActive={previewLutActive}
@@ -2964,6 +3243,8 @@ export default function App() {
                 onExportVideoWipe={handleExportVideoWipe}
                 onExportLut={handleExportLut}
                 onOpenPowerGrade={() => setWorkspaceView('powergrade')}
+                onExportClientReport={handleExportClientReport}
+                onExportReferenceJson={handleExportReferenceJson}
               />
             )}
           </>

@@ -1,7 +1,17 @@
 import { ComparisonConfig, LoadedStill } from '../types';
 import { ColorSimilarityReport } from './colorSimilarity';
+import { ReferenceIntelligenceProfile } from './referenceIntelligence';
 
 export type MatchReportExportFormat = 'png+txt' | 'png' | 'txt' | 'json';
+
+function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function scoreColor(score: number): string {
   if (score >= 85) return '#5cb874';
@@ -95,7 +105,8 @@ export function buildMatchReportText(params: {
   const now = new Date().toLocaleString('es-ES');
   const lines: string[] = [
     '====================================================================',
-    '  GRADESPLIT — REPORTE DE COINCIDENCIA DE COLOR GRADING (CIE L*a*b*)',
+    '  INTENZA COLOR — REPORTE CIENTÍFICO DE COINCIDENCIA (CIEDE2000)',
+    '  INTENZA — Independent Creative Software',
     '====================================================================',
     `Fecha:                 ${now}`,
   ];
@@ -186,7 +197,9 @@ export function buildMatchReportJson(params: {
   return JSON.stringify(
     {
       generatedAt: new Date().toISOString(),
-      app: 'GradeSplit',
+      app: 'INTENZA Color',
+      vendor: 'INTENZA — Independent Creative Software',
+      scientificMetrics: report.scientificMetrics ?? null,
       metadata: {
         project: config.metaProject,
         scene: config.metaScene,
@@ -300,7 +313,7 @@ export async function renderMatchReportPngBytes(params: {
   ctx.fillText(
     metaParts.length > 0
       ? metaParts.join('  ·  ')
-      : `GradeSplit CIE L*a*b*  ·  ${new Date().toLocaleDateString('es-ES')}`,
+      : `INTENZA Color · CIEDE2000  ·  ${new Date().toLocaleDateString('es-ES')}`,
     62,
     63
   );
@@ -703,4 +716,300 @@ export async function renderMatchReportPngBytes(params: {
   canvas.width = 0;
   canvas.height = 0;
   return new Uint8Array(ab);
+}
+
+/**
+ * Generates a print-to-PDF ready commercial Client Report (.html) in INTENZA brand identity
+ * (#171717 Graphite, #FFC400 Yellow, #F04424 Orange). All text fields are HTML-escaped.
+ */
+export function buildCommercialClientReportHtml(params: {
+  softwareVersion?: string;
+  projectName?: string;
+  timelineName?: string;
+  resolveVersion?: string;
+  clipName?: string;
+  refName: string;
+  finalName: string;
+  refImageDataUrl?: string | null;
+  finalImageDataUrl?: string | null;
+  report: ColorSimilarityReport;
+  refIntelligence?: ReferenceIntelligenceProfile | null;
+  parameters?: Record<string, string | number | boolean | null | undefined>;
+  notes?: string;
+}): string {
+  const {
+    softwareVersion = '4.1.0',
+    projectName = 'Proyecto de Color',
+    timelineName = '—',
+    resolveVersion = '—',
+    clipName = params.finalName,
+    refName,
+    finalName,
+    refImageDataUrl,
+    finalImageDataUrl,
+    report,
+    refIntelligence,
+    parameters = {},
+    notes = '',
+  } = params;
+
+  const sci = report.scientificMetrics;
+  const generatedIso = new Date().toISOString();
+  const generatedHuman = new Date().toLocaleString('es-ES');
+  const deMean = sci ? sci.chromaticDifference.meanDeltaE2000 : report.meanDeltaE;
+  const deMedian = sci ? sci.chromaticDifference.medianDeltaE2000 : report.meanDeltaE;
+  const deP95 = sci ? sci.chromaticDifference.p95DeltaE2000 : report.meanDeltaE;
+  const pctJnd = sci ? sci.chromaticDifference.pctBelowJnd2 : null;
+  const tonalScore = sci ? sci.tonalSimilarity.score : Math.round((report.toneCurveScore + report.contrastScore) / 2);
+  const visualScore = sci ? sci.visualSimilarity.score : report.overall;
+
+  const paletteHtml = refIntelligence
+    ? refIntelligence.palette
+        .map(
+          (sw) => `
+          <div class="swatch-card">
+            <div class="swatch-color" style="background:${escapeHtml(sw.hex)}"></div>
+            <div class="swatch-meta">
+              <strong>${escapeHtml(sw.hex.toUpperCase())}</strong>
+              <span>${escapeHtml(sw.role)} · ${sw.coveragePct}%</span>
+            </div>
+          </div>`
+        )
+        .join('')
+    : '';
+
+  const regionalHtml = sci
+    ? sci.regionalGrid3x3
+        .map((cell) => {
+          const cls =
+            cell.meanDeltaE2000 <= 2.0 ? 'cell-ok' : cell.meanDeltaE2000 <= 5.0 ? 'cell-warn' : 'cell-high';
+          return `<div class="grid-cell ${cls}">
+            <div class="cell-lbl">${escapeHtml(cell.label)}</div>
+            <div class="cell-val">ΔE ${cell.meanDeltaE2000.toFixed(2)}</div>
+            <div class="cell-sub">ΔL* ${cell.deltaL >= 0 ? '+' : ''}${cell.deltaL.toFixed(1)}</div>
+          </div>`;
+        })
+        .join('')
+    : '';
+
+  const paramRows = Object.entries(parameters)
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(
+      ([k, v]) =>
+        `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(String(v))}</td></tr>`
+    )
+    .join('');
+
+  const zoneRows = [report.zones.shadows, report.zones.midtones, report.zones.highlights]
+    .map(
+      (z) => `<tr>
+        <td>${escapeHtml(z.label)}</td>
+        <td><span class="dot" style="background:${escapeHtml(z.refHex)}"></span>${escapeHtml(z.refHex)}</td>
+        <td><span class="dot" style="background:${escapeHtml(z.finalHex)}"></span>${escapeHtml(z.finalHex)}</td>
+        <td class="mono">${z.deltaE.toFixed(2)}</td>
+        <td class="mono">${z.lumaDiff >= 0 ? '+' : ''}${z.lumaDiff.toFixed(1)} L*</td>
+        <td>${escapeHtml(z.tintNote)}</td>
+      </tr>`
+    )
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>INTENZA Color — Reporte de Color · ${escapeHtml(projectName)}</title>
+<style>
+  :root {
+    --bg: #171717;
+    --panel: #202020;
+    --border: #2f2f2f;
+    --text: #f3f3f3;
+    --muted: #a3a3a3;
+    --yellow: #FFC400;
+    --orange: #F04424;
+    --ok: #7DBB91;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .page { max-width: 1120px; margin: 0 auto; }
+  .header {
+    display: flex; justify-content: space-between; align-items: flex-end;
+    border-bottom: 2px solid var(--yellow); padding-bottom: 16px; margin-bottom: 24px;
+  }
+  .brand { font-size: 22px; font-weight: 800; letter-spacing: 0.08em; }
+  .brand span { color: var(--yellow); }
+  .tagline { font-size: 11px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; margin-top: 4px; }
+  .meta-right { text-align: right; font-size: 12px; color: var(--muted); }
+  .meta-right strong { color: var(--text); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 20px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 16px;
+  }
+  .card h2 {
+    margin: 0 0 10px; font-size: 12px; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--yellow);
+  }
+  .frame-box {
+    background: #0d0d0d; border-radius: 8px; overflow: hidden;
+    border: 1px solid var(--border); aspect-ratio: 16 / 9;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .frame-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .frame-caption { font-size: 12px; color: var(--muted); margin-top: 8px; display: flex; justify-content: space-between; }
+  .kpi-num { font-size: 30px; font-weight: 800; font-family: ui-monospace, Consolas, monospace; }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; }
+  .reg-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .grid-cell { padding: 10px; border-radius: 6px; text-align: center; border: 1px solid var(--border); }
+  .cell-ok { background: rgba(125, 187, 145, 0.14); }
+  .cell-warn { background: rgba(255, 196, 0, 0.14); }
+  .cell-high { background: rgba(240, 68, 36, 0.16); }
+  .cell-lbl { font-size: 10px; color: var(--muted); }
+  .cell-val { font-size: 14px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
+  .cell-sub { font-size: 10.5px; color: var(--muted); }
+  .palette-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+  .swatch-card { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: #141414; }
+  .swatch-color { height: 34px; }
+  .swatch-meta { padding: 6px; font-size: 10px; display: flex; flex-direction: column; gap: 2px; }
+  .swatch-meta span { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: middle; border: 1px solid rgba(255,255,255,0.2); }
+  .disclaimer {
+    margin-top: 20px; padding: 12px 14px; border-left: 3px solid var(--orange);
+    background: rgba(240, 68, 36, 0.08); font-size: 11.5px; color: var(--muted);
+  }
+  .footer {
+    margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; font-size: 11px; color: var(--muted);
+  }
+  @media print {
+    body { background: #171717 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 14px; }
+    .no-print { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="header">
+    <div>
+      <div class="brand">INTENZA <span>COLOR</span></div>
+      <div class="tagline">INTENZA — Independent Creative Software · Client Color Report</div>
+    </div>
+    <div class="meta-right">
+      <div><strong>Proyecto:</strong> ${escapeHtml(projectName)} · <strong>Timeline:</strong> ${escapeHtml(timelineName)}</div>
+      <div><strong>Clip:</strong> ${escapeHtml(clipName)} · <strong>Versión Resolve:</strong> ${escapeHtml(resolveVersion)}</div>
+      <div><strong>Fecha:</strong> ${escapeHtml(generatedHuman)} · <strong>INTENZA Color v${escapeHtml(softwareVersion)}</strong></div>
+    </div>
+  </header>
+
+  <section class="grid-2">
+    <div class="card">
+      <h2>Referencia del Cliente</h2>
+      <div class="frame-box">
+        ${refImageDataUrl ? `<img src="${refImageDataUrl}" alt="Referencia" />` : `<span style="color:#777">Sin vista previa embebida</span>`}
+      </div>
+      <div class="frame-caption"><span>${escapeHtml(refName)}</span><span>${escapeHtml(report.refLook.splitToneLabel)}</span></div>
+    </div>
+    <div class="card">
+      <h2>Resultado Evaluado</h2>
+      <div class="frame-box">
+        ${finalImageDataUrl ? `<img src="${finalImageDataUrl}" alt="Resultado Final" />` : `<span style="color:#777">Sin vista previa embebida</span>`}
+      </div>
+      <div class="frame-caption"><span>${escapeHtml(finalName)}</span><span>${escapeHtml(report.finalLook.splitToneLabel)}</span></div>
+    </div>
+  </section>
+
+  <section class="grid-3">
+    <div class="card">
+      <h2>1. Diferencia Cromática (CIEDE2000)</h2>
+      <div class="kpi-num" style="color:${deMean <= 2.5 ? 'var(--ok)' : deMean <= 6 ? 'var(--yellow)' : 'var(--orange)'}">ΔE ${deMean.toFixed(2)}</div>
+      <div class="kpi-sub">
+        Mediana: <strong>${deMedian.toFixed(2)}</strong> · P95: <strong>${deP95.toFixed(2)}</strong>
+        ${pctJnd !== null ? ` · <strong>${pctJnd}%</strong> &lt; 2.0 JND` : ''}
+      </div>
+      <div class="kpi-sub">Estándar ISO/CIE 11664-6 (sRGB / Rec.709 D65)</div>
+    </div>
+    <div class="card">
+      <h2>2. Similitud Tonal (CIE L*)</h2>
+      <div class="kpi-num" style="color:var(--yellow)">${tonalScore}%</div>
+      <div class="kpi-sub">
+        ΔL* Medio: <strong>${report.exposureDeltaL >= 0 ? '+' : ''}${report.exposureDeltaL}</strong> ·
+        ΔNegro: <strong>${report.blackPointDelta >= 0 ? '+' : ''}${report.blackPointDelta}</strong> ·
+        ΔBlanco: <strong>${report.whitePointDelta >= 0 ? '+' : ''}${report.whitePointDelta}</strong>
+      </div>
+      <div class="kpi-sub">Rango dinámico P5–P95: ${report.contrastDelta >= 0 ? '+' : ''}${report.contrastDelta} L*</div>
+    </div>
+    <div class="card">
+      <h2>3. Similitud Visual (ADN Look)</h2>
+      <div class="kpi-num" style="color:var(--ok)">${visualScore}%</div>
+      <div class="kpi-sub">
+        Veredicto: <strong>${escapeHtml(report.verdict)}</strong> · ADN: <strong>${report.gradingDnaScore}%</strong>
+      </div>
+      <div class="kpi-sub">
+        Modo: ${report.comparisonContext === 'same-shot' ? 'Mismo plano (alineado)' : 'Planos distintos (distribución tonal/cromática)'}
+      </div>
+    </div>
+  </section>
+
+  ${
+    refIntelligence
+      ? `<section class="card" style="margin-bottom:20px">
+      <h2>Reference Intelligence · Paleta Determinista (${refIntelligence.temperature.estimatedKelvin}K · ${escapeHtml(refIntelligence.tonal.keyLabel)})</h2>
+      <div class="palette-row">${paletteHtml}</div>
+    </section>`
+      : ''
+  }
+
+  <section class="grid-2">
+    <div class="card">
+      <h2>Zonas 3-Way (Lift / Gamma / Gain)</h2>
+      <table>
+        <thead><tr><th>Zona</th><th>Ref</th><th>Final</th><th>ΔE00</th><th>ΔL*</th><th>Tinte</th></tr></thead>
+        <tbody>${zoneRows}</tbody>
+      </table>
+    </div>
+    ${
+      regionalHtml
+        ? `<div class="card">
+        <h2>Distribución Espacial 3×3 (ΔE₂₀₀₀)</h2>
+        <div class="reg-grid">${regionalHtml}</div>
+      </div>`
+        : ''
+    }
+  </section>
+
+  ${
+    paramRows || notes
+      ? `<section class="card" style="margin-bottom:20px">
+      <h2>Parámetros de Corrección y Notas</h2>
+      ${paramRows ? `<table><tbody>${paramRows}</tbody></table>` : ''}
+      ${notes ? `<p style="font-size:12px;color:var(--muted);margin-top:10px">${escapeHtml(notes)}</p>` : ''}
+    </section>`
+      : ''
+  }
+
+  <div class="disclaimer">
+    <strong>Transparencia de medición:</strong> ${escapeHtml(
+      sci?.visualSimilarity.note ||
+        'Las métricas ΔE2000 reflejan diferencias objetivas en espacio CIE L*a*b* D65 sin escalado comercial. La similitud entre planos distintos depende de la composición y exposición nativa del material.'
+    )}
+  </div>
+
+  <footer class="footer">
+    <span>INTENZA Color v${escapeHtml(softwareVersion)} · INTENZA — Independent Creative Software</span>
+    <span class="mono">${escapeHtml(generatedIso)}</span>
+  </footer>
+</div>
+</body>
+</html>`;
 }

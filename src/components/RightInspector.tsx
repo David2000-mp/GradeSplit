@@ -23,6 +23,10 @@ import {
 } from '../types';
 import { ColorSimilarityReport } from '../engine/colorSimilarity';
 import { LutMatchSettings } from '../engine/lutGenerator';
+import {
+  ReferenceComparisonSummary,
+  ReferenceIntelligenceProfile,
+} from '../engine/referenceIntelligence';
 import { SimilarityPanel } from './SimilarityPanel';
 
 export type InspectorTab = 'match' | 'design' | 'export';
@@ -34,6 +38,8 @@ interface RightInspectorProps {
   surroundColor: string;
   watermark: LoadedWatermark | null;
   similarityReport: ColorSimilarityReport | null;
+  refIntelligence?: ReferenceIntelligenceProfile | null;
+  refComparison?: ReferenceComparisonSummary | null;
   postLutScore: number | null;
   lutSettings: LutMatchSettings;
   previewLutActive: boolean;
@@ -66,6 +72,8 @@ interface RightInspectorProps {
   onExportVideoWipe: () => void;
   onExportLut: (directToDaVinci?: boolean) => void;
   onOpenPowerGrade: () => void;
+  onExportClientReport?: () => void;
+  onExportReferenceJson?: () => void;
   matchTop?: React.ReactNode; // e.g. light-ranked references + real print, shown above the similarity panel
 }
 
@@ -103,6 +111,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   surroundColor,
   watermark,
   similarityReport,
+  refIntelligence,
+  refComparison,
   postLutScore,
   lutSettings,
   previewLutActive,
@@ -135,6 +145,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onExportVideoWipe,
   onExportLut,
   onOpenPowerGrade,
+  onExportClientReport,
+  onExportReferenceJson,
   matchTop,
 }) => {
   const [openDivider, setOpenDivider] = useState(false);
@@ -175,6 +187,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         {activeTab === 'match' && (
           <SimilarityPanel
             report={similarityReport}
+            refIntelligence={refIntelligence}
+            refComparison={refComparison}
             postLutScore={postLutScore}
             lutSettings={lutSettings}
             previewLutActive={previewLutActive}
@@ -196,6 +210,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             onPickDaVinciLutDir={onPickDaVinciLutDir}
             onExportLut={onExportLut}
             onOpenPowerGrade={onOpenPowerGrade}
+            onExportClientReport={onExportClientReport}
+            onExportReferenceJson={onExportReferenceJson}
           />
         )}
 

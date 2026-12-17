@@ -58,6 +58,11 @@ import {
   solveWhiteBalanceFromRgb,
   WorkingColorSpaceId,
 } from '../engine/colorSpaceEngine';
+import { analyzeReferenceStill } from '../engine/referenceIntelligence';
+import {
+  analyzePowerGrade,
+  rankPowerGradesForReference,
+} from '../engine/powerGradeIntelligence';
 import {
   applyLut3DToStill,
   CompiledLut3D,
@@ -1062,6 +1067,37 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     }
   });
   const [showSavedPgs, setShowSavedPgs] = useState(false);
+
+  // Commercial Pillar F: PowerGrade Intelligence — fingerprint & rank saved presets against active Reference
+  const pgIntelligence = useMemo(() => {
+    if (savedPgs.length === 0) return { ordered: savedPgs, byId: new Map<string, { score: number | null; traits: string[]; diff: string }>() };
+    const byId = new Map<string, { score: number | null; traits: string[]; diff: string }>();
+    if (refStill) {
+      try {
+        const refProf = analyzeReferenceStill(refStill);
+        const ranked = rankPowerGradesForReference(refProf, savedPgs);
+        const presetById = new Map(savedPgs.map((p) => [p.id, p]));
+        const ordered: SavedPowerGradePreset[] = [];
+        for (const r of ranked) {
+          const pr = presetById.get(r.presetId);
+          if (pr) ordered.push(pr);
+          byId.set(r.presetId, {
+            score: r.compatibilityScore,
+            traits: r.fingerprint.traits,
+            diff: r.chromaticDiffSummary,
+          });
+        }
+        return { ordered, byId };
+      } catch {
+        // fallback below
+      }
+    }
+    for (const p of savedPgs) {
+      const fp = analyzePowerGrade(p);
+      byId.set(p.id, { score: null, traits: fp.traits, diff: fp.traits.join(' · ') });
+    }
+    return { ordered: savedPgs, byId };
+  }, [savedPgs, refStill]);
 
   // Interactive Stage Wipe & WebGL2 GPU Renderer
   const [compareView, setCompareView] = useState<StageCompareView>('before-after');
@@ -3671,10 +3707,24 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                   <Download size={11} />
                 </button>
               </div>
-              {savedPgs.map((p) => (
-                <div className="pg-saved-item" key={p.id}>
+              {pgIntelligence.ordered.map((p) => {
+                const intel = pgIntelligence.byId.get(p.id);
+                return (
+                <div className="pg-saved-item" key={p.id} title={intel ? `${intel.traits.join(' · ')} — ${intel.diff}` : p.name}>
                   <button className="pg-saved-name" onClick={() => handleLoadSavedPgPreset(p)}>
-                    {p.name}
+                    <span>{p.name}</span>
+                    {intel?.score !== null && intel?.score !== undefined && (
+                      <span
+                        style={{
+                          marginLeft: 6,
+                          fontSize: 9.5,
+                          fontFamily: 'var(--font-mono)',
+                          color: intel.score >= 78 ? '#7DBB91' : intel.score >= 60 ? '#FFC400' : 'var(--text-muted)',
+                        }}
+                      >
+                        {intel.score}%
+                      </span>
+                    )}
                   </button>
                   <button
                     className="btn btn-ghost btn-icon"
@@ -3693,7 +3743,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                     <Trash2 size={10} />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

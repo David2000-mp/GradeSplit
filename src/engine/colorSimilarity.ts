@@ -1,4 +1,10 @@
 import { LoadedStill, NormalizedROI } from '../types';
+import {
+  ScientificColorMetrics,
+  computeScientificMetricsFromBuffers,
+  deltaE2000,
+  srgb8ToCieLab,
+} from './colorMetrics';
 
 export interface ZoneColorMatch {
   label: string;
@@ -83,6 +89,9 @@ export interface ColorSimilarityReport {
 
   // Smart colorist recipe (DaVinci Resolve terminology)
   suggestions: string[];
+
+  // Objective ISO/CIE CIEDE2000 metrics strictly separated into Chromatic, Tonal, and Visual
+  scientificMetrics?: ScientificColorMetrics;
 }
 
 interface ZoneStats {
@@ -123,6 +132,7 @@ interface ImageStats {
   clippedWhitePct: number;
   crushedBlackPct: number;
   lumaGrid: Float32Array; // 32x32 structural luma grid
+  alignedRgba: Uint8ClampedArray; // 72x45 aligned RGBA buffer for exact CIEDE2000 & 3x3 regional grid
   lumaHist: number[]; // 48 bins
   aHist: number[]; // 32 bins
   bHist: number[]; // 32 bins
@@ -153,28 +163,8 @@ const HUE_DEFINITIONS = [
   { id: 'magenta', label: 'Magentas', centerDeg: 328, halfWidth: 32, swatchHex: '#b85ca8' },
 ];
 
-function srgbToLinear(c: number): number {
-  const v = c / 255;
-  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-}
-
 function rgbToLab(r: number, g: number, b: number): [number, number, number] {
-  const rl = srgbToLinear(r);
-  const gl = srgbToLinear(g);
-  const bl = srgbToLinear(b);
-
-  let x = (rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375) / 0.95047;
-  let y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.072175;
-  let z = (rl * 0.0193339 + gl * 0.119192 + bl * 0.9503041) / 1.08883;
-
-  const eps = 216 / 24389;
-  const k = 903.3;
-
-  x = x > eps ? Math.cbrt(x) : (k * x + 16) / 116;
-  y = y > eps ? Math.cbrt(y) : (k * y + 16) / 116;
-  z = z > eps ? Math.cbrt(z) : (k * z + 16) / 116;
-
-  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  return srgb8ToCieLab(r, g, b);
 }
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -221,20 +211,26 @@ function extractImageStats(still: LoadedStill, roi?: NormalizedROI | null): Imag
   canvas.width = 0;
   canvas.height = 0;
 
-  // 32x32 structural grid for same-shot vs different-shot detection
+  // 32x32 structural grid for same-shot vs different-shot detection + 72x45 aligned grid for CIEDE2000
   const gCanvas = document.createElement('canvas');
   gCanvas.width = 32;
   gCanvas.height = 32;
   const gCtx = gCanvas.getContext('2d', { willReadFrequently: true })!;
   gCtx.drawImage(still.source, sx, sy, sw, sh, 0, 0, 32, 32);
   const gData = gCtx.getImageData(0, 0, 32, 32).data;
-  gCanvas.width = 0;
-  gCanvas.height = 0;
   const lumaGrid = new Float32Array(32 * 32);
   for (let i = 0; i < 1024; i++) {
     const idx = i * 4;
     lumaGrid[i] = 0.2126 * gData[idx] + 0.7152 * gData[idx + 1] + 0.0722 * gData[idx + 2];
   }
+
+  gCanvas.width = 72;
+  gCanvas.height = 45;
+  gCtx.imageSmoothingEnabled = true;
+  gCtx.drawImage(still.source, sx, sy, sw, sh, 0, 0, 72, 45);
+  const alignedRgba = new Uint8ClampedArray(gCtx.getImageData(0, 0, 72, 45).data);
+  gCanvas.width = 0;
+  gCanvas.height = 0;
 
   const pixelCount = w * h;
   const lVals = new Float32Array(pixelCount);
@@ -447,6 +443,7 @@ function extractImageStats(still: LoadedStill, roi?: NormalizedROI | null): Imag
     clippedWhitePct: clippedWhiteCount / Math.max(1, pixelCount),
     crushedBlackPct: crushedBlackCount / Math.max(1, pixelCount),
     lumaGrid,
+    alignedRgba,
     lumaHist,
     aHist,
     bHist,
@@ -571,8 +568,8 @@ function buildZoneMatch(
   const fa = useNeutralAxis ? finZ.neutralA : finZ.a;
   const fb = useNeutralAxis ? finZ.neutralB : finZ.b;
 
-  const deltaE = Math.hypot((finZ.L - refZ.L) * 0.65, fa - ra, fb - rb);
-  const similarity = clampPct(100 * Math.exp(-deltaE / 28));
+  const deltaE = deltaE2000([refZ.L, ra, rb], [finZ.L, fa, fb]);
+  const similarity = clampPct(100 * Math.exp(-deltaE / 24));
 
   const dB = fb - rb;
   const dA = fa - ra;
@@ -647,11 +644,10 @@ export function computeColorSimilarity(
 
   const tintDeltaA = +(finBalA - refBalA).toFixed(1);
   const tempDeltaB = +(finBalB - refBalB).toFixed(1);
-  const meanDeltaE = +Math.hypot(
-    (finStats.meanL - refStats.meanL) * 0.5,
-    tintDeltaA,
-    tempDeltaB
-  ).toFixed(1);
+  const centroidDeltaE2000 = +deltaE2000(
+    [refStats.meanL, refBalA, refBalB],
+    [finStats.meanL, finBalA, finBalB]
+  ).toFixed(2);
 
   const abDist = Math.hypot(tintDeltaA, tempDeltaB);
   const abHistEmd =
@@ -904,6 +900,29 @@ export function computeColorSimilarity(
     );
   }
 
+  const tonalCompositeScore = clampPct(
+    toneCurveScore * 0.45 + contrastScore * 0.35 + exposureScore * 0.20
+  );
+  const scientificMetrics = computeScientificMetricsFromBuffers({
+    refRgba: refStats.alignedRgba,
+    finRgba: finStats.alignedRgba,
+    width: 72,
+    height: 45,
+    isSameShot: !isDifferentShots,
+    structuralCorrelation: corr,
+    visualSimilarityScore: overall,
+    tonalSummary: {
+      score: tonalCompositeScore,
+      meanDeltaL: exposureDeltaL,
+      contrastDeltaL: contrastDelta,
+      blackPointDeltaL: blackPointDelta,
+      whitePointDeltaL: whitePointDelta,
+    },
+  });
+  const meanDeltaE = isDifferentShots
+    ? centroidDeltaE2000
+    : scientificMetrics.chromaticDifference.meanDeltaE2000;
+
   return {
     overall,
     gradingDnaScore,
@@ -939,5 +958,6 @@ export function computeColorSimilarity(
     refLumaHist: refStats.lumaHist,
     finalLumaHist: finStats.lumaHist,
     suggestions: suggestions.slice(0, 5),
+    scientificMetrics,
   };
 }

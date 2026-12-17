@@ -5,18 +5,26 @@ import {
   Crop,
   Download,
   FileCode2,
+  FileText,
   FolderOpen,
   GitBranch,
+  Palette,
   Sparkles,
   User,
   X,
 } from 'lucide-react';
 import { ColorSimilarityReport } from '../engine/colorSimilarity';
 import { LutMatchSettings } from '../engine/lutGenerator';
+import {
+  ReferenceComparisonSummary,
+  ReferenceIntelligenceProfile,
+} from '../engine/referenceIntelligence';
 import { DEFAULT_CHROMATIC_SEPARATION } from '../engine/semanticColorEngine';
 
 interface SimilarityPanelProps {
   report: ColorSimilarityReport | null;
+  refIntelligence?: ReferenceIntelligenceProfile | null;
+  refComparison?: ReferenceComparisonSummary | null;
   postLutScore: number | null;
   lutSettings: LutMatchSettings;
   previewLutActive: boolean;
@@ -38,6 +46,8 @@ interface SimilarityPanelProps {
   onPickDaVinciLutDir: () => void;
   onExportLut: (directToDaVinci?: boolean) => void;
   onOpenPowerGrade: () => void;
+  onExportClientReport?: () => void;
+  onExportReferenceJson?: () => void;
 }
 
 function scoreColor(score: number): string {
@@ -86,6 +96,8 @@ function buildLinePath(bins: number[], w: number, h: number, maxVal: number): st
 
 export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
   report,
+  refIntelligence,
+  refComparison,
   postLutScore,
   lutSettings,
   previewLutActive,
@@ -107,17 +119,20 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
   onPickDaVinciLutDir,
   onExportLut,
   onOpenPowerGrade,
+  onExportClientReport,
+  onExportReferenceJson,
 }) => {
   const [showAdvancedLut, setShowAdvancedLut] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [showRefIntel, setShowRefIntel] = useState(false);
   const shownScore = useCountUp(report?.overall ?? 0);
 
   if (!report) {
     return (
       <ol className="similarity-empty-steps">
-        <li data-n="01"><span><strong>Referencia</strong> — el look que quieres alcanzar.</span></li>
-        <li data-n="02"><span><strong>Final</strong> — tu imagen a corregir.</span></li>
-        <li data-n="03"><span>Analiza el parecido y exporta un <strong>LUT</strong> o <strong>PowerGrade</strong>.</span></li>
+        <li data-n="01"><span><strong>Referencia</strong> — importa la imagen objetivo para analizar su ADN cromático.</span></li>
+        <li data-n="02"><span><strong>Conectar Resolve / Clip</strong> — carga tu toma o conecta DaVinci Resolve Studio.</span></li>
+        <li data-n="03"><span><strong>Grade & Métricas</strong> — genera el LUT/PowerGrade, aplica en timeline y mide ΔE₂₀₀₀.</span></li>
       </ol>
     );
   }
@@ -167,6 +182,105 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
         <div className="match-meter" aria-hidden="true">
           <i style={{ width: `${Math.max(0, Math.min(100, report.overall))}%` }} />
         </div>
+
+        {/* Strictly separated Scientific Metrics: Chromatic ΔE2000 | Tonal | Visual */}
+        {report.scientificMetrics && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, 1fr)',
+              gap: 6,
+              marginTop: 8,
+            }}
+          >
+            <div
+              title={`CIEDE2000 (ISO 11664-6) · Mediana: ${report.scientificMetrics.chromaticDifference.medianDeltaE2000} · P95: ${report.scientificMetrics.chromaticDifference.p95DeltaE2000} · <2 JND: ${report.scientificMetrics.chromaticDifference.pctBelowJnd2}%`}
+              style={{
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border)',
+                borderRadius: 6,
+                padding: '5px 6px',
+              }}
+            >
+              <div style={{ fontSize: 9, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                ΔE₂₀₀₀ Color
+              </div>
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
+                  color:
+                    report.scientificMetrics.chromaticDifference.meanDeltaE2000 <= 2.5
+                      ? '#7DBB91'
+                      : report.scientificMetrics.chromaticDifference.meanDeltaE2000 <= 6
+                        ? '#FFC400'
+                        : '#F04424',
+                }}
+              >
+                {report.scientificMetrics.chromaticDifference.meanDeltaE2000.toFixed(2)}
+              </div>
+              <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>
+                {report.scientificMetrics.chromaticDifference.pctBelowJnd2}% &lt;2 JND
+              </div>
+            </div>
+
+            <div
+              title={`Similitud Tonal CIE L* · ΔL*: ${report.scientificMetrics.tonalSimilarity.meanDeltaL >= 0 ? '+' : ''}${report.scientificMetrics.tonalSimilarity.meanDeltaL} · ΔContraste: ${report.scientificMetrics.tonalSimilarity.contrastDeltaL}`}
+              style={{
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border)',
+                borderRadius: 6,
+                padding: '5px 6px',
+              }}
+            >
+              <div style={{ fontSize: 9, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Sim. Tonal
+              </div>
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
+                  color: scoreColor(report.scientificMetrics.tonalSimilarity.score),
+                }}
+              >
+                {report.scientificMetrics.tonalSimilarity.score}%
+              </div>
+              <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>
+                ΔL* {report.scientificMetrics.tonalSimilarity.meanDeltaL >= 0 ? '+' : ''}
+                {report.scientificMetrics.tonalSimilarity.meanDeltaL}
+              </div>
+            </div>
+
+            <div
+              title={`Similitud Visual (ADN Look: ${report.gradingDnaScore}% · Correlación estructural: ${report.scientificMetrics.visualSimilarity.structuralCorrelation}%)`}
+              style={{
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border)',
+                borderRadius: 6,
+                padding: '5px 6px',
+              }}
+            >
+              <div style={{ fontSize: 9, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                Sim. Visual
+              </div>
+              <div
+                style={{
+                  fontSize: 13,
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
+                  color: scoreColor(report.scientificMetrics.visualSimilarity.score),
+                }}
+              >
+                {report.scientificMetrics.visualSimilarity.score}%
+              </div>
+              <div style={{ fontSize: 9, color: 'var(--text-muted)' }}>
+                {report.scientificMetrics.measurementBasis === 'pixel-paired' ? 'Mismo plano' : 'Entre planos'}
+              </div>
+            </div>
+          </div>
+        )}
 
         {report.suggestions[0] && (
           <div className="match-tip-quiet">{report.suggestions[0]}</div>
@@ -251,6 +365,18 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
               <GitBranch size={13} style={{ color: 'var(--accent)' }} />
               Crear PowerGrade (DaVinci)
             </button>
+
+            {onExportClientReport && (
+              <button
+                className="btn"
+                style={{ width: '100%' }}
+                onClick={onExportClientReport}
+                title="Exportar informe comercial con imágenes, ΔE2000, similitud tonal/visual y parámetros (HTML imprimible a PDF)"
+              >
+                <FileText size={13} style={{ color: '#FFC400' }} />
+                Reporte Cliente (.html / PDF)
+              </button>
+            )}
 
 
             <button className="accordion-toggle" onClick={() => setShowAdvancedLut((v) => !v)}>
@@ -452,6 +578,155 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
         )}
       </div>
 
+      {/* Reference Intelligence — Deterministic Color Forensics & Palette */}
+      {refIntelligence && (
+        <div className="control-group">
+          <button className="accordion-toggle" onClick={() => setShowRefIntel((v) => !v)}>
+            {showRefIntel ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <Palette size={11} style={{ color: '#FFC400' }} />
+            <span>
+              Reference Intelligence · {refIntelligence.temperature.estimatedKelvin}K
+            </span>
+          </button>
+
+          {/* Always-visible compact 6-color palette strip */}
+          <div
+            style={{
+              display: 'flex',
+              height: 12,
+              borderRadius: 4,
+              overflow: 'hidden',
+              border: '1px solid var(--border)',
+              marginTop: 4,
+            }}
+            title="Paleta perceptual determinista (CIE Lab k-means++)"
+          >
+            {refIntelligence.palette.map((sw) => (
+              <div
+                key={sw.hex + sw.role}
+                style={{
+                  flex: Math.max(8, sw.coveragePct),
+                  backgroundColor: sw.hex,
+                }}
+                title={`${sw.hex.toUpperCase()} · ${sw.role} (${sw.coveragePct}%)`}
+              />
+            ))}
+          </div>
+
+          {showRefIntel && (
+            <div className="accordion-body" style={{ gap: 8 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 6,
+                  fontSize: 10,
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>CCT / Tinte: </span>
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {refIntelligence.temperature.estimatedKelvin}K
+                  </strong>{' '}
+                  ({refIntelligence.temperature.warmthLabel})
+                </div>
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>Clave tonal: </span>
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {refIntelligence.tonal.keyLabel}
+                  </strong>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>Rango L*: </span>
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {refIntelligence.tonal.p2L}–{refIntelligence.tonal.p98L} ({refIntelligence.tonal.dynamicRangeL})
+                  </strong>
+                </div>
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>Saturación: </span>
+                  <strong style={{ color: 'var(--text-primary)' }}>
+                    {refIntelligence.saturation.styleLabel}
+                  </strong>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {refIntelligence.palette.map((sw) => (
+                  <span
+                    key={sw.hex + sw.coveragePct}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 5px',
+                      borderRadius: 4,
+                      border: '1px solid var(--border)',
+                      fontSize: 9.5,
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 2,
+                        backgroundColor: sw.hex,
+                        display: 'inline-block',
+                      }}
+                    />
+                    {sw.hex.toUpperCase()} · {sw.coveragePct}%
+                  </span>
+                ))}
+              </div>
+
+              <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                <div>
+                  <strong>Sombras:</strong> {refIntelligence.zones.shadows.castLabel} ·{' '}
+                  <strong>Medios:</strong> {refIntelligence.zones.midtones.castLabel} ·{' '}
+                  <strong>Altas:</strong> {refIntelligence.zones.highlights.castLabel}
+                </div>
+                <div>
+                  <strong>Perfil ICC / Espacio:</strong> {refIntelligence.iccProfileLabel}
+                </div>
+              </div>
+
+              {refComparison && (
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(255, 196, 0, 0.25)',
+                    background: 'rgba(255, 196, 0, 0.05)',
+                    fontSize: 10,
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: '#FFC400', marginBottom: 2 }}>
+                    Comparación entre referencias ({refComparison.compatibilityScore}% compat.)
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)' }}>
+                    ΔCCT: {refComparison.kelvinDelta >= 0 ? '+' : ''}{refComparison.kelvinDelta}K ·
+                    ΔContraste: {refComparison.contrastDeltaL >= 0 ? '+' : ''}{refComparison.contrastDeltaL} L* ·
+                    ΔE₂₀₀₀ Paleta: {refComparison.paletteMeanDeltaE2000}
+                  </div>
+                </div>
+              )}
+
+              {onExportReferenceJson && (
+                <button
+                  className="btn btn-sm"
+                  style={{ width: '100%' }}
+                  onClick={onExportReferenceJson}
+                >
+                  <Download size={11} />
+                  Guardar análisis Reference Intelligence (.json)
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Collapsible Full Technical Telemetry */}
       <div className="control-group">
         <button className="accordion-toggle" onClick={() => setShowDetails((v) => !v)}>
@@ -557,6 +832,54 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
                 <path d={buildLinePath(report.refLumaHist, histW, histH, maxHist)} fill="none" stroke="#888" strokeWidth="1.3" strokeDasharray="3 2" />
               </svg>
             </div>
+
+            {report.scientificMetrics && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 10, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Mapa regional 3×3 (ΔE₂₀₀₀)</span>
+                  <span>P95: {report.scientificMetrics.chromaticDifference.p95DeltaE2000} · Máx: {report.scientificMetrics.chromaticDifference.maxDeltaE2000}</span>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(3, 1fr)',
+                    gap: 4,
+                  }}
+                >
+                  {report.scientificMetrics.regionalGrid3x3.map((cell) => {
+                    const cellCol =
+                      cell.meanDeltaE2000 <= 2.0
+                        ? 'rgba(125, 187, 145, 0.16)'
+                        : cell.meanDeltaE2000 <= 5.0
+                          ? 'rgba(255, 196, 0, 0.16)'
+                          : 'rgba(240, 68, 36, 0.18)';
+                    return (
+                      <div
+                        key={cell.label}
+                        title={`${cell.label}: ΔE2000 = ${cell.meanDeltaE2000}, ΔL* = ${cell.deltaL >= 0 ? '+' : ''}${cell.deltaL}`}
+                        style={{
+                          background: cellCol,
+                          border: '1px solid var(--border)',
+                          borderRadius: 4,
+                          padding: '4px 5px',
+                          textAlign: 'center',
+                          fontSize: 9.5,
+                          fontFamily: 'var(--font-mono)',
+                        }}
+                      >
+                        <div style={{ color: 'var(--text-muted)', fontSize: 8 }}>{cell.label}</div>
+                        <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {cell.meanDeltaE2000.toFixed(1)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 9.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                  {report.scientificMetrics.visualSimilarity.note}
+                </div>
+              </div>
+            )}
 
             <div className="field-label-row">
               <span>Mostrar % en imagen exportada</span>
