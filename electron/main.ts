@@ -1171,6 +1171,15 @@ let pendingPremiereCepCommand: {
   slot: 'creative' | 'technical';
   intensity: number;
   name: string;
+  lumetriSliders?: {
+    exposure?: number;
+    contrast?: number;
+    highlights?: number;
+    shadows?: number;
+    temperature?: number;
+    tint?: number;
+    saturation?: number;
+  };
 } | null = null;
 
 function startPremiereCepBridgeServer() {
@@ -1334,7 +1343,24 @@ ipcMain.handle('premiere:getStatus', async () => {
 
 ipcMain.handle(
   'premiere:installLutToLumetri',
-  async (_event, options: { slot: 'creative' | 'technical'; fileName: string; content: string; intensity?: number }) => {
+  async (
+    _event,
+    options: {
+      slot: 'creative' | 'technical';
+      fileName: string;
+      content: string;
+      intensity?: number;
+      lumetriSliders?: {
+        exposure?: number;
+        contrast?: number;
+        highlights?: number;
+        shadows?: number;
+        temperature?: number;
+        tint?: number;
+        saturation?: number;
+      };
+    }
+  ) => {
     const p = getPremierePaths();
     const rawBase = (options.fileName || 'INTENZA_Look.cube')
       .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
@@ -1380,6 +1406,7 @@ ipcMain.handle(
           slot: options.slot === 'technical' ? 'technical' : 'creative',
           intensity: typeof options.intensity === 'number' && Number.isFinite(options.intensity) ? options.intensity : 100,
           name: prefixedBase,
+          lumetriSliders: options.lumetriSliders,
         };
       }
       return { ok: true, filePath: primaryWritten, appliedLiveViaCep: cepLive };
@@ -2501,7 +2528,7 @@ ipcMain.handle('video:buildPreviewProxy', async (_event, filePath: string) => {
     fs.mkdirSync(proxyDir, { recursive: true });
     const hash = crypto
       .createHash('sha1')
-      .update(`${filePath}|${stat.size}|${Math.round(stat.mtimeMs)}`)
+      .update(`${filePath}|${stat.size}|${Math.round(stat.mtimeMs)}|av2`)
       .digest('hex')
       .slice(0, 16);
     const proxyPath = path.join(proxyDir, `proxy_${hash}.mp4`);
@@ -2535,7 +2562,8 @@ ipcMain.handle('video:buildPreviewProxy', async (_event, filePath: string) => {
       '-preset', 'ultrafast',
       '-crf', '23',
       '-g', '24',
-      '-an',
+      '-c:a', 'aac',
+      '-b:a', '128k',
       '-movflags', '+faststart',
       tmpProxy,
     ];
@@ -2614,6 +2642,8 @@ ipcMain.handle(
       quality: 'master' | 'high' | 'web';
       bitrateMbps?: number;
       keepAudio?: boolean;
+      trimStartSec?: number;
+      trimEndSec?: number;
     }
   ) => {
     if (!mainWindow) return { ok: false, canceled: true };
@@ -2649,7 +2679,17 @@ ipcMain.handle(
     lastExportDir = path.dirname(outputPath);
 
     const probe = await probeVideoWithFfprobe(options.sourcePath);
-    const durationSec = Math.max(0.1, probe.duration || 0.1);
+    const fullDuration = Math.max(0.1, probe.duration || 0.1);
+    const trimStart =
+      typeof options.trimStartSec === 'number' && Number.isFinite(options.trimStartSec) && options.trimStartSec > 0
+        ? Math.min(fullDuration - 0.1, options.trimStartSec)
+        : 0;
+    const trimEnd =
+      typeof options.trimEndSec === 'number' && Number.isFinite(options.trimEndSec) && options.trimEndSec > trimStart + 0.08
+        ? Math.min(fullDuration, options.trimEndSec)
+        : fullDuration;
+    const hasTrim = trimStart > 0.02 || trimEnd < fullDuration - 0.05;
+    const durationSec = Math.max(0.1, trimEnd - trimStart);
     const meta = videoColorMetaCache.get(options.sourcePath);
 
     const tmpCube = path.join(
@@ -2666,7 +2706,11 @@ ipcMain.handle(
     }
     vfParts.push(`format=rgb48le`, `lut3d=file='${escapedCube}':interp=tetrahedral`);
 
-    const args: string[] = ['-y', '-i', options.sourcePath, '-vf', vfParts.join(',')];
+    const args: string[] = ['-y'];
+    if (hasTrim) {
+      args.push('-ss', trimStart.toFixed(3), '-t', durationSec.toFixed(3));
+    }
+    args.push('-i', options.sourcePath, '-vf', vfParts.join(','));
 
     if (options.codec === 'prores_422_hq') {
       args.push('-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', '-pix_fmt', 'yuv422p10le');

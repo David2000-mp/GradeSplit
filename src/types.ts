@@ -450,6 +450,8 @@ export interface ElectronAPI {
     quality: 'master' | 'high' | 'web';
     bitrateMbps?: number;
     keepAudio?: boolean;
+    trimStartSec?: number;
+    trimEndSec?: number;
   }) => Promise<{
     ok: boolean;
     canceled?: boolean;
@@ -610,6 +612,15 @@ export interface ElectronAPI {
     fileName: string;
     content: string;
     intensity?: number;
+    lumetriSliders?: {
+      exposure?: number;
+      contrast?: number;
+      highlights?: number;
+      shadows?: number;
+      temperature?: number;
+      tint?: number;
+      saturation?: number;
+    };
   }) => Promise<{ ok: boolean; filePath?: string; appliedLiveViaCep?: boolean; error?: string }>;
   exportPremierePreset?: (options: {
     defaultName: string;

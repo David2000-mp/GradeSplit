@@ -24,6 +24,15 @@ interface PremiereExportModalProps {
   defaultName: string;
   hasActiveGrade: boolean;
   hasSpatialOptics: boolean;
+  lumetriSliders?: {
+    exposure?: number;
+    contrast?: number;
+    highlights?: number;
+    shadows?: number;
+    temperature?: number;
+    tint?: number;
+    saturation?: number;
+  };
   compileCubeText: (cubeSize: 33 | 65) => string | null;
   onLoadVideoByPath?: (filePath: string) => void;
   onOpenVideoDialog?: () => void;
@@ -42,6 +51,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
   defaultName,
   hasActiveGrade,
   hasSpatialOptics,
+  lumetriSliders,
   compileCubeText,
   onLoadVideoByPath,
   onOpenVideoDialog,
@@ -66,6 +76,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
   const [loadingClips, setLoadingClips] = useState(false);
   const [installingCep, setInstallingCep] = useState(false);
   const [appliedLiveCep, setAppliedLiveCep] = useState(false);
+  const [syncEditableSliders, setSyncEditableSliders] = useState(false);
 
   const refreshStatusAndClips = async () => {
     setChecking(true);
@@ -142,6 +153,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
           fileName,
           content: cubeText,
           intensity: lutIntensity,
+          lumetriSliders: syncEditableSliders ? lumetriSliders : undefined,
         });
         if (!res.ok) {
           onNotify?.(res.error || 'No se pudo instalar la LUT en Lumetri.', 'error');
@@ -504,6 +516,20 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                   onDoubleClick={() => setLutIntensity(100)}
                 />
               </div>
+
+              {status?.cepConnected && (
+                <label className="paste-attr-row" style={{ cursor: 'pointer', padding: '6px 8px' }}>
+                  <input
+                    type="checkbox"
+                    checked={syncEditableSliders}
+                    onChange={(e) => setSyncEditableSliders(e.target.checked)}
+                  />
+                  <span className="paste-attr-info">
+                    <strong>Sincronizar sliders editables en Lumetri</strong>
+                    <span>Envía también Exposición, Contraste, Sombras, Altas, Temp/Tinte y Saturación como controles editables en Premiere.</span>
+                  </span>
+                </label>
+              )}
 
               {!hasActiveGrade && (
                 <div className="ps-look-warning">

@@ -29,6 +29,7 @@
   function applyLutCommand(cmd) {
     if (!cmd || !cmd.lutPath) return;
     lastLutCmd = cmd;
+    var slidersArg = cmd.lumetriSliders ? JSON.stringify(cmd.lumetriSliders) : '';
     var expr =
       "intenzaApplyLumetriLut('" +
       escapeJsStr(cmd.lutPath) +
@@ -36,7 +37,9 @@
       escapeJsStr(cmd.slot || 'creative') +
       "'," +
       Number(cmd.intensity || 100) +
-      ')';
+      ",'" +
+      escapeJsStr(slidersArg) +
+      "')";
     cs.evalScript(expr, function (raw) {
       try {
         var res = JSON.parse(raw || '{}');

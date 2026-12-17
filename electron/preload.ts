@@ -97,6 +97,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     quality: 'master' | 'high' | 'web';
     bitrateMbps?: number;
     keepAudio?: boolean;
+    trimStartSec?: number;
+    trimEndSec?: number;
   }) => ipcRenderer.invoke('video:exportGradedFfmpeg', options),
   cancelVideoExportFfmpeg: () => ipcRenderer.invoke('video:cancelExport'),
   onVideoExportProgress: (callback: (payload: { percent: number; speed: string }) => void) => {
@@ -143,6 +145,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     fileName: string;
     content: string;
     intensity?: number;
+    lumetriSliders?: {
+      exposure?: number;
+      contrast?: number;
+      highlights?: number;
+      shadows?: number;
+      temperature?: number;
+      tint?: number;
+      saturation?: number;
+    };
   }) => ipcRenderer.invoke('premiere:installLutToLumetri', options),
   exportPremierePreset: (options: { defaultName: string; xmlContent: string }) =>
     ipcRenderer.invoke('premiere:exportPreset', options),

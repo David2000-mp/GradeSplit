@@ -30,6 +30,8 @@ import {
   Star,
   Trash2,
   Upload,
+  Volume2,
+  VolumeX,
   Wand2,
   Wrench,
   X,
@@ -157,6 +159,13 @@ import { DaVinciBridgeBar } from './DaVinciBridgeBar';
 import { PremiereExportModal } from './PremiereExportModal';
 import { HistorySnapshotsPanel } from './HistorySnapshotsPanel';
 import { PasteAttributesModal } from './PasteAttributesModal';
+import { SelectiveCurvesPanel } from './SelectiveCurvesPanel';
+import {
+  cloneSelectiveCurves,
+  DEFAULT_SELECTIVE_CURVES,
+  isSelectiveCurvesIdentity,
+  SelectiveCurvesState,
+} from '../engine/selectiveCurvesEngine';
 import { safeJsonParse } from '../engine/safeJson';
 import {
   canRedo as canRedoHistory,
@@ -258,6 +267,7 @@ interface LookSnapshot {
   toneCurve: ToneCurvePoints;
   rgbCurves?: RgbCurvesState;
   sixColorHues: SixColorHueMap;
+  selectiveCurves?: SelectiveCurvesState;
   photochemicalLab: PhotochemicalLabState;
   filmTexture: FilmTextureSettings;
   disabledNodes: Partial<Record<PowerGradeNodeId, boolean>>;
@@ -590,6 +600,28 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     setRgbCurves((prev) => ({ ...prev, y: pts }));
   }, []);
   const [sixColorHues, setSixColorHues] = useState<SixColorHueMap>(DEFAULT_SIX_COLOR_HUES);
+  const [selectiveCurves, setSelectiveCurves] = useState<SelectiveCurvesState>(() =>
+    cloneSelectiveCurves(DEFAULT_SELECTIVE_CURVES)
+  );
+  const [videoMuted, setVideoMuted] = useState<boolean>(true);
+  const [trimInSec, setTrimInSec] = useState<number | null>(null);
+  const [trimOutSec, setTrimOutSec] = useState<number | null>(null);
+  const [videoBin, setVideoBin] = useState<Array<{ filePath: string; name: string; duration?: number }>>([]);
+
+  const registerVideoInBin = useCallback((filePath?: string, name?: string, duration?: number) => {
+    if (!filePath || !name) return;
+    setVideoBin((prev) => {
+      const existing = prev.find((it) => it.filePath.toLowerCase() === filePath.toLowerCase());
+      if (existing) {
+        return prev.map((it) =>
+          it.filePath.toLowerCase() === filePath.toLowerCase()
+            ? { ...it, duration: duration ?? it.duration }
+            : it
+        );
+      }
+      return [{ filePath, name, duration }, ...prev].slice(0, 20);
+    });
+  }, []);
 
   // Stage 3: FFmpeg Direct Video Export State
   const [showVideoExportModal, setShowVideoExportModal] = useState(false);
@@ -651,6 +683,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       toneCurve,
       rgbCurves,
       sixColorHues,
+      selectiveCurves,
       photochemicalLab,
       filmTexture,
       disabledNodes,
@@ -666,6 +699,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       toneCurve,
       rgbCurves,
       sixColorHues,
+      selectiveCurves,
       photochemicalLab,
       filmTexture,
       disabledNodes,
@@ -685,6 +719,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     setHdrZones(deepCloneState(st.hdrZones));
     setRgbCurves(deepCloneState(normalizeRgbCurves(st.toneCurve, st.rgbCurves)));
     setSixColorHues(deepCloneState(st.sixColorHues));
+    setSelectiveCurves(cloneSelectiveCurves(st.selectiveCurves ?? DEFAULT_SELECTIVE_CURVES));
     setPhotochemicalLab(deepCloneState(st.photochemicalLab));
     setFilmTexture(deepCloneState(st.filmTexture));
     setDisabledNodes(deepCloneState(st.disabledNodes));
@@ -1246,6 +1281,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     if (!picked) return;
     manualClipRef.current = true;
     setVideoFrameStill(null);
+    setTrimInSec(null);
+    setTrimOutSec(null);
+    registerVideoInBin(picked.filePath, picked.name, picked.duration);
 
     const useFfmpeg = Boolean(picked.isProFormat);
     const codecLabel = [picked.codec?.toUpperCase(), picked.pixFmt].filter(Boolean).join(' · ');
@@ -1284,6 +1322,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       const picked = await window.electronAPI.openVideoByPath(filePath);
       if (!picked) return;
       setVideoFrameStill(null);
+      setTrimInSec(null);
+      setTrimOutSec(null);
+      registerVideoInBin(picked.filePath, picked.name, picked.duration);
 
       const useFfmpeg = Boolean(picked.isProFormat);
       const codecLabel = [picked.codec?.toUpperCase(), picked.pixFmt].filter(Boolean).join(' · ');
@@ -1826,6 +1867,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       toneCurve,
       rgbCurves,
       sixColorHues,
+      selectiveCurves,
       photochemicalLab,
       filmTexture,
       disabledNodes,
@@ -1848,6 +1890,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       toneCurve,
       rgbCurves,
       sixColorHues,
+      selectiveCurves,
       photochemicalLab,
       filmTexture,
       disabledNodes,
@@ -2050,6 +2093,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     setHdrZones(DEFAULT_HDR_ZONES);
     setRgbCurves(DEFAULT_RGB_CURVES);
     setSixColorHues(DEFAULT_SIX_COLOR_HUES);
+    setSelectiveCurves(cloneSelectiveCurves(DEFAULT_SELECTIVE_CURVES));
     setPhotochemicalLab(DEFAULT_PHOTOCHEMICAL_LAB);
     setFilmTexture((prev) => ({ ...DEFAULT_FILM_TEXTURE, frameIndex: prev.frameIndex }));
     setLookLutItem(null);
@@ -2480,6 +2524,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           quality: opts.quality,
           bitrateMbps: opts.bitrateMbps,
           keepAudio: opts.keepAudio,
+          trimStartSec: trimInSec ?? undefined,
+          trimEndSec: trimOutSec ?? undefined,
         });
         if (res.canceled) {
           onNotify?.('Exportación de video cancelada.', 'info');
@@ -2910,6 +2956,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           (videoFile as File & { path?: string }).path;
         if (nativePath && window.electronAPI?.probeVideoFfmpeg) {
           const probe = await window.electronAPI.probeVideoFfmpeg(nativePath);
+          setTrimInSec(null);
+          setTrimOutSec(null);
+          registerVideoInBin(nativePath, videoFile.name, probe.duration);
           const useFfmpeg = Boolean(probe.isProFormat || /\.(mxf|mkv|avi|mts)$/i.test(videoFile.name));
           const mediaUrl = `gradesplit-media://local?path=${encodeURIComponent(nativePath)}`;
           setVideoState((prev) => {
@@ -3019,7 +3068,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         ref={videoElRef}
         src={videoState.src}
         crossOrigin="anonymous"
-        muted
+        muted={videoMuted}
         playsInline
         preload="auto"
         style={{
@@ -3086,6 +3135,15 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       defaultName={pgName || 'INTENZA_Look'}
       hasActiveGrade={Boolean(clipStill && blueprint)}
       hasSpatialOptics={filmTexActive}
+      lumetriSliders={{
+        exposure: Number(primary.exposure.toFixed(2)),
+        contrast: Math.round(primary.contrast * 100),
+        highlights: Math.round((primary.highlights ?? 0) * 100),
+        shadows: Math.round((primary.shadows ?? 0) * 100),
+        temperature: Math.round(primary.temp * 100),
+        tint: Math.round(primary.tint * 100),
+        saturation: Math.round(100 + primary.saturation * 100),
+      }}
       compileCubeText={compilePremiereCubeText}
       onLoadVideoByPath={(fp) => {
         manualClipRef.current = true;
@@ -4015,6 +4073,66 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               }}
             />
             <span className="pg-video-tc">{fmtTimecode(videoState.duration)}</span>
+            {!videoState.useFfmpeg && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={() => {
+                  setVideoMuted((m) => {
+                    const next = !m;
+                    if (videoElRef.current) videoElRef.current.muted = next;
+                    return next;
+                  });
+                }}
+                title={videoMuted ? 'Activar audio del video' : 'Silenciar audio'}
+              >
+                {videoMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              </button>
+            )}
+            {videoState.filePath && videoState.duration > 0.2 && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${trimInSec !== null ? 'btn-active' : ''}`}
+                  style={{ padding: '2px 5px', fontSize: 10 }}
+                  title="Marcar punto IN de recorte para exportar este fragmento"
+                  onClick={() => {
+                    const t = videoState.currentTime;
+                    setTrimInSec(t);
+                    if (trimOutSec !== null && trimOutSec <= t + 0.1) setTrimOutSec(null);
+                  }}
+                >
+                  In{trimInSec !== null ? ` ${fmtTimecode(trimInSec)}` : ''}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${trimOutSec !== null ? 'btn-active' : ''}`}
+                  style={{ padding: '2px 5px', fontSize: 10 }}
+                  title="Marcar punto OUT de recorte para exportar este fragmento"
+                  onClick={() => {
+                    const t = videoState.currentTime;
+                    if (trimInSec !== null && t <= trimInSec + 0.1) return;
+                    setTrimOutSec(t);
+                  }}
+                >
+                  Out{trimOutSec !== null ? ` ${fmtTimecode(trimOutSec)}` : ''}
+                </button>
+                {(trimInSec !== null || trimOutSec !== null) && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    style={{ padding: 2 }}
+                    title="Quitar recorte In/Out"
+                    onClick={() => {
+                      setTrimInSec(null);
+                      setTrimOutSec(null);
+                    }}
+                  >
+                    <RotateCcw size={10} />
+                  </button>
+                )}
+              </div>
+            )}
             {!videoState.useFfmpeg && videoState.filePath && (
               <button
                 type="button"
@@ -4046,6 +4164,52 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             <button className="btn btn-ghost btn-icon" onClick={handleCloseVideo}>
               <X size={13} />
             </button>
+          </div>
+        )}
+
+        {/* Multi-Clip Shot Bin Strip (switch clips in 1 click keeping your active Look!) */}
+        {videoBin.length > 1 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '4px 10px',
+              background: '#121317',
+              borderTop: '1px solid rgba(255,255,255,0.06)',
+              overflowX: 'auto',
+            }}
+          >
+            <span style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0, fontWeight: 600 }}>
+              Shot Bin ({videoBin.length}):
+            </span>
+            {videoBin.map((clip) => {
+              const active = videoState?.filePath?.toLowerCase() === clip.filePath.toLowerCase();
+              return (
+                <button
+                  key={clip.filePath}
+                  type="button"
+                  className={`btn btn-sm ${active ? 'btn-active' : ''}`}
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: 10.5,
+                    flexShrink: 0,
+                    maxWidth: 160,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={`${clip.name} — clic para cambiar de plano manteniendo el look actual`}
+                  onClick={() => {
+                    if (active) return;
+                    manualClipRef.current = true;
+                    void loadDaVinciClipByPath(clip.filePath, 0.2);
+                  }}
+                >
+                  <Film size={10} /> {clip.name}
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -4509,6 +4673,18 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                   onChange={(h) => {
                     setSixColorHues(h);
                     setDisabledNodes((p) => ({ ...p, hues: false }));
+                  }}
+                />
+              </div>
+
+              <div className="pg-section">
+                <SelectiveCurvesPanel
+                  value={selectiveCurves}
+                  onChange={(sc) => {
+                    setSelectiveCurves(sc);
+                    if (!isSelectiveCurvesIdentity(sc)) {
+                      setDisabledNodes((p) => ({ ...p, hues: false }));
+                    }
                   }}
                 />
               </div>

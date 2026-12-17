@@ -109,7 +109,7 @@ function _intenzaFindLumetriComponent(clip) {
   return null;
 }
 
-function intenzaApplyLumetriLut(lutPath, lutSlot, intensityVal) {
+function intenzaApplyLumetriLut(lutPath, lutSlot, intensityVal, slidersJson) {
   try {
     var seq = app && app.project ? app.project.activeSequence : null;
     if (!seq) return '{"ok":false,"error":"Abre una secuencia en Premiere Pro."}';
@@ -145,9 +145,19 @@ function intenzaApplyLumetriLut(lutPath, lutSlot, intensityVal) {
       return '{"ok":false,"error":"Agrega el efecto Color de Lumetri al clip y pulsa de nuevo."}';
     }
 
+    var sliders = null;
+    if (slidersJson && String(slidersJson).length > 2) {
+      try {
+        sliders = eval('(' + String(slidersJson) + ')');
+      } catch (parseErr) {
+        sliders = null;
+      }
+    }
+
     var isTech = String(lutSlot || 'creative') === 'technical';
     var appliedProp = '';
     var intensityApplied = false;
+    var slidersApplied = 0;
 
     for (var p = 0; p < lumetri.properties.numItems; p++) {
       var prop = lumetri.properties[p];
@@ -156,7 +166,7 @@ function intenzaApplyLumetriLut(lutPath, lutSlot, intensityVal) {
       var mn = String(prop.matchName || '').toLowerCase();
 
       if (!appliedProp) {
-        var matchCreative = !isTech && (dn === 'look' || dn === 'aspecto' || mn.indexOf('look') >= 0 || mn.indexOf('creative') >= 0 && dn.indexOf('lut') >= 0);
+        var matchCreative = !isTech && (dn === 'look' || dn === 'aspecto' || mn.indexOf('look') >= 0 || (mn.indexOf('creative') >= 0 && dn.indexOf('lut') >= 0));
         var matchTech = isTech && (dn.indexOf('input lut') >= 0 || dn.indexOf('lut de entrada') >= 0 || mn.indexOf('inputlut') >= 0);
         if (matchCreative || matchTech) {
           try {
@@ -174,13 +184,34 @@ function intenzaApplyLumetriLut(lutPath, lutSlot, intensityVal) {
           } catch (intErr) {}
         }
       }
+
+      // Optional editable Lumetri Basic Correction sliders (English & Spanish UI match)
+      if (sliders) {
+        try {
+          if (typeof sliders.exposure === 'number' && (dn === 'exposure' || dn === 'exposición')) {
+            prop.setValue(sliders.exposure, true); slidersApplied++;
+          } else if (typeof sliders.contrast === 'number' && (dn === 'contrast' || dn === 'contraste')) {
+            prop.setValue(sliders.contrast, true); slidersApplied++;
+          } else if (typeof sliders.highlights === 'number' && (dn === 'highlights' || dn === 'resaltados' || dn === 'altas luces')) {
+            prop.setValue(sliders.highlights, true); slidersApplied++;
+          } else if (typeof sliders.shadows === 'number' && (dn === 'shadows' || dn === 'sombras')) {
+            prop.setValue(sliders.shadows, true); slidersApplied++;
+          } else if (typeof sliders.temperature === 'number' && (dn === 'temperature' || dn === 'temperatura')) {
+            prop.setValue(sliders.temperature, true); slidersApplied++;
+          } else if (typeof sliders.tint === 'number' && (dn === 'tint' || dn === 'matiz')) {
+            prop.setValue(sliders.tint, true); slidersApplied++;
+          } else if (typeof sliders.saturation === 'number' && (dn === 'saturation' || dn === 'saturación')) {
+            prop.setValue(sliders.saturation, true); slidersApplied++;
+          }
+        } catch (slErr) {}
+      }
     }
 
-    if (!appliedProp) {
+    if (!appliedProp && slidersApplied === 0) {
       return '{"ok":false,"error":"Lumetri está activo en el clip, pero Premiere bloqueó el parámetro Look por API. Pega (Ctrl+V) la ruta en Lumetri → Examinar."}';
     }
 
-    return '{"ok":true,"clipName":"' + _intenzaEscape(clip.name) + '","property":"' + _intenzaEscape(appliedProp) + '"}';
+    return '{"ok":true,"clipName":"' + _intenzaEscape(clip.name) + '","property":"' + _intenzaEscape(appliedProp || 'Sliders') + '","slidersApplied":' + slidersApplied + '}';
   } catch (err) {
     return '{"ok":false,"error":"' + _intenzaEscape(err.toString()) + '"}';
   }

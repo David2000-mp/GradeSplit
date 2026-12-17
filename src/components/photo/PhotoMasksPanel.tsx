@@ -100,6 +100,57 @@ export const PhotoMasksPanel: React.FC<PhotoMasksPanelProps> = ({
           </button>
         </div>
 
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5, marginTop: 5 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ fontSize: 10 }}
+            disabled={disabled || masks.length >= MAX_PHOTO_MASKS}
+            title="Añadir máscara Dodge (+0.55 EV radial suave) arrastrable sobre la foto"
+            onClick={() => {
+              if (disabled || masks.length >= MAX_PHOTO_MASKS) return;
+              const base = createDefaultPhotoMask('radial', masks.length + 1);
+              const dodge: PhotoLocalMask = {
+                ...base,
+                name: `Dodge +Luz ${masks.length + 1}`,
+                rx: 0.2,
+                ry: 0.2,
+                feather: 75,
+                exposure: 0.55,
+                shadows: 14,
+              };
+              onChangeMasks([...masks, dodge], `Nueva máscara (${dodge.name})`);
+              onSelectMask(dodge.id);
+            }}
+          >
+            + Dodge (Iluminar)
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ fontSize: 10 }}
+            disabled={disabled || masks.length >= MAX_PHOTO_MASKS}
+            title="Añadir máscara Burn (-0.55 EV radial suave) arrastrable sobre la foto"
+            onClick={() => {
+              if (disabled || masks.length >= MAX_PHOTO_MASKS) return;
+              const base = createDefaultPhotoMask('radial', masks.length + 1);
+              const burn: PhotoLocalMask = {
+                ...base,
+                name: `Burn -Sombra ${masks.length + 1}`,
+                rx: 0.22,
+                ry: 0.22,
+                feather: 75,
+                exposure: -0.55,
+                contrast: 10,
+              };
+              onChangeMasks([...masks, burn], `Nueva máscara (${burn.name})`);
+              onSelectMask(burn.id);
+            }}
+          >
+            − Burn (Oscurecer)
+          </button>
+        </div>
+
         {masks.length === 0 ? (
           <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: '8px 0 0', lineHeight: 1.45 }}>
             Crea hasta 4 máscaras no destructivas (Lineal, Radial o Luminancia) con ajustes locales de exposición, temperatura, saturación y claridad. Las máscaras Lineales y Radiales se arrastran directo sobre la foto.

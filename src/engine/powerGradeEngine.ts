@@ -33,6 +33,12 @@ import {
   SixColorHueMap,
 } from '../components/HueVectorsMini';
 import {
+  applySelectiveCurvesInto,
+  compileSelectiveCurves,
+  isSelectiveCurvesIdentity,
+  SelectiveCurvesState,
+} from './selectiveCurvesEngine';
+import {
   applyPhotochemicalStagesRgb,
   DEFAULT_PHOTOCHEMICAL_LAB,
   isPhotochemicalLabActive,
@@ -133,6 +139,7 @@ export interface PowerGradeConfig {
   toneCurve?: ToneCurvePoints;
   rgbCurves?: RgbCurvesState;
   sixColorHues?: SixColorHueMap;
+  selectiveCurves?: SelectiveCurvesState;
   photochemicalLab?: PhotochemicalLabState;
   filmTexture?: FilmTextureSettings;
   disabledNodes: Partial<Record<PowerGradeNodeId, boolean>>;
@@ -447,7 +454,9 @@ export function buildPowerGradeBlueprint(params: {
   const filmActive = isPhotochemicalLabActive(config.photochemicalLab);
   const refNodesActive = hasRefMatch;
   const customCurveEdited = !isRgbCurvesIdentity(normalizeRgbCurves(config.toneCurve, config.rgbCurves));
-  const customHuesEdited = Boolean(config.sixColorHues && !isSixColorIdentity(config.sixColorHues));
+  const customHuesEdited =
+    Boolean(config.sixColorHues && !isSixColorIdentity(config.sixColorHues)) ||
+    Boolean(config.selectiveCurves && !isSelectiveCurvesIdentity(config.selectiveCurves));
   const lookLutActive = Boolean(config.lookLut && config.lookLutItem) && !config.disabledNodes.looklut;
 
   const rawNodes: Array<Omit<PowerGradeNodeSpec, 'index' | 'code'>> = [
@@ -767,6 +776,8 @@ export function compileComposedPowerGradeLut(params: {
   const hasToneRecovery = Math.abs(recShadows) > 0.002 || Math.abs(recHighlights) > 0.002;
   const hasCustomHues = Boolean(config.sixColorHues && !isSixColorIdentity(config.sixColorHues));
   const sixHues = config.sixColorHues ?? DEFAULT_SIX_COLOR_HUES;
+  const compiledSelective = compileSelectiveCurves(config.selectiveCurves);
+  const selTmp = new Float64Array(3);
   const hdrZones = config.hdrZones ?? DEFAULT_HDR_ZONES;
   const photochem = config.photochemicalLab ?? DEFAULT_PHOTOCHEMICAL_LAB;
   const photochemActive = isPhotochemicalLabActive(photochem);
@@ -898,10 +909,16 @@ export function compileComposedPowerGradeLut(params: {
         }
 
         // NODE 12: SECONDARY CORRECTIONS in Display Rec.709
-        // (Semantic OKLCh Reference Hues + 6-Color Qualifiers Hue/Sat/Profundidad)
-        if (enabled.has('hues') && (refNodeLuts.huesLut || hasCustomHues)) {
+        // (Semantic OKLCh Reference Hues + 6-Color Qualifiers + Selective Curves Lum/Sat/Hue)
+        if (enabled.has('hues') && (refNodeLuts.huesLut || hasCustomHues || compiledSelective.active)) {
           if (refNodeLuts.huesLut) [r, g, b] = sampleLut3DTetrahedral(refNodeLuts.huesLut, r, g, b);
           if (hasCustomHues) [r, g, b] = applySixColorHuesRgb(r, g, b, sixHues);
+          if (compiledSelective.active) {
+            applySelectiveCurvesInto(r, g, b, compiledSelective, selTmp);
+            r = selTmp[0];
+            g = selTmp[1];
+            b = selTmp[2];
+          }
         }
 
         // NODE 13: OPTICAL EFFECTS (Spatial Grain / Halation / Bloom / Vignette — NEVER baked into 3D LUT!)

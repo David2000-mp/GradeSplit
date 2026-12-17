@@ -330,6 +330,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [rightTab, setRightTab] = useState<PhotoStudioTab>('develop');
   const [showLeftPresets, setShowLeftPresets] = useState(true);
   const [focusMode, setFocusMode] = useState(false);
+  const [surveyMode, setSurveyMode] = useState(false);
+  const [surveyPhotoAId, setSurveyPhotoAId] = useState<string | null>(null);
   const batchCancelRef = useRef(false);
   const [compareMode, setCompareMode] = useState<PhotoCompareMode>('after-only');
   const [splitPos, setSplitPos] = useState(0.5);
@@ -2342,29 +2344,39 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
           <div className="seg-group" role="group" aria-label="Vista de comparación fotográfica">
             <button
               type="button"
-              className={`seg-btn ${compareMode === 'after-only' ? 'active' : ''}`}
-              onClick={() => setCompareMode('after-only')}
+              className={`seg-btn ${compareMode === 'after-only' && !surveyMode ? 'active' : ''}`}
+              onClick={() => {
+                setSurveyMode(false);
+                setCompareMode('after-only');
+              }}
             >
               Editada
             </button>
             <button
               type="button"
-              className={`seg-btn ${compareMode === 'before-after' ? 'active' : ''}`}
-              onClick={() => setCompareMode('before-after')}
+              className={`seg-btn ${compareMode === 'before-after' && !surveyMode ? 'active' : ''}`}
+              onClick={() => {
+                setSurveyMode(false);
+                setCompareMode('before-after');
+              }}
             >
               Antes | Después
             </button>
             <button
               type="button"
-              className={`seg-btn ${compareMode === 'split-side' ? 'active' : ''}`}
-              onClick={() => setCompareMode('split-side')}
+              className={`seg-btn ${compareMode === 'split-side' && !surveyMode ? 'active' : ''}`}
+              onClick={() => {
+                setSurveyMode(false);
+                setCompareMode('split-side');
+              }}
             >
               Dividida
             </button>
             <button
               type="button"
-              className={`seg-btn ${compareMode === 'ab-wipe' ? 'active' : ''}`}
+              className={`seg-btn ${compareMode === 'ab-wipe' && !surveyMode ? 'active' : ''}`}
               onClick={() => {
+                setSurveyMode(false);
                 if (!compareStateA) setCompareStateA(clonePhotoDevelop(activeDevelop));
                 setCompareMode('ab-wipe');
               }}
@@ -2372,6 +2384,26 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             >
               A / B
             </button>
+            {photos.length >= 2 && (
+              <button
+                type="button"
+                className={`seg-btn ${surveyMode ? 'active' : ''}`}
+                onClick={() => {
+                  if (!surveyMode) {
+                    const candidateA = activePhoto?.id ?? photos[0]?.id ?? null;
+                    setSurveyPhotoAId(candidateA);
+                    const nextB = photos.find((p) => p.id !== candidateA);
+                    if (nextB) setActivePhotoId(nextB.id);
+                    setSurveyMode(true);
+                  } else {
+                    setSurveyMode(false);
+                  }
+                }}
+                title="Comparar 2 fotografías distintas lado a lado para selección rápida (Survey / Culling)"
+              >
+                2 Fotos
+              </button>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -2591,6 +2623,112 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             </div>
           ) : (
             <>
+              {surveyMode && photos.length >= 2 && (() => {
+                const photoA = photos.find((p) => p.id === surveyPhotoAId) ?? photos[0];
+                const photoB = activePhoto.id !== photoA.id ? activePhoto : photos.find((p) => p.id !== photoA.id) ?? activePhoto;
+                const getSrc = (ph: LoadedStill) =>
+                  ph.source instanceof HTMLImageElement && ph.source.src ? ph.source.src : ph.thumbUrl;
+                const setFlagFor = (id: string, flag: 'none' | 'pick' | 'reject') =>
+                  setCullByPhotoId((prev) => ({
+                    ...prev,
+                    [id]: { rating: prev[id]?.rating ?? 0, flag: prev[id]?.flag === flag ? 'none' : flag },
+                  }));
+                return (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      zIndex: 18,
+                      background: '#0d0e11',
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: 8,
+                      padding: 10,
+                    }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {[
+                      { label: 'Candidata A (Fija)', ph: photoA, isA: true },
+                      { label: 'Candidata B (Activa en tira)', ph: photoB, isA: false },
+                    ].map(({ label, ph, isA }) => {
+                      const c = cullByPhotoId[ph.id];
+                      return (
+                        <div
+                          key={`${isA ? 'A' : 'B'}-${ph.id}`}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            background: '#14151a',
+                            border: `1px solid ${c?.flag === 'pick' ? 'rgba(54,211,124,0.65)' : c?.flag === 'reject' ? 'rgba(239,68,68,0.55)' : 'rgba(255,255,255,0.08)'}`,
+                            borderRadius: 8,
+                            overflow: 'hidden',
+                            minHeight: 0,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 9px', borderBottom: '1px solid rgba(255,255,255,0.07)', fontSize: 11 }}>
+                            <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {label}: {ph.name}
+                            </span>
+                            <span style={{ color: 'var(--text-muted)', fontSize: 10, flexShrink: 0 }}>
+                              {ph.width}×{ph.height}
+                            </span>
+                          </div>
+                          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', padding: 6, minHeight: 0 }}>
+                            <img
+                              src={getSrc(ph)}
+                              alt={ph.name}
+                              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 4 }}
+                            />
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '6px 9px', borderTop: '1px solid rgba(255,255,255,0.07)' }}>
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${c?.flag === 'pick' ? 'btn-active' : ''}`}
+                                style={{ fontSize: 10, padding: '2px 7px' }}
+                                onClick={() => setFlagFor(ph.id, 'pick')}
+                              >
+                                <Flag size={10} /> Pick
+                              </button>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${c?.flag === 'reject' ? 'btn-active' : ''}`}
+                                style={{ fontSize: 10, padding: '2px 7px' }}
+                                onClick={() => setFlagFor(ph.id, 'reject')}
+                              >
+                                <X size={10} /> Rechazar
+                              </button>
+                            </div>
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              {!isA && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ fontSize: 10, padding: '2px 7px' }}
+                                  onClick={() => setSurveyPhotoAId(ph.id)}
+                                >
+                                  Fijar como A
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                style={{ fontSize: 10, padding: '2px 8px' }}
+                                onClick={() => {
+                                  setActivePhotoId(ph.id);
+                                  setSurveyMode(false);
+                                }}
+                              >
+                                Revelar esta
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <div
                 className="ps-canvas-stage-inner"
                 style={{

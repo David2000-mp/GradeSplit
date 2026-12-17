@@ -191,8 +191,10 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.9.0');
+  const [appVersion, setAppVersion] = useState<string>('4.0.0');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
+  const [followPremiere, setFollowPremiere] = useState<boolean>(true);
+  const lastFollowedPremiereKeyRef = useRef<string>('');
   const [premiereModalNonce, setPremiereModalNonce] = useState(0);
   const [pendingVideoDrop, setPendingVideoDrop] = useState<{ file: File; nonce: number } | null>(null);
   const [pendingPremiereClip, setPendingPremiereClip] = useState<{
@@ -225,6 +227,21 @@ export default function App() {
       unsubPull?.();
     };
   }, []);
+
+  // Auto-Follow active clip in Adobe Premiere Pro when CEP panel is live & Siguiendo is enabled
+  useEffect(() => {
+    if (!followPremiere || !premiereStatus?.cepConnected || !premiereStatus.liveClipFilePath) return;
+    const key = `${premiereStatus.liveClipName || ''}::${premiereStatus.liveClipFilePath}`;
+    if (key === lastFollowedPremiereKeyRef.current) return;
+    lastFollowedPremiereKeyRef.current = key;
+    if (workspaceView === 'powergrade') {
+      setPendingPremiereClip((prev) => ({
+        filePath: premiereStatus.liveClipFilePath!,
+        playheadSec: premiereStatus.livePlayheadSec ?? 0,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    }
+  }, [followPremiere, premiereStatus, workspaceView]);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
   const [studioCategoryReq, setStudioCategoryReq] = useState<{ tab: PowerGradeToolCategory; nonce: number } | null>(null);
   const [studioEditBridge, setStudioEditBridge] = useState<StudioEditBridge | null>(null);
@@ -2650,6 +2667,8 @@ export default function App() {
           <ResolveIndicator status={resolveStatus} follow={followResolve} onToggleFollow={() => setFollowResolve((v) => !v)} />
           <PremiereIndicator
             status={premiereStatus}
+            follow={followPremiere}
+            onToggleFollow={() => setFollowPremiere((v) => !v)}
             onClick={() => {
               setWorkspaceView('powergrade');
               setPremiereModalNonce((n) => n + 1);

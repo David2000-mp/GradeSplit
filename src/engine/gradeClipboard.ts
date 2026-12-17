@@ -21,6 +21,7 @@ import type { PowerGradeNodeId, PowerGradePrimaryAdjust, PowerGradeSourceMode } 
 import type { HdrZoneWheelsState } from '../components/ColorWheelsMini';
 import type { RgbCurvesState, ToneCurvePoints } from '../components/ToneCurveEditor';
 import type { SixColorHueMap } from '../components/HueVectorsMini';
+import type { SelectiveCurvesState } from './selectiveCurvesEngine';
 import type { PhotochemicalLabState } from './photochemicalEngine';
 import type { FilmTextureSettings } from './webglLutRenderer';
 import type { LutMatchSettings } from './lutGenerator';
@@ -75,6 +76,7 @@ export interface FullGradeEditableState {
   toneCurve: ToneCurvePoints;
   rgbCurves?: RgbCurvesState;
   sixColorHues: SixColorHueMap;
+  selectiveCurves?: SelectiveCurvesState;
   photochemicalLab: PhotochemicalLabState;
   filmTexture: FilmTextureSettings;
   disabledNodes: Partial<Record<PowerGradeNodeId, boolean>>;
