@@ -2122,11 +2122,15 @@ function probeVideoWithFfprobe(filePath: string): Promise<{
           const format = parsed.format ?? {};
           const codec = String(stream.codec_name || '').toLowerCase();
           const pixFmt = String(stream.pix_fmt || '').toLowerCase();
+          const profile = String(stream.profile || '').toLowerCase();
+          const bitsRaw = Number(stream.bits_per_raw_sample) || 8;
           const ext = path.extname(filePath).toLowerCase();
           const duration = parseFloat(stream.duration || format.duration || '0') || 0;
           const is10BitOrPro =
+            bitsRaw >= 10 ||
             /prores|dnxhd|dnxhr|hevc|h265|mxf|raw|cfhd|v210|r210/i.test(codec) ||
-            /10le|10be|12le|422|444/i.test(pixFmt) ||
+            /10le|10be|12le|12be|16le|422|444|p010/i.test(pixFmt) ||
+            /10|4:2:2|4:4:4/i.test(profile) ||
             ext === '.mxf' ||
             ext === '.mkv' ||
             ext === '.avi' ||

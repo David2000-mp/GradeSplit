@@ -1058,6 +1058,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             format: 'PRO VIDEO',
           });
           setFilmTexture((ft) => ({ ...ft, frameIndex: Math.max(1, Math.round(timeSec * 24)) }));
+        } else if (res.error) {
+          onNotify?.(res.error, 'error');
         }
       } finally {
         if (reqId === ffmpegReqSeqRef.current) {
@@ -1065,7 +1067,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         }
       }
     },
-    []
+    [onNotify]
   );
 
   const captureCurrentVideoFrame = useCallback(() => {
@@ -1085,12 +1087,47 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       c.width = w;
       c.height = h;
     }
-    const ctx = c.getContext('2d');
+    const ctx = c.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
     try {
       ctx.drawImage(vid, 0, 0, w, h);
     } catch {
       return;
+    }
+
+    // Black-frame guard: Chromium's HTML5 decoder can emit pure-black frames (0,0,0) on 10-bit/4:2:2
+    // camera MP4s (Canon/Sony/HEVC) or unpresented surfaces. Detect in <0.05ms and switch to FFmpeg!
+    if (videoState?.filePath && !videoState.useFfmpeg) {
+      try {
+        const probeW = Math.min(32, w);
+        const probeH = Math.min(18, h);
+        const stepX = Math.max(1, Math.floor(w / probeW));
+        const stepY = Math.max(1, Math.floor(h / probeH));
+        let maxRgb = 0;
+        const rowStride = w * 4;
+        const imgData = ctx.getImageData(0, 0, w, h).data;
+        outer: for (let py = Math.floor(stepY * 0.5); py < h; py += stepY) {
+          const rowOff = py * rowStride;
+          for (let px = Math.floor(stepX * 0.5); px < w; px += stepX) {
+            const o = rowOff + px * 4;
+            const m = imgData[o] | imgData[o + 1] | imgData[o + 2];
+            if (m > maxRgb) {
+              maxRgb = m;
+              if (maxRgb > 2) break outer;
+            }
+          }
+        }
+        if (maxRgb === 0) {
+          const fp = videoState.filePath;
+          const nm = videoState.name;
+          const curT = Number.isFinite(vid.currentTime) ? vid.currentTime : videoState.currentTime;
+          setVideoState((prev) => (prev && prev.filePath === fp ? { ...prev, useFfmpeg: true, playing: false } : prev));
+          void extractFfmpegFrame(fp, nm, curT);
+          return;
+        }
+      } catch {
+        // ignore readback errors on tainted canvas
+      }
     }
 
     let thumbUrl = '';
@@ -1111,7 +1148,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       thumbUrl,
     });
     setFilmTexture((ft) => ({ ...ft, frameIndex: Math.max(1, Math.round(vid.currentTime * 24)) }));
-  }, [videoState?.name]);
+  }, [videoState?.filePath, videoState?.name, videoState?.useFfmpeg, videoState?.currentTime, extractFfmpegFrame]);
 
   // Safety watchdog: if HTML5 <video> stalls or codec isn't supported by Chromium within 1.6s,
   // seamlessly switch to lossless FFmpeg frame extraction so ANY video loads reliably!
@@ -2104,8 +2141,10 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     setDisabledNodes((p) => ({ ...p, hues: false }));
   }, [refForensics, sixColorHues]);
 
-  // Init WebGL2 GPU renderer
+  // Init WebGL2 GPU renderer (re-runs when stage canvas mounts after leaving empty studio!)
+  const hasStageCanvas = Boolean(clipStill && blueprint);
   useEffect(() => {
+    if (!hasStageCanvas) return;
     const canvas = glCanvasRef.current;
     if (!canvas) return;
     const renderer = new WebGLLutStageRenderer(canvas);
@@ -2113,12 +2152,13 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       glRendererRef.current = renderer;
       renderer.onContextRestored = () => setGlEpoch((n) => n + 1);
       setGpuActive(true);
+      setGlEpoch((n) => n + 1);
     }
     return () => {
       renderer.dispose();
       glRendererRef.current = null;
     };
-  }, []);
+  }, [hasStageCanvas]);
 
   // Render live 60 FPS GPU Tetrahedral LUT + Full Optical/Film Modules
   useEffect(() => {
@@ -2866,7 +2906,16 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         muted
         playsInline
         preload="auto"
-        style={{ display: 'none' }}
+        style={{
+          position: 'fixed',
+          width: 2,
+          height: 2,
+          opacity: 0.001,
+          pointerEvents: 'none',
+          left: 0,
+          top: 0,
+          zIndex: -1,
+        }}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
           const dur = v.duration || 0;
@@ -3780,6 +3829,23 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               }}
             />
             <span className="pg-video-tc">{fmtTimecode(videoState.duration)}</span>
+            {!videoState.useFfmpeg && videoState.filePath && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ padding: '2px 7px', fontSize: 10 }}
+                title="Usar decodificador Pro FFmpeg (ideal para 10-bit / Log / cámaras Canon y Sony)"
+                onClick={() => {
+                  const fp = videoState.filePath!;
+                  const nm = videoState.name;
+                  const t = videoState.currentTime;
+                  setVideoState((prev) => (prev ? { ...prev, useFfmpeg: true, playing: false } : prev));
+                  void extractFfmpegFrame(fp, nm, t);
+                }}
+              >
+                FFmpeg
+              </button>
+            )}
             {videoState.filePath && (
               <button
                 type="button"
@@ -4398,24 +4464,34 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           <div style={{ display: 'flex', gap: 5 }}>
             <button
               className="btn"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: 0, padding: '6px 8px', fontSize: 11 }}
               disabled={enabledCount === 0 || isExporting}
               onClick={() => {
                 setSaveDirectToDaVinci(Boolean(davinciLutDir));
                 setShowSavePgModal(true);
               }}
             >
-              <Download size={14} />
-              {isExporting ? 'Guardando…' : 'DaVinci + LUT'}
+              <Download size={13} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {isExporting ? 'Guardando…' : 'DaVinci + LUT'}
+              </span>
             </button>
             <button
               className="btn"
-              style={{ flex: 1, borderColor: 'rgba(167, 139, 250, 0.42)', color: '#d6c4ff' }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                padding: '6px 8px',
+                fontSize: 11,
+                borderColor: 'rgba(167, 139, 250, 0.42)',
+                color: '#d6c4ff',
+              }}
               disabled={isExporting}
               onClick={() => setShowPremiereModal(true)}
               title="Enviar a Adobe Premiere Pro (Lumetri .cube / .prfpset + Plugin Nativo GPU .aex)"
             >
-              <Film size={13} /> Premiere Pro
+              <Film size={13} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Premiere</span>
             </button>
           </div>
         </div>
