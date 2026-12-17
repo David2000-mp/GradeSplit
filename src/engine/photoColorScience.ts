@@ -427,21 +427,35 @@ const OKLCH_BAND_CENTERS = [29.2, 109.8, 142.5, 195.0, 264.1, 328.4] as const;
 const OKLCH_BAND_WIDTHS = [46.0, 44.0, 48.0, 52.0, 52.0, 48.0] as const;
 
 /**
- * Perceptual 6-Color OKLCh HSL Mixer (Hue / Saturation / Luminance):
+ * Zero-allocation Perceptual 6-Color OKLCh HSL Mixer (Hue / Saturation / Luminance):
  * Operates in linear OKLCh so hue rotations keep exact lightness and chroma,
  * saturation boosts never shift hues, and luminance edits never wash out colors.
  */
-export function applyOklchSixColorHsl(
+export function applyOklchSixColorHslInto(
   rl: number,
   gl: number,
   bl: number,
-  hsl: SixColorHueMap
-): [number, number, number] {
-  const [L0, a0, b0] = linearSrgbToOklab(rl, gl, bl);
-  const C0 = Math.hypot(a0, b0);
-  if (C0 < 0.004) return [rl, gl, bl];
+  hsl: SixColorHueMap,
+  out: Float64Array
+): void {
+  const l = 0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl;
+  const m = 0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl;
+  const s = 0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl;
+  const l_ = safeCbrt(l);
+  const m_ = safeCbrt(m);
+  const s_ = safeCbrt(s);
 
-  let hDeg = (Math.atan2(b0, a0) * 180) / Math.PI;
+  const L0 = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+  const a0 = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+  const b0 = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+
+  const C0 = Math.sqrt(a0 * a0 + b0 * b0);
+  if (C0 < 0.004) {
+    out[0] = rl; out[1] = gl; out[2] = bl;
+    return;
+  }
+
+  let hDeg = Math.atan2(b0, a0) * 57.29577951308232;
   if (hDeg < 0) hDeg += 360;
 
   let dH = 0;
@@ -452,23 +466,47 @@ export function applyOklchSixColorHsl(
     if (!band) continue;
     let diff = Math.abs(hDeg - OKLCH_BAND_CENTERS[i]);
     if (diff > 180) diff = 360 - diff;
-    if (diff >= OKLCH_BAND_WIDTHS[i]) continue;
-    const w = smoothstep(OKLCH_BAND_WIDTHS[i], 0, diff);
+    const width = OKLCH_BAND_WIDTHS[i];
+    if (diff >= width) continue;
+    const w = smoothstep(width, 0, diff);
     dH += (band.hueDeg ?? 0) * w;
-    dS += ((band.satPct ?? 0) / 100) * w;
-    dL += ((band.lumaPct ?? 0) / 100) * w;
+    dS += (band.satPct ?? 0) * 0.01 * w;
+    dL += (band.lumaPct ?? 0) * 0.01 * w;
   }
 
   if (Math.abs(dH) < 1e-4 && Math.abs(dS) < 1e-4 && Math.abs(dL) < 1e-4) {
-    return [rl, gl, bl];
+    out[0] = rl; out[1] = gl; out[2] = bl;
+    return;
   }
 
   const satGate = smoothstep(0.004, 0.032, C0);
-  const hRad = ((hDeg + dH * satGate) * Math.PI) / 180;
-  const C1 = Math.max(0, C0 * (1 + dS * satGate));
+  const hRad = (hDeg + dH * satGate) * 0.017453292519943295;
+  const C1 = C0 * (1 + dS * satGate);
+  const C1Clamped = C1 > 0 ? C1 : 0;
   const L1 = clamp01(L0 + dL * 0.22 * satGate * (1 - Math.abs(2 * L0 - 1) * 0.45));
 
-  return oklabToLinearSrgb(L1, C1 * Math.cos(hRad), C1 * Math.sin(hRad));
+  const a1 = C1Clamped * Math.cos(hRad);
+  const b1 = C1Clamped * Math.sin(hRad);
+  const ol_ = L1 + 0.3963377774 * a1 + 0.2158037573 * b1;
+  const om_ = L1 - 0.1055613458 * a1 - 0.0638541728 * b1;
+  const os_ = L1 - 0.0894841775 * a1 - 1.2914855480 * b1;
+  const ol = ol_ * ol_ * ol_;
+  const om = om_ * om_ * om_;
+  const os = os_ * os_ * os_;
+  out[0] = +4.0767416621 * ol - 3.3077115913 * om + 0.2309699292 * os;
+  out[1] = -1.2684380046 * ol + 2.6097574011 * om - 0.3413193965 * os;
+  out[2] = -0.0041960863 * ol - 0.7034186147 * om + 1.7076147010 * os;
+}
+
+export function applyOklchSixColorHsl(
+  rl: number,
+  gl: number,
+  bl: number,
+  hsl: SixColorHueMap
+): [number, number, number] {
+  const tmp = new Float64Array(3);
+  applyOklchSixColorHslInto(rl, gl, bl, hsl, tmp);
+  return [tmp[0], tmp[1], tmp[2]];
 }
 
 // ---------------------------------------------------------------------------

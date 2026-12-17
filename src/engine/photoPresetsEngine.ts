@@ -14,6 +14,7 @@ import {
   normalizePhotoDevelop,
   PhotoDevelopState,
 } from './photoDevelopEngine';
+import { safeJsonParse } from './safeJson';
 
 export interface PhotoPreset {
   id: string;
@@ -427,7 +428,7 @@ export function parseImportedPhotoPresets(jsonText: string): {
   presets: PhotoPreset[];
   categories: string[];
 } {
-  const parsed = JSON.parse(jsonText) as Partial<PhotoPresetExportPack> | PhotoPreset[];
+  const parsed = safeJsonParse<Partial<PhotoPresetExportPack> | PhotoPreset[]>(jsonText, 8 * 1024 * 1024);
   const rawList: PhotoPreset[] = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed?.presets)
@@ -466,7 +467,7 @@ export function applyPhotoClipboardSelective(
   const next = clonePhotoDevelop(target);
 
   if (sel.raw !== false && src.raw) {
-    next.raw = clonePhotoDevelop(src).raw;
+    next.raw = src.raw;
   }
   if (sel.light) {
     next.exposure = src.exposure;
@@ -488,19 +489,19 @@ export function applyPhotoClipboardSelective(
     next.dehaze = src.dehaze;
   }
   if (sel.look !== false) {
-    next.look = clonePhotoDevelop(src).look;
+    next.look = src.look;
   }
   if (sel.curves) {
-    next.rgbCurves = clonePhotoDevelop(src).rgbCurves;
+    next.rgbCurves = src.rgbCurves;
   }
   if (sel.hsl) {
-    next.hsl = clonePhotoDevelop(src).hsl;
+    next.hsl = src.hsl;
   }
   if (sel.colorGrading !== false) {
-    next.colorGrading = clonePhotoDevelop(src).colorGrading;
+    next.colorGrading = src.colorGrading;
   }
   if (sel.masks !== false) {
-    next.masks = clonePhotoDevelop(src).masks;
+    next.masks = src.masks;
   }
   if (sel.detail) {
     next.sharpenAmount = src.sharpenAmount;
@@ -510,7 +511,7 @@ export function applyPhotoClipboardSelective(
     next.denoiseChroma = src.denoiseChroma;
   }
   if (sel.optics !== false) {
-    next.optics = clonePhotoDevelop(src).optics;
+    next.optics = src.optics;
   }
   return next;
 }
@@ -530,7 +531,7 @@ export function readPhotoClipboardPacket(): PhotoClipboardPacket | null {
   try {
     const raw = localStorage.getItem(PHOTO_CLIPBOARD_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as PhotoClipboardPacket;
+    const parsed = safeJsonParse<PhotoClipboardPacket>(raw, 2 * 1024 * 1024);
     if (parsed?.schema !== 'intenza-photo-clipboard-v1' || !parsed.develop) return null;
     return {
       ...parsed,

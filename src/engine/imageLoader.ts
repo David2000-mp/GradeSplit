@@ -267,7 +267,11 @@ export async function loadStillFromBytes(params: {
 }
 
 export async function loadStillFromFile(file: File): Promise<LoadedStill> {
-  const filePath = (file as File & { path?: string }).path;
+  // Electron 32+ removed File.prototype.path; use webUtils.getPathForFile via preload first!
+  const filePath =
+    (typeof window !== 'undefined' && window.electronAPI?.getPathForFile?.(file)) ||
+    (file as File & { path?: string }).path ||
+    undefined;
   // For RAW files, skip reading 25-80 MB into JS memory; LibRaw reads directly from disk via filePath
   if (isRawFileName(file.name) && filePath) {
     return loadStillFromBytes({

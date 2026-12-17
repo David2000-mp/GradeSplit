@@ -89,6 +89,8 @@ import {
   exportDevelopedPhotoBytes,
   PhotoExportSettings,
 } from '../engine/photoExporter';
+import { BoundedLruCache } from '../engine/boundedLruCache';
+import { disposePhotoWorkerPool } from '../engine/photoWorkerPool';
 import {
   canRedo as canRedoHistory,
   canUndo as canUndoHistory,
@@ -293,7 +295,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const [rawDecodeMsByPhotoId, setRawDecodeMsByPhotoId] = useState<Record<string, number>>({});
   const [rawBufferVersion, setRawBufferVersion] = useState(0);
   const rawBufferCacheRef = useRef<
-    Map<
+    BoundedLruCache<
       string,
       {
         rgb16: Uint16Array;
@@ -305,8 +307,24 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         inputLinear: boolean;
       }
     >
-  >(new Map());
+  >(new BoundedLruCache(5, 450 * 1024 * 1024));
   const rawReqSeqRef = useRef(0);
+
+  // Prune decoded 16-bit RAW buffers for removed photos & free RAM + worker pool on unmount
+  useEffect(() => {
+    const validIds = new Set(photos.map((p) => p.id));
+    rawBufferCacheRef.current.retainOnly(validIds);
+  }, [photos]);
+
+  useEffect(() => {
+    const rawCache = rawBufferCacheRef.current;
+    const cubeCache = cubeLutsByKeyRef.current;
+    return () => {
+      rawCache.clear();
+      cubeCache.clear();
+      disposePhotoWorkerPool();
+    };
+  }, []);
 
   // Workspace UI states
   const [rightTab, setRightTab] = useState<PhotoStudioTab>('develop');
@@ -462,20 +480,20 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         if (cancelled || reqId !== rawReqSeqRef.current) return;
         if (res.ok && res.rgb16Bytes && res.width && res.height) {
           const rgb16 = bytesToRgb16(res.rgb16Bytes);
-          const cache = rawBufferCacheRef.current;
-          if (cache.size >= 10 && !cache.has(activePhoto.id)) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey) cache.delete(oldestKey);
-          }
-          cache.set(activePhoto.id, {
-            rgb16,
-            width: res.width,
-            height: res.height,
-            key: cacheKey,
-            qualityMode: effectiveParams.qualityMode,
-            inputColorSpace: res.inputColorSpace ?? effectiveParams.outputSpace ?? 'srgb',
-            inputLinear: res.inputLinear ?? true,
-          });
+          rawBufferCacheRef.current.set(
+            activePhoto.id,
+            {
+              rgb16,
+              width: res.width,
+              height: res.height,
+              key: cacheKey,
+              qualityMode: effectiveParams.qualityMode,
+              inputColorSpace: res.inputColorSpace ?? effectiveParams.outputSpace ?? 'srgb',
+              inputLinear: res.inputLinear ?? true,
+            },
+            rgb16.byteLength,
+            activePhoto.id
+          );
           if (res.meta) {
             setRawMetaByPhotoId((prev) => ({ ...prev, [activePhoto.id]: res.meta! }));
           }
@@ -535,20 +553,20 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
           if (cancelled) return;
           if (res.ok && res.rgb16Bytes && res.width && res.height) {
             const rgb16 = bytesToRgb16(res.rgb16Bytes);
-            const cache = rawBufferCacheRef.current;
-            if (cache.size >= 10 && !cache.has(nb.id)) {
-              const oldestKey = cache.keys().next().value;
-              if (oldestKey && oldestKey !== activePhoto.id) cache.delete(oldestKey);
-            }
-            cache.set(nb.id, {
-              rgb16,
-              width: res.width,
-              height: res.height,
-              key: cacheKey,
-              qualityMode: 'fast',
-              inputColorSpace: res.inputColorSpace ?? params.outputSpace ?? 'srgb',
-              inputLinear: res.inputLinear ?? true,
-            });
+            rawBufferCacheRef.current.set(
+              nb.id,
+              {
+                rgb16,
+                width: res.width,
+                height: res.height,
+                key: cacheKey,
+                qualityMode: 'fast',
+                inputColorSpace: res.inputColorSpace ?? params.outputSpace ?? 'srgb',
+                inputLinear: res.inputLinear ?? true,
+              },
+              rgb16.byteLength,
+              activePhoto.id
+            );
             if (res.meta) {
               setRawMetaByPhotoId((prev) => ({ ...prev, [nb.id]: res.meta! }));
             }
@@ -1687,7 +1705,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     a.href = url;
     a.download = 'INTENZA_Photo_Presets.json';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     onNotify?.(`${list.length} presets fotográficos exportados (.json).`, 'success');
   }, [allPresets, categories, onNotify, userPresets]);
 
@@ -1822,7 +1840,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             a.href = url;
             a.download = `${defaultName}.${result.ext}`;
             a.click();
-            URL.revokeObjectURL(url);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
             setExportModalMode(null);
             onNotify?.(`Fotografía descargada (${result.width}×${result.height}).`, 'success');
           }

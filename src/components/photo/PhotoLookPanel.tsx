@@ -36,10 +36,11 @@ function useLiveLookThumbnails(
 ): Record<string, string> {
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const lastPhotoIdRef = useRef<string | null>(null);
+  const hasThumbsRef = useRef(false);
 
   useEffect(() => {
     if (!enabled || !activePhoto) return;
-    if (lastPhotoIdRef.current === activePhoto.id && Object.keys(thumbs).length > 0) return;
+    if (lastPhotoIdRef.current === activePhoto.id && hasThumbsRef.current) return;
 
     const w = 72;
     const h = 48;
@@ -103,8 +104,9 @@ function useLiveLookThumbnails(
     outCanvas.width = 0;
     outCanvas.height = 0;
     lastPhotoIdRef.current = activePhoto.id;
+    hasThumbsRef.current = true;
     setThumbs(nextThumbs);
-  }, [activePhoto, enabled, thumbs]);
+  }, [activePhoto, enabled]);
 
   return thumbs;
 }
