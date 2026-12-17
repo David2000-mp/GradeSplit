@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   launchOfxInstaller: () => ipcRenderer.invoke('ofx:launchInstaller'),
   writeClipboardPng: (bytes: Uint8Array) => ipcRenderer.invoke('clipboard:writePng', bytes),
+  writeClipboardText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
   openCubeLutDialog: (preferredDir?: string) => ipcRenderer.invoke('dialog:openCubeLut', preferredDir),
   saveBinaryDialog: (options: {
     title: string;
@@ -123,6 +124,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   applyPowerGradeToItem: (options: { itemId: string; drxPath: string; versionName: string }) =>
     ipcRenderer.invoke('davinci:applyPowerGradeToItem', options),
   getPremiereStatus: () => ipcRenderer.invoke('premiere:getStatus'),
+  getPremiereProjectClips: () => ipcRenderer.invoke('premiere:getProjectClips'),
+  readPremierePrprojClips: (prprojPath: string) => ipcRenderer.invoke('premiere:readPrprojClips', prprojPath),
   installLutToPremiereLumetri: (options: { slot: 'creative' | 'technical'; fileName: string; content: string }) =>
     ipcRenderer.invoke('premiere:installLutToLumetri', options),
   exportPremierePreset: (options: { defaultName: string; xmlContent: string }) =>

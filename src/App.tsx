@@ -191,9 +191,10 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.8.0');
+  const [appVersion, setAppVersion] = useState<string>('3.8.1');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [premiereModalNonce, setPremiereModalNonce] = useState(0);
+  const [pendingVideoDrop, setPendingVideoDrop] = useState<{ file: File; nonce: number } | null>(null);
   useEffect(() => {
     if (!window.electronAPI?.getPremiereStatus) return;
     let cancelled = false;
@@ -1288,10 +1289,19 @@ export default function App() {
     }
   }, [showToast]);
 
-  // Still file loading
+  // Still & Video file loading
   const handleLoadFilesForSlot = useCallback(
     async (slot: 'ref' | 'final', files: File[]) => {
       try {
+        const videoFile = files.find(
+          (f) => /\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i.test(f.name) || f.type.startsWith('video/')
+        );
+        if (videoFile) {
+          setWorkspaceView('powergrade');
+          setPendingVideoDrop((prev) => ({ file: videoFile, nonce: (prev?.nonce ?? 0) + 1 }));
+          showToast({ message: `Abriendo video "${videoFile.name}" en PowerGrade Studio…`, type: 'info' }, 2600);
+          return;
+        }
         if (files.length >= 2) {
           const { loaded, failed } = await loadStillsInChunks(files.slice(0, 30), 4);
           if (slot === 'ref' && loaded.length > 0) {
@@ -2731,6 +2741,7 @@ export default function App() {
               onExportPowerGrade={handleExportPowerGrade}
               onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
               openPremiereNonce={premiereModalNonce}
+              pendingVideoDrop={pendingVideoDrop}
               requestedCategory={studioCategoryReq}
               onEditBridgeChange={setStudioEditBridge}
               onNotify={(msg, type) => showToast({ message: msg, type: type ?? 'info' }, 3000)}

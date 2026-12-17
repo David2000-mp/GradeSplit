@@ -1,6 +1,6 @@
 {
   "name": "gradesplit",
-  "version": "3.8.0",
+  "version": "3.8.1",
   "description": "INTENZA Color & GradeSplitFilm — Estudio perceptual de color, motor fotoquímico/óptico GPU y plugin nativo OpenFX para DaVinci Resolve",
   "author": "GradeSplitFilm Contributors",
   "license": "Apache-2.0",

@@ -357,6 +357,7 @@ export interface ElectronAPI {
   ) => () => void;
   launchOfxInstaller?: () => Promise<{ ok: boolean; installerPath?: string; error?: string }>;
   writeClipboardPng: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string }>;
+  writeClipboardText?: (text: string) => Promise<{ ok: boolean; error?: string }>;
   openCubeLutDialog: (
     preferredDir?: string
   ) => Promise<{ filePath: string; name: string; content: string } | null>;
@@ -572,6 +573,20 @@ export interface ElectronAPI {
     nativePluginInstalled: boolean;
     nativePluginPath: string | null;
     nativeInstallerAvailable: boolean;
+  }>;
+  getPremiereProjectClips?: () => Promise<{
+    ok: boolean;
+    running: boolean;
+    projectName?: string | null;
+    projectPath?: string | null;
+    clips: Array<{ name: string; filePath: string; size: number }>;
+    siblingProjects?: Array<{ name: string; filePath: string }>;
+  }>;
+  readPremierePrprojClips?: (prprojPath: string) => Promise<{
+    ok: boolean;
+    projectName?: string;
+    projectPath?: string;
+    clips: Array<{ name: string; filePath: string; size: number }>;
   }>;
   installLutToPremiereLumetri?: (options: {
     slot: 'creative' | 'technical';

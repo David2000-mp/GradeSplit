@@ -189,12 +189,21 @@ console.log('\n=== INTENZA Color — Audit Hardening & Performance Suite (v3.8.0
   const mediaStart = mainTs.indexOf("protocol.handle('gradesplit-media'");
   const mediaBlock = mediaStart >= 0 ? mainTs.slice(mediaStart, mediaStart + 3200) : '';
   check(
-    'SEC-2: gradesplit-media:// uses Readable.toWeb streaming, video allowlist, 416 range bounds & try/finally fd close',
+    'SEC-2: gradesplit-media:// uses Readable.toWeb streaming, CORS headers, video allowlist, 416 range bounds & try/finally fd close',
     mediaBlock.includes('VIDEO_MEDIA_RE.test(filePath)') &&
       mediaBlock.includes('Readable.toWeb(nodeStream)') &&
+      mediaBlock.includes('Access-Control-Allow-Origin') &&
       mediaBlock.includes('status: 416') &&
       mediaBlock.includes('fs.closeSync(fd)') &&
       !mediaBlock.includes('fs.readFileSync(filePath)')
+  );
+  check(
+    'VIDEO+PREMIERE-1: PowerGradeStudio mounts <video crossOrigin="anonymous"> & PremiereExportModal even when empty + .prproj clip reader wired',
+    pgTs.includes('crossOrigin="anonymous"') &&
+      pgTs.includes('{hiddenVideoElement}') &&
+      pgTs.includes('{premiereModalElement}') &&
+      mainTs.includes("ipcMain.handle('premiere:getProjectClips'") &&
+      mainTs.includes('resolveFfmpegBinary')
   );
   check(
     'SEC-3: lut:readText enforces .cube allowlist & size limit; openExternal enforces repo URL allowlist',

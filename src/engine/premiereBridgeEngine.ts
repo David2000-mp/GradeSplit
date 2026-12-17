@@ -10,6 +10,21 @@
 
 export type PremiereLutSlot = 'creative' | 'technical';
 
+export interface PremiereProjectClip {
+  name: string;
+  filePath: string;
+  size: number;
+}
+
+export interface PremiereProjectClipsResult {
+  ok: boolean;
+  running: boolean;
+  projectName?: string | null;
+  projectPath?: string | null;
+  clips: PremiereProjectClip[];
+  siblingProjects?: Array<{ name: string; filePath: string }>;
+}
+
 export interface PremiereEnvironmentStatus {
   premiereInstalled: boolean;
   premiereRunning: boolean;

@@ -5,6 +5,7 @@ import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Readable } from 'stream';
+import * as zlib from 'zlib';
 import {
   captureDaVinci10NodeTemplate,
   DaVinciBridgeSendRequest,
@@ -628,6 +629,8 @@ app.whenReady().then(() => {
             'Content-Range': `bytes ${start}-${actualEnd}/${fileSize}`,
             'Accept-Ranges': 'bytes',
             'Content-Length': String(slice.byteLength),
+            'Access-Control-Allow-Origin': '*',
+            'Cross-Origin-Resource-Policy': 'cross-origin',
           },
         });
       }
@@ -640,6 +643,8 @@ app.whenReady().then(() => {
           'Content-Type': mime,
           'Accept-Ranges': 'bytes',
           'Content-Length': String(fileSize),
+          'Access-Control-Allow-Origin': '*',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
         },
       });
     } catch {
@@ -1115,6 +1120,7 @@ function getPremierePaths() {
     sysTechnical: path.join(sysLutBase, 'Technical'),
     usrCreative: path.join(usrLutBase, 'Creative'),
     usrTechnical: path.join(usrLutBase, 'Technical'),
+    usrInput: path.join(usrLutBase, 'Input'),
     mediaCoreDir,
     nativeAexPath,
     bundledInstaller,
@@ -1211,19 +1217,35 @@ ipcMain.handle(
     const usrBase = options.slot === 'technical' ? p.usrTechnical : p.usrCreative;
     const sysBase = options.slot === 'technical' ? p.sysTechnical : p.sysCreative;
 
-    // Premiere Pro's Lumetri dropdown reads .cube files placed DIRECTLY in Creative/ or Technical/
+    // Premiere Pro's Lumetri dropdown reads .cube files placed DIRECTLY in Creative/ or Technical/Input/
     // (not nested subfolders!). Prefer user %APPDATA%\Adobe\Common\LUTs\ (always writable, zero UAC).
-    const targets = [usrBase, ...(fs.existsSync(sysBase) ? [sysBase] : [])];
+    const writeTargets: string[] = [usrBase];
+    if (options.slot === 'technical') {
+      // Premiere Pro 2024-2027 also scans %APPDATA%\Adobe\Common\LUTs\Input for Basic Correction Input LUTs
+      writeTargets.push(p.usrInput);
+    }
+    if (fs.existsSync(sysBase)) {
+      writeTargets.push(sysBase);
+    }
 
-    for (const dir of targets) {
+    let primaryWritten: string | null = null;
+    for (const dir of writeTargets) {
       try {
         fs.mkdirSync(dir, { recursive: true });
         const fullPath = path.join(dir, safeFile);
         fs.writeFileSync(fullPath, options.content, 'utf-8');
-        return { ok: true, filePath: fullPath };
+        if (!primaryWritten) primaryWritten = fullPath;
       } catch {
-        // try next
+        // system Program Files dir may need elevation; user AppData write already succeeded
       }
+    }
+    if (primaryWritten) {
+      try {
+        clipboard.writeText(primaryWritten);
+      } catch {
+        // non-fatal clipboard copy
+      }
+      return { ok: true, filePath: primaryWritten };
     }
     return { ok: false, error: 'No se pudo escribir la LUT en las carpetas de Adobe Lumetri.' };
   }
@@ -1261,18 +1283,156 @@ ipcMain.handle('premiere:openPluginInstaller', async () => {
   if (p.bundledInstaller && fs.existsSync(p.bundledInstaller)) {
     const errMsg = await shell.openPath(p.bundledInstaller);
     if (errMsg) return { ok: false, error: errMsg };
-    return { ok: true, message: 'Iniciado instalador de GradeSplitFilm.aex para Premiere Pro.' };
+    return { ok: true, message: 'Iniciado instalador de IntenzaColor.aex para Premiere Pro.' };
   }
   const readmePath = path.join(APP_ROOT_DIR, 'premiere', 'README.md');
   if (fs.existsSync(readmePath)) {
     await shell.openPath(readmePath);
-    return { ok: true, message: 'Abierta guía premiere/README.md para compilar GradeSplitFilm.aex con el Adobe SDK.' };
+    return { ok: true, message: 'Abierta guía premiere/README.md para compilar IntenzaColor.aex con el Adobe SDK.' };
   }
   if (fs.existsSync(p.mediaCoreDir)) {
     await shell.openPath(p.mediaCoreDir);
     return { ok: true, message: 'Abierta carpeta Adobe MediaCore Plug-ins.' };
   }
   return { ok: false, error: 'No se encontró el instalador de Premiere ni la carpeta MediaCore.' };
+});
+
+function extractVideoClipsFromPrproj(prprojPath: string): Array<{ name: string; filePath: string; size: number }> {
+  if (!isSafeLocalPath(prprojPath) || !/\.prproj$/i.test(prprojPath) || !fs.existsSync(prprojPath)) {
+    return [];
+  }
+  try {
+    const stat = fs.statSync(prprojPath);
+    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return [];
+    const raw = fs.readFileSync(prprojPath);
+    const isGz = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+    const xmlBuf = isGz ? zlib.gunzipSync(raw, { maxOutputLength: 48 * 1024 * 1024 }) : raw;
+    const xml = xmlBuf.toString('utf-8');
+    const seen = new Set<string>();
+    const out: Array<{ name: string; filePath: string; size: number }> = [];
+    const tagRe = /<(?:ActualMediaFilePath|FilePath)>([^<]{4,500})<\/(?:ActualMediaFilePath|FilePath)>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(xml)) !== null) {
+      let fp = m[1].trim()
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'");
+      if (fp.startsWith('\\\\?\\')) fp = fp.slice(4);
+      if (!isSafeLocalPath(fp) || !VIDEO_MEDIA_RE.test(fp)) continue;
+      const key = fp.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        if (fs.existsSync(fp)) {
+          const st = fs.statSync(fp);
+          if (st.isFile() && st.size > 0) {
+            out.push({ name: path.basename(fp), filePath: fp, size: st.size });
+            if (out.length >= 40) break;
+          }
+        }
+      } catch {
+        // skip inaccessible clip
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+ipcMain.handle('premiere:getProjectClips', async () => {
+  const proc = await getRunningPremiereInfoAsync();
+  if (!proc.running || !proc.projectPath) {
+    return {
+      ok: false,
+      running: proc.running,
+      projectName: proc.projectName,
+      projectPath: proc.projectPath,
+      clips: [],
+    };
+  }
+  const rawPath = proc.projectPath.trim();
+  const candidates: string[] = [];
+  const mainPrproj = /\.prproj$/i.test(rawPath) ? rawPath : `${rawPath}.prproj`;
+  if (fs.existsSync(mainPrproj)) candidates.push(mainPrproj);
+
+  // Also check Adobe Premiere Pro Auto-Save for unsaved clips added to the open project
+  const projDir = path.dirname(mainPrproj);
+  const projBase = path.basename(mainPrproj, '.prproj').toLowerCase();
+  const autoSaveDir = path.join(projDir, 'Adobe Premiere Pro Auto-Save');
+  if (fs.existsSync(autoSaveDir)) {
+    try {
+      const autoFiles = fs
+        .readdirSync(autoSaveDir)
+        .filter((f) => /\.prproj$/i.test(f) && f.toLowerCase().startsWith(projBase))
+        .map((f) => {
+          const full = path.join(autoSaveDir, f);
+          return { full, mtime: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+      if (autoFiles[0]) candidates.unshift(autoFiles[0].full);
+    } catch {
+      // ignore
+    }
+  }
+
+  let clips: Array<{ name: string; filePath: string; size: number }> = [];
+  let sourceProject = proc.projectName || path.basename(mainPrproj, '.prproj');
+  for (const cand of candidates) {
+    clips = extractVideoClipsFromPrproj(cand);
+    if (clips.length > 0) break;
+  }
+
+  // Also list sibling .prproj projects in the same folder in case user wants clips from a companion project
+  let siblingProjects: Array<{ name: string; filePath: string }> = [];
+  if (fs.existsSync(projDir)) {
+    try {
+      siblingProjects = fs
+        .readdirSync(projDir)
+        .filter((f) => /\.prproj$/i.test(f))
+        .map((f) => {
+          const full = path.join(projDir, f);
+          return { name: path.basename(f, '.prproj'), filePath: full, mtime: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtime - a.mtime)
+        .slice(0, 12)
+        .map(({ name, filePath }) => ({ name, filePath }));
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    ok: true,
+    running: true,
+    projectName: sourceProject,
+    projectPath: mainPrproj,
+    clips,
+    siblingProjects,
+  };
+});
+
+ipcMain.handle('premiere:readPrprojClips', async (_event, prprojPath: string) => {
+  if (!isSafeLocalPath(prprojPath) || !/\.prproj$/i.test(prprojPath) || !fs.existsSync(prprojPath)) {
+    return { ok: false, clips: [] };
+  }
+  return {
+    ok: true,
+    projectName: path.basename(prprojPath, '.prproj'),
+    projectPath: prprojPath,
+    clips: extractVideoClipsFromPrproj(prprojPath),
+  };
+});
+
+ipcMain.handle('clipboard:writeText', async (_event, text: string) => {
+  try {
+    clipboard.writeText(String(text || ''));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Error copiando texto.' };
+  }
 });
 
 // Copy PNG image directly to Windows clipboard (Ctrl + C)
@@ -1863,6 +2023,45 @@ function detectCameraFromProbe(
 
 // Helper: Probe cinema video via ffprobe (supports ProRes, MXF, 10-bit H.265/XAVC, MOV, MP4)
 const videoColorMetaCache = new Map<string, { inMatrix: string; inRange?: 'tv' | 'pc' }>();
+const ffmpegBinCache: Partial<Record<'ffmpeg' | 'ffprobe', string>> = {};
+
+function resolveFfmpegBinary(tool: 'ffmpeg' | 'ffprobe'): string {
+  if (ffmpegBinCache[tool]) return ffmpegBinCache[tool]!;
+  if (process.platform === 'win32') {
+    const exeName = `${tool}.exe`;
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const candidates: string[] = [
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links', exeName),
+      `C:\\ffmpeg\\bin\\${exeName}`,
+      `C:\\ProgramData\\chocolatey\\bin\\${exeName}`,
+    ];
+    // Scan WinGet Gyan.FFmpeg package dir if Links isn't present
+    const wingetPkgs = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+    if (localAppData && fs.existsSync(wingetPkgs)) {
+      try {
+        for (const pkg of fs.readdirSync(wingetPkgs)) {
+          if (!/ffmpeg/i.test(pkg)) continue;
+          const pkgDir = path.join(wingetPkgs, pkg);
+          const direct = path.join(pkgDir, 'bin', exeName);
+          if (fs.existsSync(direct)) candidates.unshift(direct);
+          for (const sub of fs.readdirSync(pkgDir)) {
+            const nested = path.join(pkgDir, sub, 'bin', exeName);
+            if (fs.existsSync(nested)) candidates.unshift(nested);
+          }
+        }
+      } catch {
+        // ignore scan errors
+      }
+    }
+    const found = candidates.find((c) => c && fs.existsSync(c));
+    if (found) {
+      ffmpegBinCache[tool] = found;
+      return found;
+    }
+  }
+  ffmpegBinCache[tool] = tool;
+  return tool;
+}
 
 function resolveFfmpegColorMeta(stream: Record<string, unknown>): { inMatrix: string; inRange?: 'tv' | 'pc' } {
   const cs = String(stream.color_space || '').toLowerCase();
@@ -1902,7 +2101,7 @@ function probeVideoWithFfprobe(filePath: string): Promise<{
 }> {
   return new Promise((resolve) => {
     execFile(
-      'ffprobe',
+      resolveFfmpegBinary('ffprobe'),
       [
         '-v', 'quiet',
         '-print_format', 'json',
@@ -2056,7 +2255,7 @@ ipcMain.handle(
         '-vcodec', 'png',
         'pipe:1',
       ];
-      const proc = spawn('ffmpeg', args, { windowsHide: true });
+      const proc = spawn(resolveFfmpegBinary('ffmpeg'), args, { windowsHide: true });
       const chunks: Buffer[] = [];
       let totalBytes = 0;
       let errMsg = '';
@@ -2228,7 +2427,7 @@ ipcMain.handle(
     args.push('-progress', 'pipe:1', '-nostats', outputPath);
 
     return new Promise((resolve) => {
-      const proc = spawn('ffmpeg', args, { windowsHide: true });
+      const proc = spawn(resolveFfmpegBinary('ffmpeg'), args, { windowsHide: true });
       activeVideoExportProc = proc;
       let stderrTail = '';
       let progressBuf = '';

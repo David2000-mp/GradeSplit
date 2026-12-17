@@ -155,6 +155,7 @@ import { DaVinciBridgeBar } from './DaVinciBridgeBar';
 import { PremiereExportModal } from './PremiereExportModal';
 import { HistorySnapshotsPanel } from './HistorySnapshotsPanel';
 import { PasteAttributesModal } from './PasteAttributesModal';
+import { safeJsonParse } from '../engine/safeJson';
 import {
   canRedo as canRedoHistory,
   canUndo as canUndoHistory,
@@ -214,6 +215,7 @@ interface PowerGradeStudioProps {
   }) => void;
   requestedCategory?: { tab: PowerGradeToolCategory; nonce: number } | null;
   openPremiereNonce?: number;
+  pendingVideoDrop?: { file: File; nonce: number } | null;
   onEditBridgeChange?: (bridge: StudioEditBridge | null) => void;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
@@ -404,6 +406,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   onSaveMasterCubeOnly,
   requestedCategory,
   openPremiereNonce,
+  pendingVideoDrop,
   onEditBridgeChange,
   onNotify,
 }) => {
@@ -1084,7 +1087,18 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     }
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    ctx.drawImage(vid, 0, 0, w, h);
+    try {
+      ctx.drawImage(vid, 0, 0, w, h);
+    } catch {
+      return;
+    }
+
+    let thumbUrl = '';
+    try {
+      thumbUrl = c.toDataURL('image/jpeg', 0.65);
+    } catch {
+      thumbUrl = '';
+    }
 
     videoFrameCounterRef.current += 1;
     setVideoFrameStill({
@@ -1094,16 +1108,37 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       height: h,
       format: 'VIDEO',
       source: c,
-      thumbUrl: c.toDataURL('image/jpeg', 0.65),
+      thumbUrl,
     });
     setFilmTexture((ft) => ({ ...ft, frameIndex: Math.max(1, Math.round(vid.currentTime * 24)) }));
   }, [videoState?.name]);
+
+  // Safety watchdog: if HTML5 <video> stalls or codec isn't supported by Chromium within 1.6s,
+  // seamlessly switch to lossless FFmpeg frame extraction so ANY video loads reliably!
+  useEffect(() => {
+    if (!videoState || videoState.useFfmpeg || !videoState.filePath) return;
+    if (videoFrameStill && videoFrameStill.name.startsWith(videoState.name)) return;
+    const fp = videoState.filePath;
+    const name = videoState.name;
+    const t0 = videoState.currentTime || 0.2;
+    const timer = window.setTimeout(() => {
+      const vid = videoElRef.current;
+      if (vid && vid.videoWidth >= 16 && vid.videoHeight >= 16 && vid.readyState >= 2) {
+        captureCurrentVideoFrame();
+        return;
+      }
+      setVideoState((prev) => (prev && prev.filePath === fp ? { ...prev, useFfmpeg: true, playing: false } : prev));
+      void extractFfmpegFrame(fp, name, t0);
+    }, 1600);
+    return () => window.clearTimeout(timer);
+  }, [videoState, videoFrameStill, captureCurrentVideoFrame, extractFfmpegFrame]);
 
   const handleOpenVideoDialog = useCallback(async () => {
     if (!window.electronAPI?.openVideoDialog) return;
     const picked = await window.electronAPI.openVideoDialog();
     if (!picked) return;
     manualClipRef.current = true;
+    setVideoFrameStill(null);
 
     const useFfmpeg = Boolean(picked.isProFormat);
     const codecLabel = [picked.codec?.toUpperCase(), picked.pixFmt].filter(Boolean).join(' · ');
@@ -1141,6 +1176,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
       const picked = await window.electronAPI.openVideoByPath(filePath);
       if (!picked) return;
+      setVideoFrameStill(null);
 
       const useFfmpeg = Boolean(picked.isProFormat);
       const codecLabel = [picked.codec?.toUpperCase(), picked.pixFmt].filter(Boolean).join(' · ');
@@ -2758,6 +2794,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       );
       if (videoFile) {
         manualClipRef.current = true;
+        setVideoFrameStill(null);
         const nativePath =
           window.electronAPI?.getPathForFile?.(videoFile) ||
           (videoFile as File & { path?: string }).path;
@@ -2811,18 +2848,116 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     [extractFfmpegFrame, onDropFilesAsClip]
   );
 
+  // Handle video dropped anywhere else in the app (redirected here from App.tsx)
+  const lastPendingDropNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingVideoDrop || pendingVideoDrop.nonce === lastPendingDropNonceRef.current) return;
+    lastPendingDropNonceRef.current = pendingVideoDrop.nonce;
+    void handleStageDrop([pendingVideoDrop.file]);
+  }, [pendingVideoDrop, handleStageDrop]);
+
+  const hiddenVideoElement =
+    videoState && !videoState.useFfmpeg ? (
+      <video
+        key={videoState.src}
+        ref={videoElRef}
+        src={videoState.src}
+        crossOrigin="anonymous"
+        muted
+        playsInline
+        preload="auto"
+        style={{ display: 'none' }}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          const dur = v.duration || 0;
+          setVideoState((prev) => (prev ? { ...prev, duration: dur || prev.duration } : prev));
+          const target =
+            pendingSeekSecRef.current !== null
+              ? Math.max(0, dur > 0 ? Math.min(dur - 0.05, pendingSeekSecRef.current) : pendingSeekSecRef.current)
+              : Math.min(0.5, (dur || 1) * 0.1);
+          pendingSeekSecRef.current = null;
+          if (Math.abs(v.currentTime - target) > 0.02) {
+            v.currentTime = target;
+          } else {
+            captureCurrentVideoFrame();
+          }
+        }}
+        onError={() => {
+          if (videoState.filePath) {
+            setVideoState((prev) => (prev ? { ...prev, useFfmpeg: true, playing: false } : prev));
+            void extractFfmpegFrame(videoState.filePath, videoState.name, videoState.currentTime);
+          } else {
+            onNotify?.(`No se pudo reproducir "${videoState.name}". Ábrelo con el botón "Cargar video".`, 'error');
+          }
+        }}
+        onSeeked={() => captureCurrentVideoFrame()}
+        onLoadedData={() => captureCurrentVideoFrame()}
+        onCanPlay={() => {
+          if (!videoFrameStill) captureCurrentVideoFrame();
+        }}
+        onEnded={() => setVideoState((prev) => (prev ? { ...prev, playing: false } : prev))}
+      />
+    ) : null;
+
+  const premiereModalElement = (
+    <PremiereExportModal
+      open={showPremiereModal}
+      defaultName={pgName || 'INTENZA_Look'}
+      hasActiveGrade={Boolean(clipStill && blueprint)}
+      hasSpatialOptics={filmTexActive}
+      compileCubeText={compilePremiereCubeText}
+      onLoadVideoByPath={(fp) => {
+        manualClipRef.current = true;
+        setShowPremiereModal(false);
+        void loadDaVinciClipByPath(fp);
+      }}
+      onOpenVideoDialog={() => {
+        setShowPremiereModal(false);
+        void handleOpenVideoDialog();
+      }}
+      onClose={() => setShowPremiereModal(false)}
+      onNotify={onNotify}
+    />
+  );
+
   if (!clipStill || !blueprint) {
     return (
-      <div className="pg-studio-empty">
+      <div
+        className="pg-studio-empty"
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const files = Array.from(e.dataTransfer.files);
+          if (files.length > 0) void handleStageDrop(files);
+        }}
+      >
+        {hiddenVideoElement}
+        {premiereModalElement}
         <GitBranch size={28} style={{ color: 'var(--accent)' }} />
         <h3>PowerGrade &amp; Photochemical Studio</h3>
-        <p>Carga una foto o video (MP4, MOV, ProRes, MXF, 10-bit) para detectar tu cámara y revelar con emulación fotoquímica en GPU.</p>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn btn-primary" onClick={onLoadFileAsClip}>
+        {videoState ? (
+          <p style={{ color: 'var(--intenza-yellow)' }}>
+            Decodificando video: <strong>{videoState.name}</strong>…
+          </p>
+        ) : (
+          <p>Arrastra o carga una foto o video (MP4, MOV, ProRes, MXF, 10-bit), o jala un clip directamente desde Adobe Premiere Pro o DaVinci Resolve.</p>
+        )}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+          <button className="btn btn-primary" onClick={handleOpenVideoDialog}>
+            <Film size={14} /> Cargar video Pro / MP4
+          </button>
+          <button className="btn" onClick={onLoadFileAsClip}>
             <ImagePlus size={14} /> Cargar imagen
           </button>
-          <button className="btn" onClick={handleOpenVideoDialog}>
-            <Film size={14} /> Cargar video Pro / MP4
+          <button
+            className="btn"
+            style={{ borderColor: 'rgba(167, 139, 250, 0.45)', color: '#d6c4ff' }}
+            onClick={() => setShowPremiereModal(true)}
+          >
+            <Film size={14} /> Adobe Premiere Pro
           </button>
         </div>
       </div>
@@ -2841,7 +2976,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           const f = e.target.files?.[0];
           if (f) {
             try {
-              const arr = JSON.parse(await f.text());
+              const arr = safeJsonParse<SavedPowerGradePreset[]>(await f.text(), 4 * 1024 * 1024);
               if (Array.isArray(arr)) {
                 persistSavedPgs([...arr, ...savedPgs].slice(0, 50));
                 setShowSavedPgs(true);
@@ -2855,36 +2990,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       />
 
       {/* Hidden HTML5 Video element */}
-      {videoState && !videoState.useFfmpeg && (
-        <video
-          ref={videoElRef}
-          src={videoState.src}
-          muted
-          playsInline
-          preload="auto"
-          style={{ display: 'none' }}
-          onLoadedMetadata={(e) => {
-            const v = e.currentTarget;
-            const dur = v.duration || 0;
-            setVideoState((prev) => (prev ? { ...prev, duration: dur || prev.duration } : prev));
-            const target =
-              pendingSeekSecRef.current !== null
-                ? Math.max(0, dur > 0 ? Math.min(dur - 0.05, pendingSeekSecRef.current) : pendingSeekSecRef.current)
-                : Math.min(0.5, (dur || 1) * 0.1);
-            pendingSeekSecRef.current = null;
-            v.currentTime = target;
-          }}
-          onError={() => {
-            if (videoState.filePath) {
-              setVideoState((prev) => (prev ? { ...prev, useFfmpeg: true, playing: false } : prev));
-              extractFfmpegFrame(videoState.filePath, videoState.name, videoState.currentTime);
-            }
-          }}
-          onSeeked={() => captureCurrentVideoFrame()}
-          onLoadedData={() => captureCurrentVideoFrame()}
-          onEnded={() => setVideoState((prev) => (prev ? { ...prev, playing: false } : prev))}
-        />
-      )}
+      {hiddenVideoElement}
 
       {/* LEFT COLUMN: Source Mode + Reference, Top-5 Recommender, Local PC LUTs & Presets */}
       <aside className="pg-left">
@@ -4305,7 +4411,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             <button
               className="btn"
               style={{ flex: 1, borderColor: 'rgba(167, 139, 250, 0.42)', color: '#d6c4ff' }}
-              disabled={enabledCount === 0 || isExporting}
+              disabled={isExporting}
               onClick={() => setShowPremiereModal(true)}
               title="Enviar a Adobe Premiere Pro (Lumetri .cube / .prfpset + Plugin Nativo GPU .aex)"
             >
@@ -4316,14 +4422,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       </aside>
 
       {/* Stage G: Adobe Premiere Pro Bridge (Nivel 1 Lumetri .cube/.prfpset + Nivel 2 Native .aex GPU Plugin) */}
-      <PremiereExportModal
-        open={showPremiereModal}
-        defaultName={pgName || 'INTENZA_Look'}
-        hasSpatialOptics={filmTexActive}
-        compileCubeText={compilePremiereCubeText}
-        onClose={() => setShowPremiereModal(false)}
-        onNotify={onNotify}
-      />
+      {premiereModalElement}
 
       {/* Stage 2: Selective Paste Attributes Modal (Ctrl+Shift+V) */}
       <PasteAttributesModal

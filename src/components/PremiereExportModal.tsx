@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ClipboardCopy,
   Cpu,
   Download,
   Film,
   FolderOpen,
+  Play,
   RefreshCw,
   Sparkles,
   X,
@@ -13,23 +15,36 @@ import {
   buildPremiereLumetriPresetXml,
   PremiereEnvironmentStatus,
   PremiereLutSlot,
+  PremiereProjectClip,
   sanitizePremiereName,
 } from '../engine/premiereBridgeEngine';
 
 interface PremiereExportModalProps {
   open: boolean;
   defaultName: string;
+  hasActiveGrade: boolean;
   hasSpatialOptics: boolean;
   compileCubeText: (cubeSize: 33 | 65) => string | null;
+  onLoadVideoByPath?: (filePath: string) => void;
+  onOpenVideoDialog?: () => void;
   onClose: () => void;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
+}
+
+function fmtSizeMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(0)} MB`;
 }
 
 export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
   open,
   defaultName,
+  hasActiveGrade,
   hasSpatialOptics,
   compileCubeText,
+  onLoadVideoByPath,
+  onOpenVideoDialog,
   onClose,
   onNotify,
 }) => {
@@ -43,28 +58,73 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
   const [lutIntensity, setLutIntensity] = useState(100);
   const [lastInstalledPath, setLastInstalledPath] = useState<string | null>(null);
 
+  // Live Premiere Pro project clips (.prproj reader)
+  const [projectClips, setProjectClips] = useState<PremiereProjectClip[]>([]);
+  const [clipsProjectName, setClipsProjectName] = useState<string | null>(null);
+  const [siblingProjects, setSiblingProjects] = useState<Array<{ name: string; filePath: string }>>([]);
+  const [selectedPrprojPath, setSelectedPrprojPath] = useState<string>('');
+  const [loadingClips, setLoadingClips] = useState(false);
+
+  const refreshStatusAndClips = async () => {
+    setChecking(true);
+    setLoadingClips(true);
+    try {
+      const [st, clipRes] = await Promise.all([
+        window.electronAPI?.getPremiereStatus?.() ?? Promise.resolve(null),
+        window.electronAPI?.getPremiereProjectClips?.() ?? Promise.resolve(null),
+      ]);
+      if (st) setStatus(st);
+      if (clipRes) {
+        setProjectClips(clipRes.clips ?? []);
+        setClipsProjectName(clipRes.projectName ?? null);
+        setSiblingProjects(clipRes.siblingProjects ?? []);
+        setSelectedPrprojPath(clipRes.projectPath ?? '');
+      }
+    } finally {
+      setChecking(false);
+      setLoadingClips(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     setPresetName(defaultName || 'INTENZA_Look');
     setLastInstalledPath(null);
-    void refreshStatus();
+    void refreshStatusAndClips();
   }, [open, defaultName]);
 
-  const refreshStatus = async () => {
-    if (!window.electronAPI?.getPremiereStatus) return;
-    setChecking(true);
+  const handleSelectSiblingPrproj = async (prprojPath: string) => {
+    setSelectedPrprojPath(prprojPath);
+    if (!prprojPath || !window.electronAPI?.readPremierePrprojClips) return;
+    setLoadingClips(true);
     try {
-      const st = await window.electronAPI.getPremiereStatus();
-      setStatus(st);
+      const res = await window.electronAPI.readPremierePrprojClips(prprojPath);
+      if (res?.ok) {
+        setProjectClips(res.clips ?? []);
+        setClipsProjectName(res.projectName ?? null);
+      }
     } finally {
-      setChecking(false);
+      setLoadingClips(false);
     }
   };
 
   if (!open) return null;
 
+  const copyPathToClipboard = async (filePath: string) => {
+    if (window.electronAPI?.writeClipboardText) {
+      await window.electronAPI.writeClipboardText(filePath);
+    } else if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(filePath);
+    }
+    onNotify?.('Ruta .cube copiada. En Premiere: Lumetri → Creativo → Look → Examinar → Ctrl+V.', 'success');
+  };
+
   const handleInstallLutToLumetri = async () => {
     if (busy) return;
+    if (!hasActiveGrade) {
+      onNotify?.('Primero carga un clip de Premiere o un video para generar tu look.', 'info');
+      return;
+    }
     setBusy(true);
     try {
       const cubeText = compileCubeText(cubeSize);
@@ -86,7 +146,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
         }
         setLastInstalledPath(res.filePath ?? null);
         onNotify?.(
-          `LUT instalada en Adobe Lumetri (${lutSlot === 'creative' ? 'Creative' : 'Technical'}): ${fileName}. Reinicia Premiere si no aparece en el menú.`,
+          `LUT instalada en Adobe Lumetri y ruta copiada al portapapeles. Pégala (Ctrl+V) en Lumetri → Examinar para aplicarla sin reiniciar Premiere.`,
           'success'
         );
       }
@@ -97,6 +157,10 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
 
   const handleExportPresetAndLut = async () => {
     if (busy) return;
+    if (!hasActiveGrade) {
+      onNotify?.('Primero carga un clip de Premiere o un video para exportar el preset.', 'info');
+      return;
+    }
     setBusy(true);
     try {
       const cubeText = compileCubeText(cubeSize);
@@ -157,18 +221,18 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 500 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ maxWidth: 540, maxHeight: '88vh', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
             <Film size={14} style={{ color: '#a78bfa' }} />
-            Adobe Premiere Pro — Puente y Plugin Nativo
+            Adobe Premiere Pro — Puente y Lumetri
           </span>
           <div style={{ display: 'flex', gap: 4 }}>
             <button
               type="button"
               className="btn btn-ghost btn-icon"
-              onClick={() => void refreshStatus()}
-              title="Volver a detectar Adobe Premiere Pro"
+              onClick={() => void refreshStatusAndClips()}
+              title="Volver a detectar Adobe Premiere Pro y recargar clips"
             >
               <RefreshCw size={12} className={checking ? 'spin' : ''} />
             </button>
@@ -178,7 +242,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
           </div>
         </div>
 
-        <div className="modal-body" style={{ gap: 10 }}>
+        <div className="modal-body" style={{ gap: 10, overflowY: 'auto' }}>
           <div className="seg-group" style={{ width: '100%' }}>
             <button
               type="button"
@@ -186,7 +250,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
               style={{ flex: 1, fontSize: 11 }}
               onClick={() => setTab('lumetri')}
             >
-              Nivel 1 · Lumetri Directo (.cube + .prfpset)
+              Nivel 1 · Clips &amp; Lumetri (.cube / .prfpset)
             </button>
             <button
               type="button"
@@ -216,16 +280,104 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                 <span className="pg-hint-text" style={{ wordBreak: 'break-all' }}>
                   Destino LUT:{' '}
                   {lutSlot === 'creative'
-                    ? status?.creativeLutDir || status?.userCreativeLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Creative'
-                    : status?.technicalLutDir || status?.userTechnicalLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Technical'}
-                </span>
-                <span className="pg-hint-text" style={{ marginTop: 2 }}>
-                  Cómo aplicarlo en Premiere: pulsa <strong>Instalar LUT en Lumetri</strong> → en Premiere abre <strong>Color de Lumetri → Creativo → Look</strong> (o importa el <code>.prfpset</code> en el panel Efectos).
+                    ? status?.userCreativeLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Creative'
+                    : status?.userTechnicalLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Technical'}
                 </span>
               </div>
 
+              {/* Live Project Clips from open Adobe Premiere Pro .prproj */}
+              <div className="pg-val-row" style={{ gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <strong style={{ fontSize: 11 }}>
+                    1. Jalar clip desde Premiere {clipsProjectName ? `(${clipsProjectName})` : ''}
+                  </strong>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {siblingProjects.length > 1 && (
+                      <select
+                        className="select-input"
+                        style={{ height: 24, fontSize: 10.5, padding: '0 6px', maxWidth: 160 }}
+                        value={selectedPrprojPath}
+                        onChange={(e) => void handleSelectSiblingPrproj(e.target.value)}
+                        title="Cambiar proyecto .prproj de la carpeta"
+                      >
+                        {siblingProjects.map((sp) => (
+                          <option key={sp.filePath} value={sp.filePath}>
+                            {sp.name}.prproj
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {onOpenVideoDialog && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ height: 24, fontSize: 10.5, padding: '0 8px' }}
+                        onClick={onOpenVideoDialog}
+                      >
+                        <FolderOpen size={11} /> Abrir video…
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {loadingClips ? (
+                  <span className="pg-hint-text">Leyendo clips del proyecto .prproj…</span>
+                ) : projectClips.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 148, overflowY: 'auto' }}>
+                    {projectClips.map((c) => (
+                      <div
+                        key={c.filePath}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '4px 7px',
+                          borderRadius: 6,
+                          background: 'rgba(255,255,255,0.03)',
+                          border: '1px solid rgba(255,255,255,0.07)',
+                        }}
+                      >
+                        <Film size={11} style={{ color: '#a78bfa', flexShrink: 0 }} />
+                        <span
+                          style={{
+                            flex: 1,
+                            fontSize: 11,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={c.filePath}
+                        >
+                          {c.name}
+                        </span>
+                        <span style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0 }}>
+                          {fmtSizeMb(c.size)}
+                        </span>
+                        {onLoadVideoByPath && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            style={{ height: 22, fontSize: 10, padding: '0 8px' }}
+                            onClick={() => onLoadVideoByPath(c.filePath)}
+                          >
+                            <Play size={10} /> Cargar
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="pg-hint-text">
+                    {status?.premiereRunning
+                      ? 'Guarda tu proyecto en Premiere (Ctrl+S) para listar sus clips aquí, elige otro .prproj arriba, o abre cualquier video con "Abrir video…".'
+                      : 'Abre un proyecto en Premiere Pro o usa "Abrir video…" para cargar un clip de tu PC.'}
+                  </span>
+                )}
+              </div>
+
+              {/* Step 2: Export / Send Look to Lumetri */}
               <div className="field-row">
-                <span className="field-label-row">Nombre del Look / Preset</span>
+                <span className="field-label-row">2. Nombre del Look / Preset para Lumetri</span>
                 <input
                   type="text"
                   className="text-input"
@@ -244,7 +396,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                     onChange={(e) => setLutSlot(e.target.value as PremiereLutSlot)}
                   >
                     <option value="creative">Creative (Look creativo)</option>
-                    <option value="technical">Technical (Input CST Log→709)</option>
+                    <option value="technical">Technical / Input (CST Log→709)</option>
                   </select>
                 </div>
                 <div className="field-row">
@@ -276,27 +428,62 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                 />
               </div>
 
+              {!hasActiveGrade && (
+                <div className="ps-look-warning">
+                  <span>
+                    Carga primero un clip arriba (desde Premiere o desde disco) para activar la exportación de LUT / preset Lumetri.
+                  </span>
+                </div>
+              )}
+
               {hasSpatialOptics && (
                 <div className="ps-look-warning">
                   <span>
-                    Nota: Lumetri aplica el 100% de tu color (Film Engine, Print, Match, CST), pero los efectos espaciales GPU (Halación, Bloom, Grano PCG32) requieren el <strong>Plugin Nativo .aex (Nivel 2)</strong>.
+                    Nota: Lumetri aplica el 100% de tu color (Film Engine, Print, Match, CST), pero efectos espaciales GPU (Halación, Bloom, Grano PCG32) requieren el <strong>Plugin Nativo .aex (Nivel 2)</strong>.
                   </span>
                 </div>
               )}
 
               {lastInstalledPath && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, color: '#8ce3a7' }}>
-                  <CheckCircle2 size={13} />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    Instalado: {lastInstalledPath}
-                  </span>
-                  <button
-                    type="button"
-                    className="text-link"
-                    onClick={() => window.electronAPI?.showInFolder(lastInstalledPath)}
-                  >
-                    Abrir carpeta
-                  </button>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(140, 227, 167, 0.08)',
+                    border: '1px solid rgba(140, 227, 167, 0.28)',
+                    fontSize: 10.5,
+                    color: '#a7f3c0',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <CheckCircle2 size={13} style={{ flexShrink: 0 }} />
+                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      Instalado y ruta copiada: {lastInstalledPath}
+                    </span>
+                  </div>
+                  <div style={{ color: 'var(--text-secondary)', fontSize: 10.5, lineHeight: 1.4 }}>
+                    <strong>Sin reiniciar Premiere:</strong> abre <strong>Color de Lumetri → {lutSlot === 'creative' ? 'Creativo → Look' : 'Corrección básica → LUT de entrada'} → Examinar…</strong>, pega (<code>Ctrl+V</code>) y pulsa <code>Enter</code>.
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="text-link"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      onClick={() => void copyPathToClipboard(lastInstalledPath)}
+                    >
+                      <ClipboardCopy size={11} /> Copiar ruta .cube
+                    </button>
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => window.electronAPI?.showInFolder(lastInstalledPath)}
+                    >
+                      Abrir carpeta
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -305,7 +492,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                   type="button"
                   className="btn btn-primary"
                   style={{ flex: 1 }}
-                  disabled={busy}
+                  disabled={busy || !hasActiveGrade}
                   onClick={() => void handleInstallLutToLumetri()}
                 >
                   <Sparkles size={13} /> {busy ? 'Compilando…' : 'Instalar LUT en Lumetri'}
@@ -314,7 +501,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                   type="button"
                   className="btn"
                   style={{ flex: 1 }}
-                  disabled={busy}
+                  disabled={busy || !hasActiveGrade}
                   onClick={() => void handleExportPresetAndLut()}
                 >
                   <Download size={13} /> Exportar .prfpset + LUT
