@@ -115,4 +115,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listDaVinciPowerGrades: () => ipcRenderer.invoke('davinci:listPowerGrades'),
   applyPowerGradeToItem: (options: { itemId: string; drxPath: string; versionName: string }) =>
     ipcRenderer.invoke('davinci:applyPowerGradeToItem', options),
+  getPremiereStatus: () => ipcRenderer.invoke('premiere:getStatus'),
+  installLutToPremiereLumetri: (options: { slot: 'creative' | 'technical'; fileName: string; content: string }) =>
+    ipcRenderer.invoke('premiere:installLutToLumetri', options),
+  exportPremierePreset: (options: { defaultName: string; xmlContent: string }) =>
+    ipcRenderer.invoke('premiere:exportPreset', options),
+  openPremierePluginInstaller: () => ipcRenderer.invoke('premiere:openPluginInstaller'),
 });

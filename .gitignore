@@ -4,6 +4,8 @@ dist/
 dist-electron/
 release/
 ofx/build/
+premiere/build/
+premiere/sdk/
 raw/build/
 raw/third_party/
 

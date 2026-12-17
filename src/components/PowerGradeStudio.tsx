@@ -152,6 +152,7 @@ import { FilmStudioDeck } from './studio/FilmStudioDeck';
 import { MatchForensicsPanel } from './MatchForensicsPanel';
 import { ScopesDock } from './ScopesDock';
 import { DaVinciBridgeBar } from './DaVinciBridgeBar';
+import { PremiereExportModal } from './PremiereExportModal';
 import { HistorySnapshotsPanel } from './HistorySnapshotsPanel';
 import { PasteAttributesModal } from './PasteAttributesModal';
 import {
@@ -478,6 +479,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [pgAlbumName, setPgAlbumName] = useState('AUTOMATCH');
   const [showSavePgModal, setShowSavePgModal] = useState(false);
   const [saveDirectToDaVinci, setSaveDirectToDaVinci] = useState(true);
+  const [showPremiereModal, setShowPremiereModal] = useState(false);
   const [nameTouched, setNameTouched] = useState(false);
   const [sourceMode, setSourceMode] = useState<PowerGradeSourceMode>(
     initialRefStill ? 'reference' : 'lut-pack'
@@ -2555,6 +2557,50 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     onSaveMasterCubeOnly,
   ]);
 
+  const compilePremiereCubeText = useCallback(
+    (cubeSize: 33 | 65): string | null => {
+      if (!blueprint) return null;
+      const masterLut = compileComposedPowerGradeLut({
+        blueprint,
+        config: pgConfig,
+        refNodeLuts:
+          refStill && (sourceMode === 'reference' || sourceMode === 'hybrid')
+            ? compileReferenceNodeLuts({
+                sourceStill: cstNormalizedClip ?? blueprint.sourceStill,
+                targetStill: refStill,
+                strength: refMatchStrength,
+                baseSettings: baseLutSettings,
+                size: cubeSize,
+                roi,
+                activeLookLut: sourceMode === 'hybrid' && !disabledNodes.looklut ? lookLut : null,
+                activeLookLutIntensity: lookLutIntensity,
+              })
+            : { curveLut: null, splitLut: null, huesLut: null },
+        size: cubeSize,
+      });
+      const safeName =
+        pgName.trim().replace(/[^a-zA-Z0-9_\-]+/g, '_').replace(/^_|_$/g, '') || 'INTENZA_Premiere_LUT';
+      return serializeLut3DToCube(masterLut, safeName, {
+        ...baseLutSettings,
+        cubeSize,
+      });
+    },
+    [
+      blueprint,
+      pgConfig,
+      refStill,
+      sourceMode,
+      cstNormalizedClip,
+      refMatchStrength,
+      baseLutSettings,
+      roi,
+      lookLut,
+      lookLutIntensity,
+      disabledNodes.looklut,
+      pgName,
+    ]
+  );
+
   const sortedRefCandidates = useMemo(() => {
     const merged: LoadedStill[] = [];
     const seen = new Set<string>();
@@ -4212,24 +4258,41 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </button>
           </div>
           </details>
-          <button
-            className="btn"
-            style={{ width: '100%' }}
-            disabled={enabledCount === 0 || isExporting}
-            onClick={() => {
-              setSaveDirectToDaVinci(Boolean(davinciLutDir));
-              setShowSavePgModal(true);
-            }}
-          >
-            <Download size={14} />
-            {isExporting
-              ? 'Guardando en AUTOMATCH…'
-              : davinciLutDir
-                ? 'Guardar PowerGrade + LUT'
-                : 'Guardar PowerGrade + LUT'}
-          </button>
+          <div style={{ display: 'flex', gap: 5 }}>
+            <button
+              className="btn"
+              style={{ flex: 1 }}
+              disabled={enabledCount === 0 || isExporting}
+              onClick={() => {
+                setSaveDirectToDaVinci(Boolean(davinciLutDir));
+                setShowSavePgModal(true);
+              }}
+            >
+              <Download size={14} />
+              {isExporting ? 'Guardando…' : 'DaVinci + LUT'}
+            </button>
+            <button
+              className="btn"
+              style={{ flex: 1, borderColor: 'rgba(167, 139, 250, 0.42)', color: '#d6c4ff' }}
+              disabled={enabledCount === 0 || isExporting}
+              onClick={() => setShowPremiereModal(true)}
+              title="Enviar a Adobe Premiere Pro (Lumetri .cube / .prfpset + Plugin Nativo GPU .aex)"
+            >
+              <Film size={13} /> Premiere Pro
+            </button>
+          </div>
         </div>
       </aside>
+
+      {/* Stage G: Adobe Premiere Pro Bridge (Nivel 1 Lumetri .cube/.prfpset + Nivel 2 Native .aex GPU Plugin) */}
+      <PremiereExportModal
+        open={showPremiereModal}
+        defaultName={pgName || 'INTENZA_Look'}
+        hasSpatialOptics={filmTexActive}
+        compileCubeText={compilePremiereCubeText}
+        onClose={() => setShowPremiereModal(false)}
+        onNotify={onNotify}
+      />
 
       {/* Stage 2: Selective Paste Attributes Modal (Ctrl+Shift+V) */}
       <PasteAttributesModal

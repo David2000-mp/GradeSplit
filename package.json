@@ -17,6 +17,7 @@
     "sync:check": "esbuild specs/sync_params.ts --bundle --platform=node --outfile=scripts/sync_params.cjs && node scripts/sync_params.cjs --check && esbuild specs/sync_profiles_cpp.ts --bundle --platform=node --outfile=scripts/sync_profiles_cpp.cjs && node scripts/sync_profiles_cpp.cjs --check",
     "release:local": "powershell -ExecutionPolicy Bypass -File installer/release_local.ps1",
     "release:publish": "powershell -ExecutionPolicy Bypass -File scripts/publishRelease.ps1",
+    "build:premiere": "powershell -ExecutionPolicy Bypass -File installer/build_premiere_windows.ps1",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json && node -e \"require('fs').copyFileSync('electron/resolve_bridge.py','dist-electron/resolve_bridge.py')\"",
     "build": "npm run build:renderer && npm run build:electron",
@@ -37,7 +38,8 @@
     "test:stagec": "esbuild scripts/testStageCColorBase.ts --bundle --platform=node --outfile=scripts/testStageCColorBase.cjs && node scripts/testStageCColorBase.cjs",
     "test:staged": "esbuild scripts/testStageDPhotoLooks.ts --bundle --platform=node --outfile=scripts/testStageDPhotoLooks.cjs && node scripts/testStageDPhotoLooks.cjs",
     "test:stagee": "esbuild scripts/testStageEPhotoProSuite.ts --bundle --platform=node --outfile=scripts/testStageEPhotoProSuite.cjs && node scripts/testStageEPhotoProSuite.cjs",
-    "test:stagef": "esbuild scripts/testStageFPrecisionUx.ts --bundle --platform=node --log-override:empty-import-meta=silent --outfile=scripts/testStageFPrecisionUx.cjs && node scripts/testStageFPrecisionUx.cjs"
+    "test:stagef": "esbuild scripts/testStageFPrecisionUx.ts --bundle --platform=node --log-override:empty-import-meta=silent --outfile=scripts/testStageFPrecisionUx.cjs && node scripts/testStageFPrecisionUx.cjs",
+    "test:stageg": "esbuild scripts/testStageGPremierePro.ts --bundle --platform=node --outfile=scripts/testStageGPremierePro.cjs && node scripts/testStageGPremierePro.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
