@@ -119,6 +119,18 @@ export function buildToneCurveEvaluator(pts: ToneCurvePoints): (x: number) => nu
 export function buildRgbCurvesEvaluator(
   curves: RgbCurvesState
 ): (r: number, g: number, b: number) => [number, number, number] {
+  const into = buildRgbCurvesEvaluatorInto(curves);
+  const tmp = new Float64Array(3);
+  return (rIn: number, gIn: number, bIn: number): [number, number, number] => {
+    into(rIn, gIn, bIn, tmp);
+    return [tmp[0], tmp[1], tmp[2]];
+  };
+}
+
+/** Zero-allocation version of `buildRgbCurvesEvaluator` for high-throughput 20+ MP CPU pipelines. */
+export function buildRgbCurvesEvaluatorInto(
+  curves: RgbCurvesState
+): (r: number, g: number, b: number, out: Float64Array) => void {
   const hasY = !isToneCurveIdentity(curves.y);
   const hasR = !isToneCurveIdentity(curves.r);
   const hasG = !isToneCurveIdentity(curves.g);
@@ -128,14 +140,16 @@ export function buildRgbCurvesEvaluator(
   const evalG = hasG ? buildToneCurveEvaluator(curves.g) : null;
   const evalB = hasB ? buildToneCurveEvaluator(curves.b) : null;
 
-  return (rIn: number, gIn: number, bIn: number): [number, number, number] => {
+  return (rIn: number, gIn: number, bIn: number, out: Float64Array): void => {
     let r = evalY ? evalY(rIn) : rIn;
     let g = evalY ? evalY(gIn) : gIn;
     let b = evalY ? evalY(bIn) : bIn;
     if (evalR) r = evalR(r);
     if (evalG) g = evalG(g);
     if (evalB) b = evalB(b);
-    return [r, g, b];
+    out[0] = r;
+    out[1] = g;
+    out[2] = b;
   };
 }
 

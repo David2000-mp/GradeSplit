@@ -29,13 +29,29 @@ import {
   Mat3x3,
 } from './photoColorScience';
 
-function toGlMat3(m: Mat3x3): Float32Array {
-  // Convert row-major Mat3x3 to WebGL column-major mat3
-  return new Float32Array([
-    m[0], m[3], m[6],
-    m[1], m[4], m[7],
-    m[2], m[5], m[8],
-  ]);
+function toGlMat3(m: Mat3x3, out: Float32Array, offset = 0): Float32Array {
+  // Convert row-major Mat3x3 to WebGL column-major mat3 without allocating a new typed array
+  out[offset] = m[0];
+  out[offset + 1] = m[3];
+  out[offset + 2] = m[6];
+  out[offset + 3] = m[1];
+  out[offset + 4] = m[4];
+  out[offset + 5] = m[7];
+  out[offset + 6] = m[2];
+  out[offset + 7] = m[5];
+  out[offset + 8] = m[8];
+  return out;
+}
+
+const IDENTITY_GL_MAT3: Mat3x3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+function buildCurvesSignature(c: { y: number[]; r: number[]; g: number[]; b: number[] }): string {
+  return (
+    `${c.y[0]},${c.y[1]},${c.y[2]},${c.y[3]},${c.y[4]}|` +
+    `${c.r[0]},${c.r[1]},${c.r[2]},${c.r[3]},${c.r[4]}|` +
+    `${c.g[0]},${c.g[1]},${c.g[2]},${c.g[3]},${c.g[4]}|` +
+    `${c.b[0]},${c.b[1]},${c.b[2]},${c.b[3]},${c.b[4]}`
+  );
 }
 
 export type PhotoCompareMode = 'after-only' | 'before-after' | 'split-side' | 'ab-wipe';
@@ -835,6 +851,18 @@ export class PhotoWebGLRenderer {
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
   private blurUniforms: Record<string, WebGLUniformLocation | null> = {};
 
+  // Pre-allocated uniform scratch buffers (zero per-frame GC churn at 60 FPS!)
+  private readonly scratchMat3 = new Float32Array(9);
+  private readonly scratchHsl = new Float32Array(24);
+  private readonly scratchMaskMeta = new Float32Array(16);
+  private readonly scratchMaskGeom = new Float32Array(16);
+  private readonly scratchMaskAdjA = new Float32Array(16);
+  private readonly scratchMaskAdjB = new Float32Array(16);
+  private readonly scratchMaskWb = new Float32Array(36);
+  private readonly scratchMaskHasWb = new Int32Array(4);
+  private readonly scratchCurveFloat = new Float32Array(1024 * 4);
+  private readonly scratchCurveByte = new Uint8Array(256 * 4);
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.init();
@@ -1171,7 +1199,7 @@ export class PhotoWebGLRenderer {
   private uploadCurvesIfNeeded(st: PhotoDevelopState) {
     if (!this.gl || !this.curveTex) return;
     const curves = normalizeRgbCurves(st.rgbCurves?.y, st.rgbCurves);
-    const sig = JSON.stringify(curves);
+    const sig = buildCurvesSignature(curves);
     if (this.uploadedCurveSig === sig) return;
     const evalY = buildToneCurveEvaluator(curves.y);
     const evalR = buildToneCurveEvaluator(curves.r);
@@ -1182,7 +1210,7 @@ export class PhotoWebGLRenderer {
     if (this.hasFloatLinear) {
       // Stage F: 1024-step RGBA32F float tone curves eliminate 8-bit quantization on 16-bit RAW gradients
       const steps = 1024;
-      const fLut = new Float32Array(steps * 4);
+      const fLut = this.scratchCurveFloat;
       const inv = 1 / (steps - 1);
       for (let i = 0; i < steps; i++) {
         const x = i * inv;
@@ -1193,7 +1221,7 @@ export class PhotoWebGLRenderer {
       }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, steps, 1, 0, gl.RGBA, gl.FLOAT, fLut);
     } else {
-      const lut = new Uint8Array(256 * 4);
+      const lut = this.scratchCurveByte;
       for (let i = 0; i < 256; i++) {
         const x = i / 255;
         lut[i * 4] = Math.round(evalR(x) * 255);
@@ -1266,7 +1294,7 @@ export class PhotoWebGLRenderer {
     }
     const inMat = getInputToLinearSrgbMatrix(inputColorSpace);
     const inTransfer = inputLinear ? 1 : inputColorSpace === 'adobe_rgb' ? 2 : 0;
-    gl.uniformMatrix3fv(this.uniforms.uInputMat, false, toGlMat3(inMat));
+    gl.uniformMatrix3fv(this.uniforms.uInputMat, false, toGlMat3(inMat, this.scratchMat3));
     gl.uniform1i(this.uniforms.uInputTransfer, inTransfer);
 
     const hasWb = Math.abs(st.temp) > 0.1 || Math.abs(st.tint) > 0.1;
@@ -1274,7 +1302,7 @@ export class PhotoWebGLRenderer {
     gl.uniformMatrix3fv(
       this.uniforms.uWbMat,
       false,
-      toGlMat3(hasWb ? buildBradfordWbMatrix(st.temp, st.tint) : [1, 0, 0, 0, 1, 0, 0, 0, 1])
+      toGlMat3(hasWb ? buildBradfordWbMatrix(st.temp, st.tint) : IDENTITY_GL_MAT3, this.scratchMat3)
     );
 
     gl.uniform1f(this.uniforms.uExposure, st.exposure);
@@ -1296,7 +1324,7 @@ export class PhotoWebGLRenderer {
     gl.uniform1f(this.uniforms.uDenoiseLuma, st.denoiseLuma);
     gl.uniform1f(this.uniforms.uDenoiseChroma, st.denoiseChroma);
 
-    const hslFlat = new Float32Array(24);
+    const hslFlat = this.scratchHsl;
     let anyHsl = 0;
     for (let i = 0; i < 6; i++) {
       const band = st.hsl?.[HSL_ORDER[i]];
@@ -1325,22 +1353,29 @@ export class PhotoWebGLRenderer {
       gl.uniform1i(this.uniforms.uHasCg, 0);
     }
 
-    // Stage E: Local Masks uniforms (up to 4)
-    const activeMasks: PhotoLocalMask[] = (st.masks ?? []).slice(0, MAX_PHOTO_MASKS);
-    const metaFlat = new Float32Array(16);
-    const geomFlat = new Float32Array(16);
-    const adjAFlat = new Float32Array(16);
-    const adjBFlat = new Float32Array(16);
-    const maskWbFlat = new Float32Array(36);
-    const maskHasWb = new Int32Array(4);
+    // Stage E: Local Masks uniforms (up to 4) — pre-allocated scratch buffers (zero GC per frame)
+    const masksSrc: PhotoLocalMask[] = st.masks ?? [];
+    const maskCount = Math.min(MAX_PHOTO_MASKS, masksSrc.length);
+    const metaFlat = this.scratchMaskMeta;
+    const geomFlat = this.scratchMaskGeom;
+    const adjAFlat = this.scratchMaskAdjA;
+    const adjBFlat = this.scratchMaskAdjB;
+    const maskWbFlat = this.scratchMaskWb;
+    const maskHasWb = this.scratchMaskHasWb;
+    metaFlat.fill(0);
+    geomFlat.fill(0);
+    adjAFlat.fill(0);
+    adjBFlat.fill(0);
+    maskWbFlat.fill(0);
+    maskHasWb.fill(0);
     for (let i = 0; i < 4; i++) {
       // Default identity matrix per slot
       maskWbFlat[i * 9] = 1;
       maskWbFlat[i * 9 + 4] = 1;
       maskWbFlat[i * 9 + 8] = 1;
     }
-    for (let i = 0; i < activeMasks.length; i++) {
-      const m = activeMasks[i];
+    for (let i = 0; i < maskCount; i++) {
+      const m = masksSrc[i];
       const o4 = i * 4;
       const kindCode = m.kind === 'radial' ? 1 : m.kind === 'luma' ? 2 : 0;
       metaFlat[o4] = kindCode;
@@ -1364,10 +1399,10 @@ export class PhotoWebGLRenderer {
       adjBFlat[o4 + 3] = m.clarity;
       if (Math.abs(m.temp) > 0.2 || Math.abs(m.tint) > 0.2) {
         maskHasWb[i] = 1;
-        maskWbFlat.set(toGlMat3(buildBradfordWbMatrix(m.temp, m.tint)), i * 9);
+        toGlMat3(buildBradfordWbMatrix(m.temp, m.tint), maskWbFlat, i * 9);
       }
     }
-    gl.uniform1i(this.uniforms.uMaskCount, activeMasks.length);
+    gl.uniform1i(this.uniforms.uMaskCount, maskCount);
     gl.uniform1i(this.uniforms.uMaskOverlayIdx, maskOverlayIdx);
     gl.uniform1i(this.uniforms.uShowClipping, showClipping ? 1 : 0);
     gl.uniform4fv(this.uniforms.uMaskMeta, metaFlat);

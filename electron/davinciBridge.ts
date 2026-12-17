@@ -391,8 +391,13 @@ export async function sendGradeToDaVinci(req: DaVinciBridgeSendRequest): Promise
   // 1. Write all modular node LUTs, Master LUT, CDL, and manifest.json to DaVinci LUT root
   try {
     fs.mkdirSync(exportDir, { recursive: true });
+    const resolvedExportDir = path.resolve(exportDir) + path.sep;
     for (const f of req.filesToWrite) {
-      fs.writeFileSync(path.join(exportDir, f.fileName), f.text, 'utf-8');
+      const safeName = path.basename(String(f.fileName || '')).replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_');
+      if (!safeName || safeName === '.' || safeName === '..') continue;
+      const destPath = path.resolve(exportDir, safeName);
+      if (!destPath.startsWith(resolvedExportDir)) continue;
+      fs.writeFileSync(destPath, f.text, 'utf-8');
     }
     fs.writeFileSync(
       path.join(exportDir, 'gradesplit_manifest.json'),

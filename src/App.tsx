@@ -67,6 +67,7 @@ import {
   computeOutputLayout,
   exportComparisonBytes,
 } from './engine/renderComparison';
+import { safeJsonParse } from './engine/safeJson';
 import { LeftSidebar } from './components/LeftSidebar';
 import { CanvasStage } from './components/CanvasStage';
 import { InspectorTab, RightInspector } from './components/RightInspector';
@@ -190,7 +191,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.7.2');
+  const [appVersion, setAppVersion] = useState<string>('3.8.0');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [premiereModalNonce, setPremiereModalNonce] = useState(0);
   useEffect(() => {
@@ -1241,7 +1242,7 @@ export default function App() {
     const picked = await window.electronAPI.openProjectDialog();
     if (!picked) return;
     try {
-      const data = JSON.parse(picked.json) as ProjectFileData;
+      const data = safeJsonParse<ProjectFileData>(picked.json, 16 * 1024 * 1024);
       if (data.config) setConfig({ ...DEFAULT_CONFIG, ...data.config });
       if (data.davinciLutDir) setDavinciLutDir(data.davinciLutDir);
       if (data.watermarkDataUrl && data.watermarkName) {

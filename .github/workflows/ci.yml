@@ -31,6 +31,7 @@ jobs:
       - run: npm run test:stagee
       - run: npm run test:stagef
       - run: npm run test:stageg
+      - run: npm run test:hardening
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build

@@ -1,6 +1,6 @@
 {
   "name": "gradesplit",
-  "version": "3.7.2",
+  "version": "3.8.0",
   "description": "INTENZA Color & GradeSplitFilm — Estudio perceptual de color, motor fotoquímico/óptico GPU y plugin nativo OpenFX para DaVinci Resolve",
   "author": "GradeSplitFilm Contributors",
   "license": "Apache-2.0",
@@ -39,7 +39,8 @@
     "test:staged": "esbuild scripts/testStageDPhotoLooks.ts --bundle --platform=node --outfile=scripts/testStageDPhotoLooks.cjs && node scripts/testStageDPhotoLooks.cjs",
     "test:stagee": "esbuild scripts/testStageEPhotoProSuite.ts --bundle --platform=node --outfile=scripts/testStageEPhotoProSuite.cjs && node scripts/testStageEPhotoProSuite.cjs",
     "test:stagef": "esbuild scripts/testStageFPrecisionUx.ts --bundle --platform=node --log-override:empty-import-meta=silent --outfile=scripts/testStageFPrecisionUx.cjs && node scripts/testStageFPrecisionUx.cjs",
-    "test:stageg": "esbuild scripts/testStageGPremierePro.ts --bundle --platform=node --outfile=scripts/testStageGPremierePro.cjs && node scripts/testStageGPremierePro.cjs"
+    "test:stageg": "esbuild scripts/testStageGPremierePro.ts --bundle --platform=node --outfile=scripts/testStageGPremierePro.cjs && node scripts/testStageGPremierePro.cjs",
+    "test:hardening": "esbuild scripts/testAuditHardening.ts --bundle --platform=node --outfile=scripts/testAuditHardening.cjs && node scripts/testAuditHardening.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

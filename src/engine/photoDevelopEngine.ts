@@ -7,7 +7,7 @@
  * with exact sRGB and Adobe RGB (1998) color-space management.
  */
 import {
-  buildRgbCurvesEvaluator,
+  buildRgbCurvesEvaluatorInto,
   DEFAULT_RGB_CURVES,
   isRgbCurvesIdentity,
   normalizeRgbCurves,
@@ -20,7 +20,7 @@ import {
 } from '../components/HueVectorsMini';
 import {
   applyHighlightShoulderLinearInto,
-  applyOklchSixColorHsl,
+  applyOklchSixColorHslInto,
   applyOklchVibranceSatInto,
   buildBradfordWbMatrix,
   extendedLinearSrgbToLinearAdobeRgb,
@@ -170,6 +170,26 @@ export interface PhotoDevelopState {
   optics?: PhotoOpticsState;
 }
 
+/** Fast zero-JSON deep clone for 6-Color HSL maps (called on every slider tick). */
+export function cloneSixColorHues(src?: Partial<SixColorHueMap> | null): SixColorHueMap {
+  const pick = (k: keyof SixColorHueMap) => {
+    const b = src?.[k] ?? DEFAULT_SIX_COLOR_HUES[k];
+    return {
+      hueDeg: Number.isFinite(b?.hueDeg) ? b.hueDeg : 0,
+      satPct: Number.isFinite(b?.satPct) ? b.satPct : 0,
+      lumaPct: Number.isFinite(b?.lumaPct) ? b.lumaPct : 0,
+    };
+  };
+  return {
+    red: pick('red'),
+    yellow: pick('yellow'),
+    green: pick('green'),
+    cyan: pick('cyan'),
+    blue: pick('blue'),
+    magenta: pick('magenta'),
+  };
+}
+
 export const DEFAULT_PHOTO_DEVELOP: PhotoDevelopState = {
   exposure: 0,
   contrast: 0,
@@ -190,7 +210,7 @@ export const DEFAULT_PHOTO_DEVELOP: PhotoDevelopState = {
     g: [...DEFAULT_RGB_CURVES.g],
     b: [...DEFAULT_RGB_CURVES.b],
   },
-  hsl: JSON.parse(JSON.stringify(DEFAULT_SIX_COLOR_HUES)) as SixColorHueMap,
+  hsl: cloneSixColorHues(DEFAULT_SIX_COLOR_HUES),
   sharpenAmount: 0,
   sharpenRadius: 1.2,
   sharpenMasking: 25,
@@ -202,7 +222,7 @@ export function clonePhotoDevelop(state: PhotoDevelopState): PhotoDevelopState {
   return {
     ...state,
     rgbCurves: normalizeRgbCurves(state.rgbCurves?.y, state.rgbCurves),
-    hsl: JSON.parse(JSON.stringify(state.hsl ?? DEFAULT_SIX_COLOR_HUES)) as SixColorHueMap,
+    hsl: cloneSixColorHues(state.hsl),
     raw: state.raw ? cloneRawDevelopParams(state.raw) : undefined,
     crop: state.crop ? { ...DEFAULT_PHOTO_CROP, ...state.crop } : undefined,
     look: state.look ? clonePhotoLook(state.look) : undefined,
@@ -218,10 +238,7 @@ export function normalizePhotoDevelop(partial?: Partial<PhotoDevelopState> | nul
     ...DEFAULT_PHOTO_DEVELOP,
     ...partial,
     rgbCurves: normalizeRgbCurves(partial.rgbCurves?.y, partial.rgbCurves),
-    hsl: {
-      ...JSON.parse(JSON.stringify(DEFAULT_SIX_COLOR_HUES)),
-      ...(partial.hsl ? JSON.parse(JSON.stringify(partial.hsl)) : {}),
-    } as SixColorHueMap,
+    hsl: cloneSixColorHues(partial.hsl),
     raw: partial.raw ? cloneRawDevelopParams(partial.raw) : undefined,
     crop: partial.crop ? { ...DEFAULT_PHOTO_CROP, ...partial.crop } : undefined,
     look: partial.look ? clonePhotoLook(partial.look) : undefined,
@@ -471,7 +488,7 @@ function developPhotoPixelInto(
   gIn: number,
   bIn: number,
   st: PhotoDevelopState,
-  curveEval: ((r: number, g: number, b: number) => [number, number, number]) | undefined,
+  curveEvalInto: ((r: number, g: number, b: number, out: Float64Array) => void) | undefined,
   hasHsl: boolean,
   wbMatOverride: Mat3x3 | undefined,
   preserveWideGamut: boolean,
@@ -582,20 +599,23 @@ function developPhotoPixelInto(
     b = cb + (lb - cb) * lumBlend;
   }
 
-  // 4. Independent RGB Curves (Y / R / G / B)
-  if (curveEval) {
+  // 4. Independent RGB Curves (Y / R / G / B) — zero heap allocations!
+  if (curveEvalInto) {
     if (preserveWideGamut) {
       const cr = clamp01(r), cg = clamp01(g), cb = clamp01(b);
-      const [er, eg, eb] = curveEval(cr, cg, cb);
-      r = er + (r - cr);
-      g = eg + (g - cg);
-      b = eb + (b - cb);
+      curveEvalInto(cr, cg, cb, _tmp3);
+      r = _tmp3[0] + (r - cr);
+      g = _tmp3[1] + (g - cg);
+      b = _tmp3[2] + (b - cb);
     } else {
-      [r, g, b] = curveEval(r, g, b);
+      curveEvalInto(r, g, b, _tmp3);
+      r = _tmp3[0];
+      g = _tmp3[1];
+      b = _tmp3[2];
     }
   }
 
-  // 5 & 6. C4: Perceptual OKLab/OKLCh Vibrance, Saturation & 6-Color HSL (in linear space!)
+  // 5 & 6. C4: Perceptual OKLab/OKLCh Vibrance, Saturation & 6-Color HSL (in linear space, zero heap allocations!)
   const hasVibSat = Math.abs(st.vibrance) > 0.1 || Math.abs(st.saturation) > 0.1;
   if (hasVibSat || hasHsl) {
     let rl = signedSrgbToLinear(r);
@@ -607,7 +627,8 @@ function developPhotoPixelInto(
       rl = _tmp3[0]; gl = _tmp3[1]; bl = _tmp3[2];
     }
     if (hasHsl) {
-      [rl, gl, bl] = applyOklchSixColorHsl(rl, gl, bl, st.hsl);
+      applyOklchSixColorHslInto(rl, gl, bl, st.hsl, _tmp3);
+      rl = _tmp3[0]; gl = _tmp3[1]; bl = _tmp3[2];
     }
 
     r = signedLinearToSrgb(rl);
@@ -632,7 +653,15 @@ export function developPhotoPixel(
 ): [number, number, number] {
   const out = new Float64Array(3);
   const expMul = Math.abs(st.exposure) > 0.001 ? Math.pow(2, st.exposure) : 1;
-  developPhotoPixelInto(rIn, gIn, bIn, st, curveEval, Boolean(hasHsl), wbMatOverride, preserveWideGamut, out, expMul);
+  const wrappedCurve = curveEval
+    ? (r: number, g: number, b: number, dst: Float64Array) => {
+        const res = curveEval(r, g, b);
+        dst[0] = res[0];
+        dst[1] = res[1];
+        dst[2] = res[2];
+      }
+    : undefined;
+  developPhotoPixelInto(rIn, gIn, bIn, st, wrappedCurve, Boolean(hasHsl), wbMatOverride, preserveWideGamut, out, expMul);
   return [out[0], out[1], out[2]];
 }
 
@@ -866,7 +895,7 @@ export function developPhotoBuffer(params: {
 
   // Step 3: Per-Pixel Tone, Bradford WB, OKLCh Color, RGB Curves & OKLCh HSL (zero heap allocations!)
   const curvesActive = !isRgbCurvesIdentity(st.rgbCurves);
-  const curveEval = curvesActive ? buildRgbCurvesEvaluator(st.rgbCurves) : undefined;
+  const curveEvalInto = curvesActive ? buildRgbCurvesEvaluatorInto(st.rgbCurves) : undefined;
   const hasHsl = !isSixColorIdentity(st.hsl);
   const wbMat = Math.abs(st.temp) > 0.1 || Math.abs(st.tint) > 0.1 ? buildBradfordWbMatrix(st.temp, st.tint) : undefined;
   const expMul = Math.abs(st.exposure) > 0.001 ? Math.pow(2, st.exposure) : 1;
@@ -879,7 +908,7 @@ export function developPhotoBuffer(params: {
       gPlane[i],
       bPlane[i],
       st,
-      curveEval,
+      curveEvalInto,
       hasHsl,
       wbMat,
       preserveWideGamut,

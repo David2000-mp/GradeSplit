@@ -1,9 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, session, shell } from 'electron';
 import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Readable } from 'stream';
 import {
   captureDaVinci10NodeTemplate,
   DaVinciBridgeSendRequest,
@@ -42,6 +43,46 @@ const GITHUB_REPO = 'GradeSplit';
 const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
 const BUNDLED_OFX_VERSION = '1.1.0';
 const OFX_BUNDLE_DIR = 'C:\\Program Files\\Common Files\\OFX\\Plugins\\GradeSplitFilm.ofx.bundle';
+
+// OWASP Hardening: strict allowlists, size bounds, and path/JSON sanitizers
+const VIDEO_MEDIA_RE = /\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i;
+const CUBE_FILE_RE = /\.cube$/i;
+const MAX_LUT_BYTES = 32 * 1024 * 1024;
+const MAX_PROJECT_BYTES = 16 * 1024 * 1024;
+const MAX_SIDECAR_BYTES = 2 * 1024 * 1024;
+const MAX_WATCH_STILL_BYTES = 128 * 1024 * 1024;
+const MAX_MEDIA_RANGE_BYTES = 4 * 1024 * 1024;
+const MAX_FFMPEG_FRAME_BYTES = 64 * 1024 * 1024;
+
+function isSafeLocalPath(p: unknown): p is string {
+  return typeof p === 'string' && p.length > 0 && p.length <= 4096 && !p.includes('\0');
+}
+
+function sanitizeSidecarSuffix(suffix: unknown): string | null {
+  if (typeof suffix !== 'string') return null;
+  const trimmed = suffix.trim();
+  if (!trimmed || trimmed.length > 96) return null;
+  if (/[\\/\0<>:"|?*\x00-\x1f]/.test(trimmed) || trimmed.includes('..')) return null;
+  return trimmed;
+}
+
+function isAllowedExternalUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  return url.startsWith(`https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/`);
+}
+
+function stripDangerousJsonKeys<T>(value: T, depth = 0): T {
+  if (depth > 24 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripDangerousJsonKeys(item, depth + 1)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    clean[k] = stripDangerousJsonKeys(v, depth + 1);
+  }
+  return Object.assign({}, clean) as T;
+}
 
 type RemoteUpdateStatus =
   | 'idle'
@@ -427,6 +468,8 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
       sandbox: false,
     },
   });
@@ -507,15 +550,31 @@ if (!gotSingleInstanceLock) {
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return; // second instance: the first one was focused, this one is quitting
-  // Handle gradesplit-media://local?path=... with HTTP Range support for instant video scrubbing
+
+  // OWASP Hardening: Enforce strict Content-Security-Policy on all renderer documents
+  const isDevSession = process.argv.includes('--dev');
+  const cspHeader = isDevSession
+    ? "default-src 'self' http://localhost:5173 ws://localhost:5173; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:5173; style-src 'self' 'unsafe-inline' http://localhost:5173; img-src 'self' data: blob:; media-src 'self' blob: gradesplit-media:; worker-src 'self' blob:; connect-src 'self' http://localhost:5173 ws://localhost:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: gradesplit-media:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const responseHeaders = { ...(details.responseHeaders || {}) };
+    responseHeaders['Content-Security-Policy'] = [cspHeader];
+    callback({ responseHeaders });
+  });
+
+  // Handle gradesplit-media://local?path=... with HTTP Range support & streaming (zero multi-GB RAM spikes)
   protocol.handle('gradesplit-media', async (request) => {
     try {
       const url = new URL(request.url);
       const filePath = url.searchParams.get('path');
-      if (!filePath || !fs.existsSync(filePath)) {
+      if (!isSafeLocalPath(filePath) || !VIDEO_MEDIA_RE.test(filePath) || !fs.existsSync(filePath)) {
         return new Response('Not found', { status: 404 });
       }
       const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size <= 0) {
+        return new Response('Not found', { status: 404 });
+      }
       const fileSize = stat.size;
       const ext = path.extname(filePath).toLowerCase();
       const mime =
@@ -530,26 +589,52 @@ app.whenReady().then(() => {
       const rangeHeader = request.headers.get('range');
       if (rangeHeader) {
         const m = rangeHeader.match(/bytes=(\d+)-(\d*)/);
-        const start = m ? parseInt(m[1], 10) : 0;
-        const end = m && m[2] ? Math.min(fileSize - 1, parseInt(m[2], 10)) : Math.min(fileSize - 1, start + 2 * 1024 * 1024 - 1);
-        const chunkSize = Math.max(0, end - start + 1);
+        if (!m) {
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
+        }
+        const start = parseInt(m[1], 10);
+        if (!Number.isFinite(start) || start < 0 || start >= fileSize) {
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
+        }
+        const requestedEnd = m[2] ? parseInt(m[2], 10) : start + 2 * 1024 * 1024 - 1;
+        if (!Number.isFinite(requestedEnd) || requestedEnd < start) {
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: { 'Content-Range': `bytes */${fileSize}` },
+          });
+        }
+        const end = Math.min(fileSize - 1, Math.min(requestedEnd, start + MAX_MEDIA_RANGE_BYTES - 1));
+        const chunkSize = Math.max(1, end - start + 1);
+        const buf = Buffer.allocUnsafe(chunkSize);
         const fd = fs.openSync(filePath, 'r');
-        const buf = Buffer.alloc(chunkSize);
-        fs.readSync(fd, buf, 0, chunkSize, start);
-        fs.closeSync(fd);
-        return new Response(buf, {
+        let bytesRead = 0;
+        try {
+          bytesRead = fs.readSync(fd, buf, 0, chunkSize, start);
+        } finally {
+          fs.closeSync(fd);
+        }
+        const slice = bytesRead < chunkSize ? buf.subarray(0, bytesRead) : buf;
+        const actualEnd = start + slice.byteLength - 1;
+        return new Response(slice, {
           status: 206,
           headers: {
             'Content-Type': mime,
-            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Content-Range': `bytes ${start}-${actualEnd}/${fileSize}`,
             'Accept-Ranges': 'bytes',
-            'Content-Length': String(chunkSize),
+            'Content-Length': String(slice.byteLength),
           },
         });
       }
 
-      const data = fs.readFileSync(filePath);
-      return new Response(data, {
+      const nodeStream = fs.createReadStream(filePath);
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream;
+      return new Response(webStream, {
         status: 200,
         headers: {
           'Content-Type': mime,
@@ -570,6 +655,19 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('before-quit', () => {
+  if (activeWatcher) {
+    try { activeWatcher.close(); } catch { /* ignore */ }
+    activeWatcher = null;
+  }
+  for (const t of watchDebounceTimers.values()) clearTimeout(t);
+  watchDebounceTimers.clear();
+  if (activeVideoExportProc) {
+    try { activeVideoExportProc.kill('SIGTERM'); } catch { /* ignore */ }
+    activeVideoExportProc = null;
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -753,8 +851,12 @@ ipcMain.handle(
       const sidecarPaths: string[] = [];
       if (options.sidecars && options.sidecars.length > 0) {
         const parsed = path.parse(res.filePath);
+        const resolvedDir = path.resolve(parsed.dir) + path.sep;
         for (const sc of options.sidecars) {
-          const scPath = path.join(parsed.dir, `${parsed.name}${sc.suffix}`);
+          const safeSuffix = sanitizeSidecarSuffix(sc.suffix);
+          if (!safeSuffix) continue;
+          const scPath = path.resolve(parsed.dir, `${parsed.name}${safeSuffix}`);
+          if (!scPath.startsWith(resolvedDir)) continue;
           if (sc.bytes) {
             fs.writeFileSync(scPath, Buffer.from(sc.bytes));
             sidecarPaths.push(scPath);
@@ -862,7 +964,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('shell:showInFolder', async (_event, filePath: string) => {
-  if (filePath && fs.existsSync(filePath)) {
+  if (isSafeLocalPath(filePath) && fs.existsSync(filePath)) {
     shell.showItemInFolder(filePath);
   }
 });
@@ -944,7 +1046,7 @@ ipcMain.handle('app:applyUpdate', async () => {
       };
     }
   }
-  if (updaterState.source === 'github' && updaterState.releaseUrl) {
+  if (updaterState.source === 'github' && isAllowedExternalUrl(updaterState.releaseUrl)) {
     await shell.openExternal(updaterState.releaseUrl);
     return { ok: true };
   }
@@ -1310,8 +1412,15 @@ ipcMain.handle('watch:start', async (_event, folderPath: string) => {
   for (const t of watchDebounceTimers.values()) clearTimeout(t);
   watchDebounceTimers.clear();
 
-  if (!folderPath || !fs.existsSync(folderPath)) {
+  if (!isSafeLocalPath(folderPath) || !fs.existsSync(folderPath)) {
     return { ok: false, error: 'Carpeta no encontrada.' };
+  }
+  try {
+    if (!fs.statSync(folderPath).isDirectory()) {
+      return { ok: false, error: 'La ruta indicada no es una carpeta.' };
+    }
+  } catch {
+    return { ok: false, error: 'Carpeta no accesible.' };
   }
 
   try {
@@ -1333,7 +1442,7 @@ ipcMain.handle('watch:start', async (_event, folderPath: string) => {
         if (!fs.existsSync(fullPath) || !mainWindow || mainWindow.isDestroyed()) return;
         try {
           const stat = fs.statSync(fullPath);
-          if (stat.size < 64) return;
+          if (!stat.isFile() || stat.size < 64 || stat.size > MAX_WATCH_STILL_BYTES) return;
           const data = fs.readFileSync(fullPath);
           watchKnownFiles.add(key);
           mainWindow.webContents.send('watch:newStill', {
@@ -1374,13 +1483,17 @@ ipcMain.handle(
   'project:save',
   async (_event, options: { defaultName: string; json: string }) => {
     if (!mainWindow) return { canceled: true };
+    if (typeof options?.json !== 'string' || Buffer.byteLength(options.json, 'utf-8') > MAX_PROJECT_BYTES) {
+      return { canceled: false, error: 'El proyecto excede el límite seguro de 16 MB.' };
+    }
+    const safeDefault = String(options.defaultName || 'Proyecto_INTENZA').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_');
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Guardar proyecto GradeSplit',
+      title: 'Guardar proyecto INTENZA Color',
       defaultPath: path.join(
         lastExportDir || app.getPath('documents'),
-        `${options.defaultName}.gradesplit`
+        `${safeDefault}.gradesplit`
       ),
-      filters: [{ name: 'Proyecto GradeSplit (*.gradesplit)', extensions: ['gradesplit'] }],
+      filters: [{ name: 'Proyecto INTENZA Color (*.gradesplit)', extensions: ['gradesplit'] }],
     });
     if (res.canceled || !res.filePath) return { canceled: true };
     try {
@@ -1398,14 +1511,16 @@ ipcMain.handle(
 ipcMain.handle('project:open', async () => {
   if (!mainWindow) return null;
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: 'Abrir proyecto GradeSplit',
+    title: 'Abrir proyecto INTENZA Color',
     defaultPath: lastExportDir || app.getPath('documents'),
     properties: ['openFile'],
-    filters: [{ name: 'Proyecto GradeSplit (*.gradesplit)', extensions: ['gradesplit'] }],
+    filters: [{ name: 'Proyecto INTENZA Color (*.gradesplit)', extensions: ['gradesplit'] }],
   });
   if (res.canceled || res.filePaths.length === 0) return null;
   try {
     const fp = res.filePaths[0];
+    const stat = fs.statSync(fp);
+    if (!stat.isFile() || stat.size > MAX_PROJECT_BYTES) return null;
     const json = fs.readFileSync(fp, 'utf-8');
     return { filePath: fp, name: path.basename(fp), json };
   } catch {
@@ -1603,8 +1718,10 @@ ipcMain.handle('lut:scanLibrary', async (_event, extraDirs?: string[]) => {
 });
 
 ipcMain.handle('lut:readText', async (_event, filePath: string) => {
-  if (!filePath || !fs.existsSync(filePath)) return null;
+  if (!isSafeLocalPath(filePath) || !CUBE_FILE_RE.test(filePath) || !fs.existsSync(filePath)) return null;
   try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_LUT_BYTES) return null;
     const content = fs.readFileSync(filePath, 'utf-8');
     return { filePath, name: path.basename(filePath), content };
   } catch {
@@ -1909,9 +2026,17 @@ ipcMain.handle('video:openByPath', async (_event, filePath: string) => {
 ipcMain.handle(
   'video:extractFrameFfmpeg',
   async (_event, options: { filePath: string; timeSec: number; maxWidth?: number }) => {
-    const { filePath, timeSec, maxWidth = 1600 } = options;
-    if (!filePath || !fs.existsSync(filePath)) {
+    const { filePath, timeSec } = options || {};
+    const safeMaxWidth = Math.max(160, Math.min(8192, Math.round(Number(options?.maxWidth) || 1600)));
+    if (!isSafeLocalPath(filePath) || !VIDEO_MEDIA_RE.test(filePath) || !fs.existsSync(filePath)) {
       return { ok: false, error: 'Archivo de video no encontrado.' };
+    }
+    try {
+      if (!fs.statSync(filePath).isFile()) {
+        return { ok: false, error: 'Ruta de video no válida.' };
+      }
+    } catch {
+      return { ok: false, error: 'Archivo de video inaccesible.' };
     }
     let colorMeta = videoColorMetaCache.get(filePath);
     if (!colorMeta) {
@@ -1926,37 +2051,52 @@ ipcMain.handle(
         '-i', filePath,
         '-frames:v', '1',
         // accurate_rnd + full-res chroma + explicit YUV->RGB matrix/range (matches DaVinci Resolve BT.709 decoder!)
-        '-vf', `scale='min(${maxWidth},iw)':-2:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp:in_color_matrix=${colorMeta.inMatrix}:out_color_matrix=bt709${rangeClause}:out_range=full`,
+        '-vf', `scale='min(${safeMaxWidth},iw)':-2:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp:in_color_matrix=${colorMeta.inMatrix}:out_color_matrix=bt709${rangeClause}:out_range=full`,
         '-f', 'image2pipe',
         '-vcodec', 'png',
         'pipe:1',
       ];
       const proc = spawn('ffmpeg', args, { windowsHide: true });
       const chunks: Buffer[] = [];
+      let totalBytes = 0;
       let errMsg = '';
+      let settled = false;
+      const finish = (res: { ok: boolean; bytes?: Uint8Array; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
       const timer = setTimeout(() => {
         try { proc.kill(); } catch { /* ignore */ }
-        resolve({ ok: false, error: 'Tiempo de espera agotado extrayendo cuadro.' });
+        finish({ ok: false, error: 'Tiempo de espera agotado extrayendo cuadro.' });
       }, 15000);
 
-      proc.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      proc.stdout.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.byteLength;
+        if (totalBytes > MAX_FFMPEG_FRAME_BYTES) {
+          try { proc.kill(); } catch { /* ignore */ }
+          finish({ ok: false, error: 'Cuadro excedió el límite de memoria seguro.' });
+          return;
+        }
+        chunks.push(chunk);
+      });
       proc.stderr.on('data', (d: Buffer) => {
         if (errMsg.length < 400) errMsg += d.toString();
       });
       proc.on('error', () => {
-        clearTimeout(timer);
-        resolve({ ok: false, error: 'FFmpeg no disponible en este equipo.' });
+        finish({ ok: false, error: 'FFmpeg no disponible en este equipo.' });
       });
       proc.on('close', (code) => {
-        clearTimeout(timer);
+        if (settled) return;
         const buf = Buffer.concat(chunks);
         if (code === 0 && buf.length > 64) {
-          resolve({
+          finish({
             ok: true,
             bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
           });
         } else {
-          resolve({ ok: false, error: 'No se pudo decodificar este cuadro con FFmpeg.' });
+          finish({ ok: false, error: 'No se pudo decodificar este cuadro con FFmpeg.' });
         }
       });
     });
@@ -1999,12 +2139,19 @@ ipcMain.handle(
     }
   ) => {
     if (!mainWindow) return { ok: false, canceled: true };
-    if (!options.sourcePath || !fs.existsSync(options.sourcePath)) {
+    if (!isSafeLocalPath(options?.sourcePath) || !VIDEO_MEDIA_RE.test(options.sourcePath) || !fs.existsSync(options.sourcePath)) {
       return { ok: false, error: 'El archivo de video original no se encontró en disco.' };
+    }
+    if (typeof options.cubeText !== 'string' || Buffer.byteLength(options.cubeText, 'utf-8') > MAX_LUT_BYTES) {
+      return { ok: false, error: 'LUT .cube inválida o excede el tamaño máximo permitido.' };
     }
     if (activeVideoExportProc) {
       return { ok: false, error: 'Ya hay una exportación de video en curso.' };
     }
+    const safeBitrateMbps =
+      typeof options.bitrateMbps === 'number' && Number.isFinite(options.bitrateMbps) && options.bitrateMbps > 0
+        ? Math.max(1, Math.min(500, Math.round(options.bitrateMbps)))
+        : 0;
 
     const ext = options.codec === 'prores_422_hq' ? 'mov' : options.container;
     const baseName = String(options.defaultName || 'INTENZA_Graded').replace(/[<>:"/\\|?*]+/g, '_');
@@ -2048,8 +2195,8 @@ ipcMain.handle(
     } else if (options.codec === 'hevc') {
       const crf = options.quality === 'master' ? '16' : options.quality === 'high' ? '20' : '24';
       args.push('-c:v', 'libx265', '-preset', 'medium', '-pix_fmt', 'yuv420p');
-      if (options.bitrateMbps && options.bitrateMbps > 0) {
-        args.push('-b:v', `${options.bitrateMbps}M`, '-maxrate', `${Math.round(options.bitrateMbps * 1.3)}M`, '-bufsize', `${options.bitrateMbps * 2}M`);
+      if (safeBitrateMbps > 0) {
+        args.push('-b:v', `${safeBitrateMbps}M`, '-maxrate', `${Math.round(safeBitrateMbps * 1.3)}M`, '-bufsize', `${safeBitrateMbps * 2}M`);
       } else {
         args.push('-crf', crf);
       }
@@ -2057,8 +2204,8 @@ ipcMain.handle(
     } else {
       const crf = options.quality === 'master' ? '14' : options.quality === 'high' ? '18' : '22';
       args.push('-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high', '-pix_fmt', 'yuv420p');
-      if (options.bitrateMbps && options.bitrateMbps > 0) {
-        args.push('-b:v', `${options.bitrateMbps}M`, '-maxrate', `${Math.round(options.bitrateMbps * 1.3)}M`, '-bufsize', `${options.bitrateMbps * 2}M`);
+      if (safeBitrateMbps > 0) {
+        args.push('-b:v', `${safeBitrateMbps}M`, '-maxrate', `${Math.round(safeBitrateMbps * 1.3)}M`, '-bufsize', `${safeBitrateMbps * 2}M`);
       } else {
         args.push('-crf', crf);
       }
@@ -2303,7 +2450,7 @@ ipcMain.handle('raw:info', async () => {
 });
 
 ipcMain.handle('raw:probe', async (_event, filePath: string) => {
-  if (!filePath || !fs.existsSync(filePath)) {
+  if (!isSafeLocalPath(filePath) || !RAW_FILE_RE.test(filePath) || !fs.existsSync(filePath)) {
     return { ok: false, error: 'Archivo RAW no encontrado en disco.' };
   }
   const exe = findRawDecoderExe();
@@ -2312,6 +2459,9 @@ ipcMain.handle('raw:probe', async (_event, filePath: string) => {
   }
   try {
     const stat = fs.statSync(filePath);
+    if (!stat.isFile()) {
+      return { ok: false, error: 'La ruta RAW no corresponde a un archivo.' };
+    }
     const cacheDir = getRawPreviewCacheDir();
     const key = makeRawCacheKey(filePath, stat);
     const metaCachePath = path.join(cacheDir, `${key}.json`);
@@ -2420,9 +2570,16 @@ ipcMain.handle(
       };
     }
   ) => {
-    const { filePath, params } = options;
-    if (!filePath || !fs.existsSync(filePath)) {
+    const { filePath, params } = options || {};
+    if (!isSafeLocalPath(filePath) || !RAW_FILE_RE.test(filePath) || !fs.existsSync(filePath)) {
       return { ok: false, error: 'Archivo RAW no encontrado en disco.' };
+    }
+    try {
+      if (!fs.statSync(filePath).isFile()) {
+        return { ok: false, error: 'La ruta RAW no corresponde a un archivo.' };
+      }
+    } catch {
+      return { ok: false, error: 'Archivo RAW inaccesible.' };
     }
     const exe = findRawDecoderExe();
     if (!exe) {
@@ -2480,8 +2637,11 @@ ipcMain.handle(
       const height = rawBuf.readUInt32LE(12);
       const bps = rawBuf.readUInt32LE(16);
       const pixelSlice = rawBuf.subarray(24);
-      const rgb16Bytes = new Uint8Array(pixelSlice.byteLength);
-      rgb16Bytes.set(pixelSlice);
+      if (width <= 0 || height <= 0 || width * height > 120_000_000 || pixelSlice.byteLength < width * height * 6) {
+        return { ok: false, error: 'Dimensiones o tamaño del buffer RAW 16-bit inválidos.' };
+      }
+      // Zero-copy Uint8Array view over the decoded buffer (avoids doubling ~145 MB RAM on 24 MP RAWs!)
+      const rgb16Bytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset + 24, pixelSlice.byteLength);
 
       const meta = {
         librawVersion: res.librawVersion,
@@ -2545,7 +2705,7 @@ ipcMain.handle(
 const SIDECAR_ALLOWED_RE = /\.(png|jpe?g|webp|tiff?|cr2|cr3|nef|arw|dng|raf|orf|rw2|pef|srw|mrw|3fr)$/i;
 
 ipcMain.handle('photo:readSidecar', async (_event, photoPath: string) => {
-  if (!photoPath || !SIDECAR_ALLOWED_RE.test(photoPath)) {
+  if (!isSafeLocalPath(photoPath) || !SIDECAR_ALLOWED_RE.test(photoPath)) {
     return { ok: false, found: false, error: 'Ruta de fotografía no válida.' };
   }
   const sidecarPath = `${photoPath}.intenza.json`;
@@ -2553,8 +2713,12 @@ ipcMain.handle('photo:readSidecar', async (_event, photoPath: string) => {
     if (!fs.existsSync(sidecarPath)) {
       return { ok: true, found: false, sidecarPath };
     }
+    const stat = fs.statSync(sidecarPath);
+    if (!stat.isFile() || stat.size > MAX_SIDECAR_BYTES) {
+      return { ok: false, found: false, sidecarPath, error: 'Sidecar inválido o excede 2 MB.' };
+    }
     const raw = fs.readFileSync(sidecarPath, 'utf-8');
-    const parsed = JSON.parse(raw);
+    const parsed = stripDangerousJsonKeys(JSON.parse(raw));
     return { ok: true, found: true, sidecarPath, data: parsed };
   } catch (err) {
     return {
@@ -2570,8 +2734,15 @@ ipcMain.handle(
   'photo:writeSidecar',
   async (_event, options: { photoPath: string; data: unknown }) => {
     const { photoPath, data } = options || {};
-    if (!photoPath || !SIDECAR_ALLOWED_RE.test(photoPath) || !fs.existsSync(photoPath)) {
+    if (!isSafeLocalPath(photoPath) || !SIDECAR_ALLOWED_RE.test(photoPath) || !fs.existsSync(photoPath)) {
       return { ok: false, error: 'La fotografía origen no existe en disco.' };
+    }
+    try {
+      if (!fs.statSync(photoPath).isFile()) {
+        return { ok: false, error: 'La ruta de fotografía no es un archivo.' };
+      }
+    } catch {
+      return { ok: false, error: 'La fotografía origen no es accesible.' };
     }
     const sidecarPath = `${photoPath}.intenza.json`;
     try {
@@ -2581,7 +2752,11 @@ ipcMain.handle(
         sourceFile: path.basename(photoPath),
         develop: data,
       };
-      fs.writeFileSync(sidecarPath, JSON.stringify(payload, null, 2), 'utf-8');
+      const serialized = JSON.stringify(payload, null, 2);
+      if (Buffer.byteLength(serialized, 'utf-8') > MAX_SIDECAR_BYTES) {
+        return { ok: false, sidecarPath, error: 'El sidecar excede el límite seguro de 2 MB.' };
+      }
+      fs.writeFileSync(sidecarPath, serialized, 'utf-8');
       return { ok: true, sidecarPath };
     } catch (err) {
       return {

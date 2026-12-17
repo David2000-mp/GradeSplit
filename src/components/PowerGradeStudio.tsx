@@ -427,8 +427,14 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const videoFrameCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoFrameCounterRef = useRef(0);
+  const ffmpegReqSeqRef = useRef(0);
+  const videoBlobUrlRef = useRef<string | null>(null);
   const ffmpegSeekTimerRef = useRef<number | null>(null);
   const presetImportRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    videoBlobUrlRef.current = videoState?.isBlobUrl ? videoState.src : null;
+  }, [videoState]);
 
   useEffect(() => {
     if (initialClipStill && !clipId) setClipId(initialClipStill.id);
@@ -1022,10 +1028,11 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     );
   }, [library, detectedCamera]);
 
-  // Pro FFmpeg Frame Extractor
+  // Pro FFmpeg Frame Extractor (sequence-guarded against out-of-order async scrub responses)
   const extractFfmpegFrame = useCallback(
     async (filePath: string, name: string, timeSec: number) => {
       if (!window.electronAPI?.extractVideoFrameFfmpeg) return;
+      const reqId = ++ffmpegReqSeqRef.current;
       setVideoState((prev) => (prev ? { ...prev, extracting: true, currentTime: timeSec } : prev));
       try {
         const res = await window.electronAPI.extractVideoFrameFfmpeg({
@@ -1033,12 +1040,14 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           timeSec,
           maxWidth: 1600,
         });
+        if (reqId !== ffmpegReqSeqRef.current) return;
         if (res.ok && res.bytes) {
           const loaded = await loadStillFromBytes({
             bytes: res.bytes,
             name: `${name} @ ${fmtTimecode(timeSec)}.png`,
             filePath,
           });
+          if (reqId !== ffmpegReqSeqRef.current) return;
           videoFrameCounterRef.current += 1;
           setVideoFrameStill({
             ...loaded,
@@ -1048,7 +1057,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           setFilmTexture((ft) => ({ ...ft, frameIndex: Math.max(1, Math.round(timeSec * 24)) }));
         }
       } finally {
-        setVideoState((prev) => (prev ? { ...prev, extracting: false } : prev));
+        if (reqId === ffmpegReqSeqRef.current) {
+          setVideoState((prev) => (prev ? { ...prev, extracting: false } : prev));
+        }
       }
     },
     []
@@ -1245,7 +1256,18 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
   useEffect(() => {
     return () => {
-      if (videoState?.isBlobUrl) URL.revokeObjectURL(videoState.src);
+      if (ffmpegSeekTimerRef.current !== null) {
+        window.clearTimeout(ffmpegSeekTimerRef.current);
+      }
+      if (videoBlobUrlRef.current) {
+        URL.revokeObjectURL(videoBlobUrlRef.current);
+        videoBlobUrlRef.current = null;
+      }
+      if (videoFrameCanvasRef.current) {
+        videoFrameCanvasRef.current.width = 0;
+        videoFrameCanvasRef.current.height = 0;
+        videoFrameCanvasRef.current = null;
+      }
     };
   }, []);
 
@@ -1524,7 +1546,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     a.href = url;
     a.download = 'INTENZA_Color_PowerGrades_Presets.json';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const conversionLuts = useMemo(
