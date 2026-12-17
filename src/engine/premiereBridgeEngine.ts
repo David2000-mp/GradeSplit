@@ -39,6 +39,12 @@ export interface PremiereEnvironmentStatus {
   nativePluginInstalled: boolean;
   nativePluginPath: string | null;
   nativeInstallerAvailable: boolean;
+  cepInstalled?: boolean;
+  cepConnected?: boolean;
+  liveSequenceName?: string | null;
+  liveClipName?: string | null;
+  liveClipFilePath?: string | null;
+  livePlayheadSec?: number | null;
 }
 
 export interface PremiereLumetriPresetOptions {

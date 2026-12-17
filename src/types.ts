@@ -422,6 +422,13 @@ export interface ElectronAPI {
     timeSec: number;
     maxWidth?: number;
   }) => Promise<{ ok: boolean; bytes?: Uint8Array; error?: string }>;
+  buildVideoPreviewProxy?: (filePath: string) => Promise<{
+    ok: boolean;
+    proxyPath?: string;
+    mediaUrl?: string;
+    cached?: boolean;
+    error?: string;
+  }>;
   probeVideoFfmpeg: (filePath: string) => Promise<{
     ok: boolean;
     duration?: number;
@@ -573,7 +580,17 @@ export interface ElectronAPI {
     nativePluginInstalled: boolean;
     nativePluginPath: string | null;
     nativeInstallerAvailable: boolean;
+    cepInstalled?: boolean;
+    cepConnected?: boolean;
+    liveSequenceName?: string | null;
+    liveClipName?: string | null;
+    liveClipFilePath?: string | null;
+    livePlayheadSec?: number | null;
   }>;
+  installPremiereCepExtension?: () => Promise<{ ok: boolean; installDir?: string; message?: string; error?: string }>;
+  onPremiereLivePullClip?: (
+    callback: (payload: { filePath: string; clipName: string; playheadSec: number }) => void
+  ) => () => void;
   getPremiereProjectClips?: () => Promise<{
     ok: boolean;
     running: boolean;
@@ -592,7 +609,8 @@ export interface ElectronAPI {
     slot: 'creative' | 'technical';
     fileName: string;
     content: string;
-  }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+    intensity?: number;
+  }) => Promise<{ ok: boolean; filePath?: string; appliedLiveViaCep?: boolean; error?: string }>;
   exportPremierePreset?: (options: {
     defaultName: string;
     xmlContent: string;

@@ -64,6 +64,8 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
   const [siblingProjects, setSiblingProjects] = useState<Array<{ name: string; filePath: string }>>([]);
   const [selectedPrprojPath, setSelectedPrprojPath] = useState<string>('');
   const [loadingClips, setLoadingClips] = useState(false);
+  const [installingCep, setInstallingCep] = useState(false);
+  const [appliedLiveCep, setAppliedLiveCep] = useState(false);
 
   const refreshStatusAndClips = async () => {
     setChecking(true);
@@ -139,14 +141,18 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
           slot: lutSlot,
           fileName,
           content: cubeText,
+          intensity: lutIntensity,
         });
         if (!res.ok) {
           onNotify?.(res.error || 'No se pudo instalar la LUT en Lumetri.', 'error');
           return;
         }
         setLastInstalledPath(res.filePath ?? null);
+        setAppliedLiveCep(Boolean(res.appliedLiveViaCep));
         onNotify?.(
-          `LUT instalada en Adobe Lumetri y ruta copiada al portapapeles. Pégala (Ctrl+V) en Lumetri → Examinar para aplicarla sin reiniciar Premiere.`,
+          res.appliedLiveViaCep
+            ? `Look enviado y aplicado EN VIVO en Premiere Pro (${fileName}).`
+            : `LUT instalada en Adobe Lumetri y ruta copiada al portapapeles. Pégala (Ctrl+V) en Lumetri → Examinar para aplicarla sin reiniciar Premiere.`,
           'success'
         );
       }
@@ -206,6 +212,22 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleInstallCep = async () => {
+    if (installingCep || !window.electronAPI?.installPremiereCepExtension) return;
+    setInstallingCep(true);
+    try {
+      const res = await window.electronAPI.installPremiereCepExtension();
+      if (res.ok) {
+        onNotify?.(res.message || 'Extensión CEP instalada en Adobe Premiere Pro.', 'success');
+        await refreshStatusAndClips();
+      } else {
+        onNotify?.(res.error || 'No se pudo instalar la extensión CEP.', 'error');
+      }
+    } finally {
+      setInstallingCep(false);
     }
   };
 
@@ -283,6 +305,61 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                     ? status?.userCreativeLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Creative'
                     : status?.userTechnicalLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Technical'}
                 </span>
+              </div>
+
+              {/* CEP Live Bridge Panel Status & 1-Click Installer */}
+              <div
+                className="pg-val-row"
+                style={{
+                  borderColor: status?.cepConnected ? 'rgba(54,211,124,0.35)' : 'rgba(167,139,250,0.32)',
+                  background: status?.cepConnected ? 'rgba(54,211,124,0.06)' : 'rgba(167,139,250,0.05)',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div className="pg-val-head">
+                    <span className={`pg-val-dot ${status?.cepConnected ? 'ok' : status?.cepInstalled ? 'warn' : 'off'}`} />
+                    <strong style={{ fontSize: 11 }}>
+                      {status?.cepConnected
+                        ? `Puente CEP en vivo conectado${status.liveSequenceName ? ` · ${status.liveSequenceName}` : ''}`
+                        : status?.cepInstalled
+                          ? 'Extensión CEP instalada (abre Ventana → Extensiones → INTENZA Color en Premiere)'
+                          : 'Puente en vivo dentro de Premiere Pro (Extensión CEP)'}
+                    </strong>
+                  </div>
+                  {!status?.cepConnected && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{ height: 24, fontSize: 10.5, padding: '0 9px', flexShrink: 0 }}
+                      disabled={installingCep}
+                      onClick={() => void handleInstallCep()}
+                    >
+                      {installingCep ? 'Instalando…' : status?.cepInstalled ? 'Reinstalar CEP' : 'Instalar en Premiere (1 clic)'}
+                    </button>
+                  )}
+                </div>
+                {status?.cepConnected && status.liveClipFilePath && onLoadVideoByPath ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span className="pg-hint-text" style={{ color: '#c4f5d6' }}>
+                      Clip en cabezal: <strong>{status.liveClipName || 'Clip'}</strong> ({Number(status.livePlayheadSec || 0).toFixed(1)}s)
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{ height: 24, fontSize: 10.5, padding: '0 9px' }}
+                      onClick={() => onLoadVideoByPath(status.liveClipFilePath!)}
+                    >
+                      <Play size={10} /> Jalar clip del timeline
+                    </button>
+                  </div>
+                ) : (
+                  <span className="pg-hint-text">
+                    {status?.cepConnected
+                      ? 'Al pulsar "Instalar LUT en Lumetri", el color se enviará y aplicará automáticamente al clip activo en Premiere.'
+                      : 'Instala el panel "INTENZA Color" dentro de Adobe Premiere Pro para jalar clips del timeline y aplicar Lumetri en 1 clic sin reiniciar.'}
+                  </span>
+                )}
               </div>
 
               {/* Live Project Clips from open Adobe Premiere Pro .prproj */}
@@ -461,7 +538,8 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <CheckCircle2 size={13} style={{ flexShrink: 0 }} />
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      Instalado y ruta copiada: {lastInstalledPath}
+                      {appliedLiveCep ? 'Enviado EN VIVO a Premiere Pro: ' : 'Instalado y ruta copiada: '}
+                      {lastInstalledPath}
                     </span>
                   </div>
                   <div style={{ color: 'var(--text-secondary)', fontSize: 10.5, lineHeight: 1.4 }}>

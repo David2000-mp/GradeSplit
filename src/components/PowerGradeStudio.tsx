@@ -18,6 +18,8 @@ import {
   History,
   ImagePlus,
   Layers,
+  Maximize2,
+  Minimize2,
   Pause,
   Pipette,
   Play,
@@ -216,6 +218,7 @@ interface PowerGradeStudioProps {
   requestedCategory?: { tab: PowerGradeToolCategory; nonce: number } | null;
   openPremiereNonce?: number;
   pendingVideoDrop?: { file: File; nonce: number } | null;
+  pendingPremiereClip?: { filePath: string; playheadSec?: number; nonce: number } | null;
   onEditBridgeChange?: (bridge: StudioEditBridge | null) => void;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
@@ -291,6 +294,8 @@ interface LoadedVideoState {
   useFfmpeg: boolean;
   codecLabel?: string;
   extracting?: boolean;
+  proxyBuilding?: boolean;
+  isProxyPlayback?: boolean;
   detectedCamera?: string;
   detectedInputSpace?: InputColorSpaceId;
   cameraLutHint?: string;
@@ -407,6 +412,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   requestedCategory,
   openPremiereNonce,
   pendingVideoDrop,
+  pendingPremiereClip,
   onEditBridgeChange,
   onNotify,
 }) => {
@@ -423,6 +429,70 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [achievableById, setAchievableById] = useState<Record<string, number>>({});
   const [showTools, setShowTools] = useState(false);
   const [showNodeOrder, setShowNodeOrder] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [panelWidths, setPanelWidths] = useState<{ left: number; right: number }>(() => {
+    try {
+      const raw = localStorage.getItem('intenza_pg_panel_widths_v1');
+      if (raw) {
+        const p = JSON.parse(raw) as { left?: number; right?: number };
+        return {
+          left: Math.max(210, Math.min(420, Number(p.left) || 268)),
+          right: Math.max(230, Math.min(420, Number(p.right) || 262)),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { left: 268, right: 262 };
+  });
+  const [resizingCol, setResizingCol] = useState<'left' | 'right' | null>(null);
+  const pgShellRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) {
+        return;
+      }
+      e.preventDefault();
+      setFocusMode((v) => !v);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!resizingCol) return;
+    const onMove = (e: PointerEvent) => {
+      const box = pgShellRef.current?.getBoundingClientRect();
+      if (!box) return;
+      if (resizingCol === 'left') {
+        const nextLeft = Math.max(210, Math.min(420, Math.round(e.clientX - box.left)));
+        setPanelWidths((prev) => ({ ...prev, left: nextLeft }));
+      } else {
+        const nextRight = Math.max(230, Math.min(420, Math.round(box.right - e.clientX)));
+        setPanelWidths((prev) => ({ ...prev, right: nextRight }));
+      }
+    };
+    const onUp = () => {
+      setResizingCol(null);
+      setPanelWidths((cur) => {
+        try {
+          localStorage.setItem('intenza_pg_panel_widths_v1', JSON.stringify(cur));
+        } catch {
+          // ignore
+        }
+        return cur;
+      });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [resizingCol]);
 
   // Direct Video Clip Scrubber State (HTML5 + Pro FFmpeg)
   const [videoState, setVideoState] = useState<LoadedVideoState | null>(null);
@@ -2896,6 +2966,52 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     void handleStageDrop([pendingVideoDrop.file]);
   }, [pendingVideoDrop, handleStageDrop]);
 
+  // Handle clip pushed in real time from Adobe Premiere Pro CEP extension!
+  const lastPendingPremiereNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingPremiereClip || pendingPremiereClip.nonce === lastPendingPremiereNonceRef.current) return;
+    lastPendingPremiereNonceRef.current = pendingPremiereClip.nonce;
+    manualClipRef.current = true;
+    void loadDaVinciClipByPath(pendingPremiereClip.filePath, pendingPremiereClip.playheadSec);
+    onNotify?.(`Clip recibido desde Adobe Premiere Pro.`, 'success');
+  }, [pendingPremiereClip, loadDaVinciClipByPath, onNotify]);
+
+  // Fast 60 FPS preview proxy playback for 10-bit / ProRes / C-Log3 / XAVC clips in Pro FFmpeg mode!
+  const autoPlayAfterProxyRef = useRef(false);
+  const handlePlayProVideoProxy = useCallback(async () => {
+    if (!videoState?.filePath || !window.electronAPI?.buildVideoPreviewProxy) return;
+    if (videoState.proxyBuilding) return;
+    const fp = videoState.filePath;
+    const targetSec = videoState.currentTime || 0;
+    setVideoState((prev) => (prev && prev.filePath === fp ? { ...prev, proxyBuilding: true } : prev));
+    onNotify?.('Preparando proxy fluido 720p para reproducción en tiempo real…', 'info');
+    try {
+      const res = await window.electronAPI.buildVideoPreviewProxy(fp);
+      if (!res.ok || !res.mediaUrl) {
+        onNotify?.(res.error || 'No se pudo generar el proxy de reproducción.', 'error');
+        setVideoState((prev) => (prev && prev.filePath === fp ? { ...prev, proxyBuilding: false } : prev));
+        return;
+      }
+      pendingSeekSecRef.current = targetSec;
+      autoPlayAfterProxyRef.current = true;
+      setVideoState((prev) =>
+        prev && prev.filePath === fp
+          ? {
+              ...prev,
+              src: res.mediaUrl!,
+              useFfmpeg: false,
+              proxyBuilding: false,
+              isProxyPlayback: true,
+              playing: false,
+            }
+          : prev
+      );
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Error generando proxy.', 'error');
+      setVideoState((prev) => (prev && prev.filePath === fp ? { ...prev, proxyBuilding: false } : prev));
+    }
+  }, [videoState?.filePath, videoState?.currentTime, videoState?.proxyBuilding, onNotify]);
+
   const hiddenVideoElement =
     videoState && !videoState.useFfmpeg ? (
       <video
@@ -2939,8 +3055,24 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             onNotify?.(`No se pudo reproducir "${videoState.name}". Ábrelo con el botón "Cargar video".`, 'error');
           }
         }}
-        onSeeked={() => captureCurrentVideoFrame()}
-        onLoadedData={() => captureCurrentVideoFrame()}
+        onSeeked={() => {
+          captureCurrentVideoFrame();
+          if (autoPlayAfterProxyRef.current && videoElRef.current) {
+            autoPlayAfterProxyRef.current = false;
+            videoElRef.current.play().then(() => {
+              setVideoState((prev) => (prev ? { ...prev, playing: true } : prev));
+            }).catch(() => {});
+          }
+        }}
+        onLoadedData={() => {
+          captureCurrentVideoFrame();
+          if (autoPlayAfterProxyRef.current && videoElRef.current) {
+            autoPlayAfterProxyRef.current = false;
+            videoElRef.current.play().then(() => {
+              setVideoState((prev) => (prev ? { ...prev, playing: true } : prev));
+            }).catch(() => {});
+          }
+        }}
         onCanPlay={() => {
           if (!videoFrameStill) captureCurrentVideoFrame();
         }}
@@ -3014,7 +3146,40 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   }
 
   return (
-    <div className="pg-studio">
+    <div
+      ref={pgShellRef}
+      className={`pg-studio ${focusMode ? 'focus-mode' : ''}`}
+      style={
+        !focusMode
+          ? ({
+              '--pg-left-w': `${panelWidths.left}px`,
+              '--pg-right-w': `${panelWidths.right}px`,
+            } as React.CSSProperties)
+          : undefined
+      }
+    >
+      {!focusMode && (
+        <>
+          <div
+            className={`pg-col-resizer ${resizingCol === 'left' ? 'dragging' : ''}`}
+            style={{ left: panelWidths.left - 3 }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setResizingCol('left');
+            }}
+            title="Arrastra para ajustar el ancho del panel izquierdo"
+          />
+          <div
+            className={`pg-col-resizer ${resizingCol === 'right' ? 'dragging' : ''}`}
+            style={{ right: panelWidths.right - 3 }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setResizingCol('right');
+            }}
+            title="Arrastra para ajustar el ancho del panel derecho"
+          />
+        </>
+      )}
       {/* Hidden JSON Preset Importer */}
       <input
         ref={presetImportRef}
@@ -3639,6 +3804,14 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
             </button>
 
             <button
+              className={`btn btn-sm ${focusMode ? 'btn-active' : ''}`}
+              onClick={() => setFocusMode((v) => !v)}
+              title="Modo Foco / Cine — oculta paneles laterales (Tab)"
+            >
+              {focusMode ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </button>
+
+            <button
               className={`btn btn-sm ${isBypassHeld ? 'btn-active' : ''}`}
               onMouseDown={() => setIsBypassHeld(true)}
               onMouseUp={() => setIsBypassHeld(false)}
@@ -3798,7 +3971,20 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                 {videoState.playing ? <Pause size={13} /> : <Play size={13} />}
               </button>
             ) : (
-              <span className="pg-pro-badge">{videoState.extracting ? 'DECOD…' : 'PRO FFMPEG'}</span>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  disabled={Boolean(videoState.proxyBuilding)}
+                  onClick={() => void handlePlayProVideoProxy()}
+                  title="Reproducir video 10-bit/Pro en tiempo real (genera proxy fluido 720p cacheado)"
+                >
+                  <Play size={13} />
+                </button>
+                <span className="pg-pro-badge">
+                  {videoState.proxyBuilding ? 'PROXY…' : videoState.extracting ? 'DECOD…' : 'PRO FFMPEG'}
+                </span>
+              </>
             )}
             <span className="pg-video-tc">{fmtTimecode(videoState.currentTime)}</span>
             <input

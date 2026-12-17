@@ -329,6 +329,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   // Workspace UI states
   const [rightTab, setRightTab] = useState<PhotoStudioTab>('develop');
   const [showLeftPresets, setShowLeftPresets] = useState(true);
+  const [focusMode, setFocusMode] = useState(false);
+  const batchCancelRef = useRef(false);
   const [compareMode, setCompareMode] = useState<PhotoCompareMode>('after-only');
   const [splitPos, setSplitPos] = useState(0.5);
   const [zoomScale, setZoomScale] = useState<number>(1);
@@ -999,6 +1001,11 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (isInputTarget(e.target)) return;
       const mod = e.ctrlKey || e.metaKey;
+      if (!mod && e.key === 'Tab') {
+        e.preventDefault();
+        setFocusMode((v) => !v);
+        return;
+      }
       if (!mod && e.code === 'Space') {
         e.preventDefault();
         setSpacePanMode(true);
@@ -1845,11 +1852,17 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
             onNotify?.(`Fotografía descargada (${result.width}×${result.height}).`, 'success');
           }
         } else {
-          // Batch Export
+          // Batch Export (cancelable cleanly between photos)
           const targets = batchTargetPhotos;
           if (targets.length === 0) return;
+          batchCancelRef.current = false;
           const files: Array<{ fileName: string; bytes: Uint8Array }> = [];
+          let wasCancelled = false;
           for (let i = 0; i < targets.length; i++) {
+            if (batchCancelRef.current) {
+              wasCancelled = true;
+              break;
+            }
             const ph = targets[i];
             setExportProgressText(`Revelando ${i + 1}/${targets.length}: ${ph.name}…`);
             setExportPct(Math.round(((i + 0.5) / targets.length) * 90));
@@ -1902,6 +1915,10 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
               fileName: `${cleanBase}${settings.suffix || ''}.${res.ext}`,
               bytes: res.bytes,
             });
+          }
+          if (wasCancelled) {
+            onNotify?.(`Exportación en lote cancelada (${files.length}/${targets.length} procesadas).`, 'info');
+            return;
           }
           setExportPct(96);
           if (window.electronAPI?.batchWriteFiles) {
@@ -1978,7 +1995,7 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
   const selectedBatchCount = photos.filter((p) => selectedBatchIds[p.id]).length;
 
   return (
-    <div className="photo-studio">
+    <div className={`photo-studio ${focusMode ? 'focus-mode' : ''}`}>
       <input
         ref={presetImportRef}
         type="file"
@@ -3492,6 +3509,8 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
                 <PhotoOpticsPanel
                   value={activeDevelop.optics}
                   disabled={!activePhoto}
+                  lensModel={activeRawMeta?.lensModel}
+                  focalLengthMm={activeRawMeta?.focalLengthMm}
                   onChange={(nextOptics) => updateField('optics', nextOptics)}
                 />
               </>
@@ -3621,6 +3640,9 @@ export const PhotoStudio: React.FC<PhotoStudioProps> = ({
         progressText={exportProgressText}
         progressPct={exportPct}
         onClose={() => setExportModalMode(null)}
+        onCancelExport={() => {
+          batchCancelRef.current = true;
+        }}
         onConfirm={(settings) => void handleRunPhotoExport(settings)}
       />
     </div>

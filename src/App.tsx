@@ -191,10 +191,15 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.8.2');
+  const [appVersion, setAppVersion] = useState<string>('3.9.0');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [premiereModalNonce, setPremiereModalNonce] = useState(0);
   const [pendingVideoDrop, setPendingVideoDrop] = useState<{ file: File; nonce: number } | null>(null);
+  const [pendingPremiereClip, setPendingPremiereClip] = useState<{
+    filePath: string;
+    playheadSec?: number;
+    nonce: number;
+  } | null>(null);
   useEffect(() => {
     if (!window.electronAPI?.getPremiereStatus) return;
     let cancelled = false;
@@ -205,9 +210,19 @@ export default function App() {
     };
     poll();
     const id = window.setInterval(poll, 3500);
+    const unsubPull = window.electronAPI?.onPremiereLivePullClip?.((payload) => {
+      if (!payload?.filePath) return;
+      setWorkspaceView('powergrade');
+      setPendingPremiereClip((prev) => ({
+        filePath: payload.filePath,
+        playheadSec: payload.playheadSec,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    });
     return () => {
       cancelled = true;
       window.clearInterval(id);
+      unsubPull?.();
     };
   }, []);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
@@ -2742,6 +2757,7 @@ export default function App() {
               onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
               openPremiereNonce={premiereModalNonce}
               pendingVideoDrop={pendingVideoDrop}
+              pendingPremiereClip={pendingPremiereClip}
               requestedCategory={studioCategoryReq}
               onEditBridgeChange={setStudioEditBridge}
               onNotify={(msg, type) => showToast({ message: msg, type: type ?? 'info' }, 3000)}

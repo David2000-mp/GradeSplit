@@ -205,6 +205,20 @@ console.log('\n=== INTENZA Color — Audit Hardening & Performance Suite (v3.8.0
       mainTs.includes("ipcMain.handle('premiere:getProjectClips'") &&
       mainTs.includes('resolveFfmpegBinary')
   );
+  const cepManifest = path.join(root, 'premiere-cep', 'com.intenza.color.bridge', 'CSXS', 'manifest.xml');
+  const cepHost = path.join(root, 'premiere-cep', 'com.intenza.color.bridge', 'jsx', 'host.jsx');
+  const cepClient = path.join(root, 'premiere-cep', 'com.intenza.color.bridge', 'client', 'main.js');
+  check(
+    'V3.9-1: Premiere CEP extension bundle, loopback bridge (127.0.0.1), FFmpeg preview proxy, Focus Mode & cancelable RAW batch wired',
+    fs.existsSync(cepManifest) &&
+      fs.existsSync(cepHost) &&
+      fs.existsSync(cepClient) &&
+      mainTs.includes("server.listen(PREMIERE_BRIDGE_PORT, '127.0.0.1')") &&
+      mainTs.includes("ipcMain.handle('premiere:installCepExtension'") &&
+      mainTs.includes("ipcMain.handle('video:buildPreviewProxy'") &&
+      pgTs.includes('handlePlayProVideoProxy') &&
+      pgTs.includes('focus-mode')
+  );
   check(
     'SEC-3: lut:readText enforces .cube allowlist & size limit; openExternal enforces repo URL allowlist',
     mainTs.includes('CUBE_FILE_RE.test(filePath)') &&

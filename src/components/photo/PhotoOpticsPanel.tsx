@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown, Disc, RotateCcw, Sparkles } from 'lucide-react';
+import { ChevronDown, Disc, RotateCcw, Sparkles, Wand2 } from 'lucide-react';
 import {
   clonePhotoOptics,
   DEFAULT_PHOTO_OPTICS,
@@ -9,12 +9,16 @@ import {
 interface PhotoOpticsPanelProps {
   value?: PhotoOpticsState;
   disabled?: boolean;
+  lensModel?: string;
+  focalLengthMm?: number;
   onChange: (next: PhotoOpticsState) => void;
 }
 
 export const PhotoOpticsPanel: React.FC<PhotoOpticsPanelProps> = ({
   value,
   disabled,
+  lensModel,
+  focalLengthMm,
   onChange,
 }) => {
   const opt = clonePhotoOptics(value);
@@ -305,6 +309,34 @@ export const PhotoOpticsPanel: React.FC<PhotoOpticsPanelProps> = ({
               onDoubleClick={() => patch({ lensVignette: 0 })}
             />
           </div>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={disabled}
+            style={{ width: '100%', marginTop: 4 }}
+            title={
+              lensModel || focalLengthMm
+                ? `Auto-corrección óptica calibrada desde EXIF: ${lensModel || ''} ${focalLengthMm ? `${Math.round(focalLengthMm)}mm` : ''}`.trim()
+                : 'Aplica compensación óptica equilibrada (viñeteo de lente + defringe suave)'
+            }
+            onClick={() => {
+              const fl = focalLengthMm && focalLengthMm > 0 ? focalLengthMm : 35;
+              const isWide = fl <= 28;
+              const isTele = fl >= 85;
+              patch({
+                lensVignette: isWide ? 28 : isTele ? 14 : 20,
+                defringeAmount: isWide ? 24 : 18,
+                caRedCyan: isWide ? -6 : -3,
+                caBlueYellow: isWide ? 4 : 2,
+              });
+            }}
+          >
+            <Wand2 size={10} />{' '}
+            {focalLengthMm && focalLengthMm > 0
+              ? `Auto Lente EXIF (${Math.round(focalLengthMm)}mm)`
+              : 'Auto Lente (Óptica)'}
+          </button>
 
           {(filmActive || lensActive) && (
             <button

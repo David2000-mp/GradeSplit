@@ -3,6 +3,7 @@ import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
+import * as http from 'http';
 import * as path from 'path';
 import { Readable } from 'stream';
 import * as zlib from 'zlib';
@@ -654,6 +655,7 @@ app.whenReady().then(() => {
 
   createWindow();
   setupGitHubAutoUpdater();
+  startPremiereCepBridgeServer();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -672,6 +674,14 @@ app.on('before-quit', () => {
   if (activeVideoExportProc) {
     try { activeVideoExportProc.kill('SIGTERM'); } catch { /* ignore */ }
     activeVideoExportProc = null;
+  }
+  if (activeProxyBuildProc) {
+    try { activeProxyBuildProc.kill('SIGTERM'); } catch { /* ignore */ }
+    activeProxyBuildProc = null;
+  }
+  if (premiereBridgeServer) {
+    try { premiereBridgeServer.close(); } catch { /* ignore */ }
+    premiereBridgeServer = null;
   }
 });
 
@@ -1115,6 +1125,12 @@ function getPremierePaths() {
     path.join(APP_ROOT_DIR, 'premiere', 'build', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
   ];
   const bundledInstaller = installerCandidates.find((p) => p && fs.existsSync(p)) ?? null;
+  const cepInstallDir = path.join(appData, 'Adobe', 'CEP', 'extensions', 'com.intenza.color.bridge');
+  const cepSourceCandidates = [
+    path.join(process.resourcesPath || '', 'premiere-cep', 'com.intenza.color.bridge'),
+    path.join(APP_ROOT_DIR, 'premiere-cep', 'com.intenza.color.bridge'),
+  ];
+  const cepSourceDir = cepSourceCandidates.find((p) => p && fs.existsSync(p)) ?? null;
   return {
     sysCreative: path.join(sysLutBase, 'Creative'),
     sysTechnical: path.join(sysLutBase, 'Technical'),
@@ -1124,7 +1140,110 @@ function getPremierePaths() {
     mediaCoreDir,
     nativeAexPath,
     bundledInstaller,
+    cepInstallDir,
+    cepSourceDir,
   };
+}
+
+// Loopback-only HTTP bridge (127.0.0.1:47891) for real-time communication with the Premiere Pro CEP panel
+const PREMIERE_BRIDGE_PORT = 47891;
+let premiereBridgeServer: http.Server | null = null;
+let premiereLiveState: {
+  lastSeenMs: number;
+  projectName: string | null;
+  projectPath: string | null;
+  sequenceName: string | null;
+  clipName: string | null;
+  clipFilePath: string | null;
+  playheadSec: number;
+} = {
+  lastSeenMs: 0,
+  projectName: null,
+  projectPath: null,
+  sequenceName: null,
+  clipName: null,
+  clipFilePath: null,
+  playheadSec: 0,
+};
+let pendingPremiereCepCommand: {
+  type: 'apply_lut';
+  lutPath: string;
+  slot: 'creative' | 'technical';
+  intensity: number;
+  name: string;
+} | null = null;
+
+function startPremiereCepBridgeServer() {
+  if (premiereBridgeServer) return;
+  const server = http.createServer((req, res) => {
+    // Strictly loopback only; allow CEP panel fetch calls
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.url === '/health' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, app: 'INTENZA Color', version: app.getVersion() }));
+      return;
+    }
+    if (req.url === '/premiere/state' && req.method === 'POST') {
+      let body = '';
+      let oversize = false;
+      req.on('data', (chunk: Buffer) => {
+        if (body.length + chunk.length > 64 * 1024) {
+          oversize = true;
+          return;
+        }
+        body += chunk.toString('utf-8');
+      });
+      req.on('end', () => {
+        if (oversize) {
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.end('{"ok":false}');
+          return;
+        }
+        try {
+          const data = stripDangerousJsonKeys(JSON.parse(body || '{}')) as Record<string, unknown>;
+          const clipFp = typeof data.clipFilePath === 'string' && isSafeLocalPath(data.clipFilePath) ? data.clipFilePath : null;
+          premiereLiveState = {
+            lastSeenMs: Date.now(),
+            projectName: typeof data.projectName === 'string' && data.projectName ? data.projectName : null,
+            projectPath: typeof data.projectPath === 'string' && data.projectPath ? data.projectPath : null,
+            sequenceName: typeof data.sequenceName === 'string' && data.sequenceName ? data.sequenceName : null,
+            clipName: typeof data.clipName === 'string' && data.clipName ? data.clipName : null,
+            clipFilePath: clipFp,
+            playheadSec: typeof data.playheadSec === 'number' && Number.isFinite(data.playheadSec) ? Math.max(0, data.playheadSec) : 0,
+          };
+          if (data.forcePull && clipFp && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('premiere:livePullClip', {
+              filePath: clipFp,
+              clipName: premiereLiveState.clipName || path.basename(clipFp),
+              playheadSec: premiereLiveState.playheadSec,
+            });
+          }
+          const cmd = pendingPremiereCepCommand;
+          pendingPremiereCepCommand = null;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, command: cmd }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end('{"ok":false}');
+        }
+      });
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end('{"ok":false}');
+  });
+  server.on('error', () => {
+    // Non-fatal if port already occupied
+  });
+  server.listen(PREMIERE_BRIDGE_PORT, '127.0.0.1');
+  premiereBridgeServer = server;
 }
 
 let premierePollInFlight: Promise<{
@@ -1188,11 +1307,13 @@ ipcMain.handle('premiere:getStatus', async () => {
   const usrCreativeExists = fs.existsSync(p.usrCreative);
   const usrTechnicalExists = fs.existsSync(p.usrTechnical);
   const adobeBaseExists = fs.existsSync(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Adobe'));
+  const cepInstalled = fs.existsSync(path.join(p.cepInstallDir, 'CSXS', 'manifest.xml'));
+  const cepConnected = Date.now() - premiereLiveState.lastSeenMs < 6000;
   return {
     premiereInstalled: proc.running || mediaCoreExists || sysCreativeExists || usrCreativeExists || adobeBaseExists,
-    premiereRunning: proc.running,
-    activeProjectName: proc.projectName,
-    activeProjectPath: proc.projectPath,
+    premiereRunning: proc.running || cepConnected,
+    activeProjectName: (cepConnected && premiereLiveState.projectName) || proc.projectName,
+    activeProjectPath: (cepConnected && premiereLiveState.projectPath) || proc.projectPath,
     creativeLutDir: usrCreativeExists ? p.usrCreative : sysCreativeExists ? p.sysCreative : null,
     technicalLutDir: usrTechnicalExists ? p.usrTechnical : sysTechnicalExists ? p.sysTechnical : null,
     userCreativeLutDir: p.usrCreative,
@@ -1202,12 +1323,18 @@ ipcMain.handle('premiere:getStatus', async () => {
     nativePluginInstalled: fs.existsSync(p.nativeAexPath),
     nativePluginPath: fs.existsSync(p.nativeAexPath) ? p.nativeAexPath : null,
     nativeInstallerAvailable: Boolean(p.bundledInstaller),
+    cepInstalled,
+    cepConnected,
+    liveSequenceName: cepConnected ? premiereLiveState.sequenceName : null,
+    liveClipName: cepConnected ? premiereLiveState.clipName : null,
+    liveClipFilePath: cepConnected ? premiereLiveState.clipFilePath : null,
+    livePlayheadSec: cepConnected ? premiereLiveState.playheadSec : null,
   };
 });
 
 ipcMain.handle(
   'premiere:installLutToLumetri',
-  async (_event, options: { slot: 'creative' | 'technical'; fileName: string; content: string }) => {
+  async (_event, options: { slot: 'creative' | 'technical'; fileName: string; content: string; intensity?: number }) => {
     const p = getPremierePaths();
     const rawBase = (options.fileName || 'INTENZA_Look.cube')
       .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
@@ -1245,11 +1372,62 @@ ipcMain.handle(
       } catch {
         // non-fatal clipboard copy
       }
-      return { ok: true, filePath: primaryWritten };
+      const cepLive = Date.now() - premiereLiveState.lastSeenMs < 6000;
+      if (cepLive) {
+        pendingPremiereCepCommand = {
+          type: 'apply_lut',
+          lutPath: primaryWritten,
+          slot: options.slot === 'technical' ? 'technical' : 'creative',
+          intensity: typeof options.intensity === 'number' && Number.isFinite(options.intensity) ? options.intensity : 100,
+          name: prefixedBase,
+        };
+      }
+      return { ok: true, filePath: primaryWritten, appliedLiveViaCep: cepLive };
     }
     return { ok: false, error: 'No se pudo escribir la LUT en las carpetas de Adobe Lumetri.' };
   }
 );
+
+ipcMain.handle('premiere:installCepExtension', async () => {
+  const p = getPremierePaths();
+  if (!p.cepSourceDir || !fs.existsSync(p.cepSourceDir)) {
+    return { ok: false, error: 'No se encontraron los archivos de la extensión CEP en esta instalación.' };
+  }
+  try {
+    fs.mkdirSync(path.dirname(p.cepInstallDir), { recursive: true });
+    fs.cpSync(p.cepSourceDir, p.cepInstallDir, { recursive: true, force: true });
+
+    // Enable Adobe CSXS PlayerDebugMode in HKCU (user-level, zero UAC) so Premiere loads the panel cleanly
+    if (process.platform === 'win32') {
+      const csxsVersions = ['CSXS.10', 'CSXS.11', 'CSXS.12', 'CSXS.13', 'CSXS.14', 'CSXS.15', 'CSXS.16'];
+      await Promise.all(
+        csxsVersions.map(
+          (ver) =>
+            new Promise<void>((resolve) => {
+              execFile(
+                'reg.exe',
+                ['add', `HKCU\\Software\\Adobe\\${ver}`, '/v', 'PlayerDebugMode', '/t', 'REG_SZ', '/d', '1', '/f'],
+                { windowsHide: true, timeout: 4000 },
+                () => resolve()
+              );
+            })
+        )
+      );
+    }
+
+    return {
+      ok: true,
+      installDir: p.cepInstallDir,
+      message:
+        'Extensión "INTENZA Color" instalada en Adobe Premiere Pro. Reinicia Premiere una vez y ábrela en Ventana → Extensiones → INTENZA Color.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo instalar la extensión CEP.',
+    };
+  }
+});
 
 ipcMain.handle(
   'premiere:exportPreset',
@@ -2308,6 +2486,103 @@ ipcMain.handle(
 
 // Stage 3: Export graded Rec.709 video directly via FFmpeg using the exact 65^3 tetrahedral .cube LUT
 let activeVideoExportProc: ReturnType<typeof spawn> | null = null;
+let activeProxyBuildProc: ReturnType<typeof spawn> | null = null;
+
+// Fast cached 8-bit H.264 preview proxy for smooth 30/60 FPS playback of 10-bit / ProRes / C-Log3 / XAVC clips!
+ipcMain.handle('video:buildPreviewProxy', async (_event, filePath: string) => {
+  if (!isSafeLocalPath(filePath) || !VIDEO_MEDIA_RE.test(filePath) || !fs.existsSync(filePath)) {
+    return { ok: false, error: 'Archivo de video no encontrado.' };
+  }
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return { ok: false, error: 'Ruta de video no válida.' };
+
+    const proxyDir = path.join(app.getPath('temp'), 'intenza_video_proxies');
+    fs.mkdirSync(proxyDir, { recursive: true });
+    const hash = crypto
+      .createHash('sha1')
+      .update(`${filePath}|${stat.size}|${Math.round(stat.mtimeMs)}`)
+      .digest('hex')
+      .slice(0, 16);
+    const proxyPath = path.join(proxyDir, `proxy_${hash}.mp4`);
+
+    if (fs.existsSync(proxyPath) && fs.statSync(proxyPath).size > 2048) {
+      return {
+        ok: true,
+        proxyPath,
+        mediaUrl: `gradesplit-media://local?path=${encodeURIComponent(proxyPath)}`,
+        cached: true,
+      };
+    }
+
+    if (activeProxyBuildProc) {
+      try { activeProxyBuildProc.kill('SIGTERM'); } catch { /* ignore */ }
+      activeProxyBuildProc = null;
+    }
+
+    let colorMeta = videoColorMetaCache.get(filePath);
+    if (!colorMeta) {
+      await probeVideoWithFfprobe(filePath);
+      colorMeta = videoColorMetaCache.get(filePath) ?? { inMatrix: 'bt709' };
+    }
+    const rangeClause = colorMeta.inRange ? `:in_range=${colorMeta.inRange}` : '';
+    const tmpProxy = `${proxyPath}.part.mp4`;
+    const args = [
+      '-y',
+      '-i', filePath,
+      '-vf', `scale='min(1280,iw)':-2:flags=fast_bilinear:in_color_matrix=${colorMeta.inMatrix}:out_color_matrix=bt709${rangeClause}:out_range=tv,format=yuv420p`,
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-crf', '23',
+      '-g', '24',
+      '-an',
+      '-movflags', '+faststart',
+      tmpProxy,
+    ];
+
+    return await new Promise((resolve) => {
+      const proc = spawn(resolveFfmpegBinary('ffmpeg'), args, { windowsHide: true });
+      activeProxyBuildProc = proc;
+      let settled = false;
+      const done = (res: { ok: boolean; proxyPath?: string; mediaUrl?: string; cached?: boolean; error?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (activeProxyBuildProc === proc) activeProxyBuildProc = null;
+        resolve(res);
+      };
+      const timer = setTimeout(() => {
+        try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+        try { if (fs.existsSync(tmpProxy)) fs.unlinkSync(tmpProxy); } catch { /* ignore */ }
+        done({ ok: false, error: 'El proxy excedió el tiempo de generación.' });
+      }, 60000);
+
+      proc.on('error', () => {
+        done({ ok: false, error: 'FFmpeg no disponible para generar proxy de reproducción.' });
+      });
+      proc.on('close', (code) => {
+        if (code === 0 && fs.existsSync(tmpProxy) && fs.statSync(tmpProxy).size > 1024) {
+          try {
+            fs.renameSync(tmpProxy, proxyPath);
+            done({
+              ok: true,
+              proxyPath,
+              mediaUrl: `gradesplit-media://local?path=${encodeURIComponent(proxyPath)}`,
+              cached: false,
+            });
+            return;
+          } catch {
+            // fallback
+          }
+        }
+        try { if (fs.existsSync(tmpProxy)) fs.unlinkSync(tmpProxy); } catch { /* ignore */ }
+        done({ ok: false, error: 'No se pudo generar el proxy de reproducción.' });
+      });
+    });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Error creando proxy.' };
+  }
+});
 
 function escapeFfmpegFilterPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");

@@ -2695,13 +2695,45 @@ input[type='range']::-webkit-slider-thumb:hover {
 .pg-studio {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(236px, 288px) minmax(0, 1fr) minmax(242px, 268px);
+  grid-template-columns: var(--pg-left-w, minmax(236px, 288px)) minmax(0, 1fr) var(--pg-right-w, minmax(242px, 268px));
   min-width: 0;
   min-height: 0;
   width: 100%;
   max-width: 100%;
   background: var(--bg-canvas);
   overflow: hidden;
+  position: relative;
+}
+
+.pg-studio.focus-mode {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pg-studio.focus-mode .pg-left,
+.pg-studio.focus-mode .pg-right,
+.pg-studio.focus-mode .pg-col-resizer {
+  display: none;
+}
+
+.pg-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 25;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.pg-col-resizer:hover,
+.pg-col-resizer.dragging {
+  background: rgba(246, 196, 0, 0.35);
+}
+
+.photo-studio.focus-mode .ps-left,
+.photo-studio.focus-mode .ps-right {
+  display: none;
 }
 
 .pg-studio-empty {

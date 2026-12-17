@@ -17,6 +17,7 @@ interface PhotoExportModalProps {
   progressText: string;
   progressPct: number;
   onClose: () => void;
+  onCancelExport?: () => void;
   onConfirm: (settings: PhotoExportSettings) => void;
 }
 
@@ -30,6 +31,7 @@ export const PhotoExportModal: React.FC<PhotoExportModalProps> = ({
   progressText,
   progressPct,
   onClose,
+  onCancelExport,
   onConfirm,
 }) => {
   const [format, setFormat] = useState<PhotoExportFormat>(DEFAULT_PHOTO_EXPORT_SETTINGS.format);
@@ -208,9 +210,20 @@ export const PhotoExportModal: React.FC<PhotoExportModalProps> = ({
         </div>
 
         <div className="intenza-modal-footer">
-          <button type="button" className="btn btn-sm" disabled={exporting} onClick={onClose}>
-            Cancelar
-          </button>
+          {exporting && mode === 'batch' && onCancelExport ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ borderColor: 'rgba(239, 68, 68, 0.5)', color: '#fca5a5' }}
+              onClick={onCancelExport}
+            >
+              Detener lote
+            </button>
+          ) : (
+            <button type="button" className="btn btn-sm" disabled={exporting} onClick={onClose}>
+              Cancelar
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-primary btn-sm"

@@ -86,6 +86,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openVideoByPath: (filePath: string) => ipcRenderer.invoke('video:openByPath', filePath),
   extractVideoFrameFfmpeg: (options: { filePath: string; timeSec: number; maxWidth?: number }) =>
     ipcRenderer.invoke('video:extractFrameFfmpeg', options),
+  buildVideoPreviewProxy: (filePath: string) => ipcRenderer.invoke('video:buildPreviewProxy', filePath),
   probeVideoFfmpeg: (filePath: string) => ipcRenderer.invoke('video:probeFfmpeg', filePath),
   exportGradedVideoFfmpeg: (options: {
     sourcePath: string;
@@ -126,8 +127,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getPremiereStatus: () => ipcRenderer.invoke('premiere:getStatus'),
   getPremiereProjectClips: () => ipcRenderer.invoke('premiere:getProjectClips'),
   readPremierePrprojClips: (prprojPath: string) => ipcRenderer.invoke('premiere:readPrprojClips', prprojPath),
-  installLutToPremiereLumetri: (options: { slot: 'creative' | 'technical'; fileName: string; content: string }) =>
-    ipcRenderer.invoke('premiere:installLutToLumetri', options),
+  installPremiereCepExtension: () => ipcRenderer.invoke('premiere:installCepExtension'),
+  onPremiereLivePullClip: (
+    callback: (payload: { filePath: string; clipName: string; playheadSec: number }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { filePath: string; clipName: string; playheadSec: number }
+    ) => callback(payload);
+    ipcRenderer.on('premiere:livePullClip', listener);
+    return () => ipcRenderer.removeListener('premiere:livePullClip', listener);
+  },
+  installLutToPremiereLumetri: (options: {
+    slot: 'creative' | 'technical';
+    fileName: string;
+    content: string;
+    intensity?: number;
+  }) => ipcRenderer.invoke('premiere:installLutToLumetri', options),
   exportPremierePreset: (options: { defaultName: string; xmlContent: string }) =>
     ipcRenderer.invoke('premiere:exportPreset', options),
   openPremierePluginInstaller: () => ipcRenderer.invoke('premiere:openPluginInstaller'),

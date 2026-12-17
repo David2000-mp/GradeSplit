@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>INTENZA Color</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #141416;
+      color: #e6e4df;
+      padding: 12px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    .hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .brand { font-weight: 700; letter-spacing: 0.04em; color: #f6c400; font-size: 13px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+      border-radius: 99px; font-size: 10.5px; background: #222328; border: 1px solid #34363f;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
+    .pill.ok .dot { background: #36d37c; box-shadow: 0 0 6px #36d37c; }
+    .card {
+      background: #1c1d21; border: 1px solid #2b2d34; border-radius: 8px;
+      padding: 10px; margin-bottom: 10px;
+    }
+    .lbl { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #9094a0; margin-bottom: 4px; }
+    .val { font-size: 12px; font-weight: 600; color: #f2f0eb; word-break: break-word; }
+    .sub { font-size: 10.5px; color: #9b9fa9; margin-top: 2px; word-break: break-all; }
+    .btn {
+      width: 100%; border: 1px solid #383b45; background: #262830; color: #f1efe9;
+      border-radius: 7px; padding: 8px 10px; font-size: 11.5px; font-weight: 600;
+      cursor: pointer; margin-bottom: 7px; transition: background 0.15s;
+    }
+    .btn:hover { background: #31343f; }
+    .btn.primary { background: #f6c400; border-color: #f6c400; color: #121214; }
+    .btn.primary:hover { background: #ffd226; }
+    .log {
+      font-size: 10.5px; color: #a7f3c0; background: rgba(54,211,124,0.08);
+      border: 1px solid rgba(54,211,124,0.22); border-radius: 6px; padding: 7px 8px;
+      min-height: 32px;
+    }
+    .log.err { color: #fca5a5; background: rgba(239,68,68,0.08); border-color: rgba(239,68,68,0.25); }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <span class="brand">INTENZA COLOR</span>
+    <span id="connPill" class="pill"><span class="dot"></span><span id="connText">Buscando app…</span></span>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Clip activo en Timeline</div>
+    <div id="clipName" class="val">Ningún clip detectado</div>
+    <div id="clipPath" class="sub">Coloca el cabezal sobre un clip o selecciónalo.</div>
+  </div>
+
+  <button id="btnSendClip" class="btn primary">Enviar clip a INTENZA Color</button>
+  <button id="btnApplyLast" class="btn">Re-aplicar última LUT recibida</button>
+
+  <div id="statusLog" class="log">Esperando conexión con INTENZA Color (127.0.0.1:47891)…</div>
+
+  <script src="./CSInterface.js"></script>
+  <script src="./main.js"></script>
+</body>
+</html>
