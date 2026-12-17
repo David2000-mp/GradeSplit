@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
-import { execFile, spawn } from 'child_process';
+import { execFile, execFileSync, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
@@ -989,6 +989,143 @@ ipcMain.handle('ofx:launchInstaller', async () => {
   return { ok: true, installerPath };
 });
 
+// ---------------------------------------------------------------------------
+// Stage G: Adobe Premiere Pro Bridge (Nivel 1 Lumetri LUT/.prfpset + Nivel 2 .aex MediaCore)
+// ---------------------------------------------------------------------------
+function getPremierePaths() {
+  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const appData = app.getPath('appData');
+  const sysLutBase = path.join(progFiles, 'Adobe', 'Common', 'LUTs');
+  const usrLutBase = path.join(appData, 'Adobe', 'Common', 'LUTs');
+  const mediaCoreDir = path.join(progFiles, 'Adobe', 'Common', 'Plug-ins', '7.0', 'MediaCore');
+  const nativeAexPath = path.join(mediaCoreDir, 'GradeSplitFilm.aex');
+  const installerCandidates = [
+    path.join(process.resourcesPath || '', 'premiere_installer', 'GradeSplitFilm-Premiere-1.1.0-Setup.exe'),
+    path.join(APP_ROOT_DIR, 'premiere', 'build', 'GradeSplitFilm-Premiere-1.1.0-Setup.exe'),
+  ];
+  const bundledInstaller = installerCandidates.find((p) => p && fs.existsSync(p)) ?? null;
+  return {
+    sysCreative: path.join(sysLutBase, 'Creative'),
+    sysTechnical: path.join(sysLutBase, 'Technical'),
+    usrCreative: path.join(usrLutBase, 'Creative'),
+    usrTechnical: path.join(usrLutBase, 'Technical'),
+    mediaCoreDir,
+    nativeAexPath,
+    bundledInstaller,
+  };
+}
+
+function isPremiereProcessRunning(): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq Adobe Premiere Pro.exe', '/NH'], {
+      encoding: 'utf-8',
+      timeout: 1500,
+      windowsHide: true,
+    });
+    return out.toLowerCase().includes('adobe premiere pro.exe');
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle('premiere:getStatus', async () => {
+  const p = getPremierePaths();
+  const mediaCoreExists = fs.existsSync(p.mediaCoreDir);
+  const sysCreativeExists = fs.existsSync(p.sysCreative);
+  const sysTechnicalExists = fs.existsSync(p.sysTechnical);
+  const adobeBaseExists = fs.existsSync(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Adobe'));
+  return {
+    premiereInstalled: mediaCoreExists || sysCreativeExists || adobeBaseExists,
+    premiereRunning: isPremiereProcessRunning(),
+    creativeLutDir: sysCreativeExists ? p.sysCreative : null,
+    technicalLutDir: sysTechnicalExists ? p.sysTechnical : null,
+    userCreativeLutDir: p.usrCreative,
+    userTechnicalLutDir: p.usrTechnical,
+    mediaCorePluginDir: p.mediaCoreDir,
+    mediaCoreExists,
+    nativePluginInstalled: fs.existsSync(p.nativeAexPath),
+    nativePluginPath: fs.existsSync(p.nativeAexPath) ? p.nativeAexPath : null,
+    nativeInstallerAvailable: Boolean(p.bundledInstaller),
+  };
+});
+
+ipcMain.handle(
+  'premiere:installLutToLumetri',
+  async (_event, options: { slot: 'creative' | 'technical'; fileName: string; content: string }) => {
+    const p = getPremierePaths();
+    const safeFile =
+      (options.fileName || 'INTENZA_Look.cube').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').replace(/\.cube$/i, '') +
+      '.cube';
+    const sysBase = options.slot === 'technical' ? p.sysTechnical : p.sysCreative;
+    const usrBase = options.slot === 'technical' ? p.usrTechnical : p.usrCreative;
+
+    // Prefer user Adobe Common LUTs (no admin UAC needed and read automatically by Premiere Lumetri!)
+    // Try system folder first only if it already exists and is writable; otherwise write to user Adobe Common LUTs.
+    const targets = fs.existsSync(sysBase)
+      ? [path.join(sysBase, 'INTENZA'), path.join(usrBase, 'INTENZA')]
+      : [path.join(usrBase, 'INTENZA')];
+
+    for (const dir of targets) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const fullPath = path.join(dir, safeFile);
+        fs.writeFileSync(fullPath, options.content, 'utf-8');
+        return { ok: true, filePath: fullPath };
+      } catch {
+        // Fall back to user-writable %APPDATA%\Adobe\Common\LUTs\...
+      }
+    }
+    return { ok: false, error: 'No se pudo escribir la LUT en las carpetas de Adobe Lumetri.' };
+  }
+);
+
+ipcMain.handle(
+  'premiere:exportPreset',
+  async (_event, options: { defaultName: string; xmlContent: string }) => {
+    const safeName = (options.defaultName || 'INTENZA_Look.prfpset').replace(/\.prfpset$/i, '') + '.prfpset';
+    const adobeDocs = path.join(app.getPath('documents'), 'Adobe', 'Premiere Pro');
+    const baseDir = fs.existsSync(adobeDocs) ? adobeDocs : app.getPath('documents');
+    const res = await dialog.showSaveDialog({
+      title: 'Exportar Preset de Lumetri para Adobe Premiere Pro (.prfpset)',
+      defaultPath: path.join(baseDir, safeName),
+      filters: [{ name: 'Adobe Premiere Pro Preset (*.prfpset)', extensions: ['prfpset'] }],
+    });
+    if (res.canceled || !res.filePath) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      fs.writeFileSync(res.filePath, options.xmlContent, 'utf-8');
+      return { ok: true, canceled: false, filePath: res.filePath };
+    } catch (err) {
+      return {
+        ok: false,
+        canceled: false,
+        error: err instanceof Error ? err.message : 'No se pudo guardar el archivo .prfpset.',
+      };
+    }
+  }
+);
+
+ipcMain.handle('premiere:openPluginInstaller', async () => {
+  const p = getPremierePaths();
+  if (p.bundledInstaller && fs.existsSync(p.bundledInstaller)) {
+    const errMsg = await shell.openPath(p.bundledInstaller);
+    if (errMsg) return { ok: false, error: errMsg };
+    return { ok: true, message: 'Iniciado instalador de GradeSplitFilm.aex para Premiere Pro.' };
+  }
+  const readmePath = path.join(APP_ROOT_DIR, 'premiere', 'README.md');
+  if (fs.existsSync(readmePath)) {
+    await shell.openPath(readmePath);
+    return { ok: true, message: 'Abierta guía premiere/README.md para compilar GradeSplitFilm.aex con el Adobe SDK.' };
+  }
+  if (fs.existsSync(p.mediaCoreDir)) {
+    await shell.openPath(p.mediaCoreDir);
+    return { ok: true, message: 'Abierta carpeta Adobe MediaCore Plug-ins.' };
+  }
+  return { ok: false, error: 'No se encontró el instalador de Premiere ni la carpeta MediaCore.' };
+});
+
 // Copy PNG image directly to Windows clipboard (Ctrl + C)
 ipcMain.handle('clipboard:writePng', async (_event, bytes: Uint8Array) => {
   try {
@@ -1307,6 +1444,13 @@ ipcMain.handle('lut:scanLibrary', async (_event, extraDirs?: string[]) => {
   const appDataLut = path.join(app.getPath('appData'), 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT');
   if (appDataLut && appDataLut !== davinciRoot && fs.existsSync(appDataLut)) {
     roots.push({ dir: appDataLut, isDaVinciRoot: true });
+  }
+  // Stage G: Also discover Adobe Premiere Pro / Lumetri Common LUTs (System & User)
+  const prPaths = getPremierePaths();
+  for (const adobeDir of [prPaths.sysCreative, prPaths.sysTechnical, prPaths.usrCreative, prPaths.usrTechnical]) {
+    if (adobeDir && fs.existsSync(adobeDir) && !roots.some((r) => r.dir.toLowerCase() === adobeDir.toLowerCase())) {
+      roots.push({ dir: adobeDir, isDaVinciRoot: false });
+    }
   }
   if (Array.isArray(extraDirs)) {
     for (const d of extraDirs) {

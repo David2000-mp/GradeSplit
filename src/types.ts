@@ -558,6 +558,29 @@ export interface ElectronAPI {
     activeVersion?: string;
     error?: string | null;
   }>;
+  getPremiereStatus?: () => Promise<{
+    premiereInstalled: boolean;
+    premiereRunning: boolean;
+    creativeLutDir: string | null;
+    technicalLutDir: string | null;
+    userCreativeLutDir: string;
+    userTechnicalLutDir: string;
+    mediaCorePluginDir: string;
+    mediaCoreExists: boolean;
+    nativePluginInstalled: boolean;
+    nativePluginPath: string | null;
+    nativeInstallerAvailable: boolean;
+  }>;
+  installLutToPremiereLumetri?: (options: {
+    slot: 'creative' | 'technical';
+    fileName: string;
+    content: string;
+  }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  exportPremierePreset?: (options: {
+    defaultName: string;
+    xmlContent: string;
+  }) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
+  openPremierePluginInstaller?: () => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
 /** One clip of the Resolve timeline, as read by the bridge (frame = graded, as Resolve renders it). */
