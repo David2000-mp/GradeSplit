@@ -79,13 +79,13 @@ if(EXISTS "${AE_HEADERS}/AE_Effect.h")
     )
   endif()
 
-  add_library(GradeSplitFilmPremiere SHARED ${AEX_SOURCES})
-  set_target_properties(GradeSplitFilmPremiere PROPERTIES
-      OUTPUT_NAME "GradeSplitFilm"
+  add_library(IntenzaColorPremiere SHARED ${AEX_SOURCES})
+  set_target_properties(IntenzaColorPremiere PROPERTIES
+      OUTPUT_NAME "IntenzaColor"
       PREFIX ""
       SUFFIX ".aex"
   )
-  target_include_directories(GradeSplitFilmPremiere PRIVATE
+  target_include_directories(IntenzaColorPremiere PRIVATE
       "${GSF_CORE_INC}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src"
       "${AE_HEADERS}"
@@ -93,15 +93,15 @@ if(EXISTS "${AE_HEADERS}/AE_Effect.h")
       "${AE_HEADERS}/Win"
       "${ADOBE_AE_SDK_ROOT}/Examples/Util"
   )
-  target_compile_definitions(GradeSplitFilmPremiere PRIVATE
+  target_compile_definitions(IntenzaColorPremiere PRIVATE
       NOMINMAX
       WIN32_LEAN_AND_MEAN
       _CRT_SECURE_NO_WARNINGS
       MSWindows=1
   )
   if(GSF_CUDA_ENABLED)
-    target_compile_definitions(GradeSplitFilmPremiere PRIVATE GSF_HAS_CUDA=1)
-    target_link_libraries(GradeSplitFilmPremiere PRIVATE CUDA::cudart_static)
+    target_compile_definitions(IntenzaColorPremiere PRIVATE GSF_HAS_CUDA=1)
+    target_link_libraries(IntenzaColorPremiere PRIVATE CUDA::cudart_static)
   endif()
 else()
   message(STATUS "[GradeSplitFilm-Premiere] Adobe SDK not found (set ADOBE_AE_SDK_ROOT or place SDK in premiere/sdk/) — built native BGRA/CUDA test suite only. See premiere/README.md.")

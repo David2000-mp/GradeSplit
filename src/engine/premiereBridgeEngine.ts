@@ -13,6 +13,8 @@ export type PremiereLutSlot = 'creative' | 'technical';
 export interface PremiereEnvironmentStatus {
   premiereInstalled: boolean;
   premiereRunning: boolean;
+  activeProjectName?: string | null;
+  activeProjectPath?: string | null;
   creativeLutDir: string | null;
   technicalLutDir: string | null;
   userCreativeLutDir: string;

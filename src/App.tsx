@@ -4,6 +4,8 @@ import { useSceneProfilesReady } from './components/useSceneProfilesReady';
 import { usePrintFilmLut } from './components/usePrintFilmLut';
 import { VisorLightMatchBox } from './components/VisorLightMatchBox';
 import { ResolveIndicator } from './components/ResolveIndicator';
+import { PremiereIndicator } from './components/PremiereIndicator';
+import type { PremiereEnvironmentStatus } from './engine/premiereBridgeEngine';
 import { IntenzaMark } from './components/IntenzaMark';
 import { AppMenuBar, AppMenuGroup } from './components/AppMenuBar';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -188,7 +190,24 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.7.0');
+  const [appVersion, setAppVersion] = useState<string>('3.7.1');
+  const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
+  const [premiereModalNonce, setPremiereModalNonce] = useState(0);
+  useEffect(() => {
+    if (!window.electronAPI?.getPremiereStatus) return;
+    let cancelled = false;
+    const poll = () => {
+      void window.electronAPI?.getPremiereStatus?.().then((st) => {
+        if (!cancelled && st) setPremiereStatus(st);
+      });
+    };
+    poll();
+    const id = window.setInterval(poll, 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
   const [showShortcutsModal, setShowShortcutsModal] = useState<boolean>(false);
   const [studioCategoryReq, setStudioCategoryReq] = useState<{ tab: PowerGradeToolCategory; nonce: number } | null>(null);
   const [studioEditBridge, setStudioEditBridge] = useState<StudioEditBridge | null>(null);
@@ -2603,6 +2622,13 @@ export default function App() {
         {/* Right: Match %, Export, Cinema Mode, Inspector Toggle */}
         <div className="topbar-right">
           <ResolveIndicator status={resolveStatus} follow={followResolve} onToggleFollow={() => setFollowResolve((v) => !v)} />
+          <PremiereIndicator
+            status={premiereStatus}
+            onClick={() => {
+              setWorkspaceView('powergrade');
+              setPremiereModalNonce((n) => n + 1);
+            }}
+          />
           {similarityReport && workspaceView === 'viewer' && !(showRightPanel && inspectorTab === 'match') && (
             <button
               className="match-pill-btn"
@@ -2703,6 +2729,7 @@ export default function App() {
               onDropFilesAsRef={(files) => handleLoadFilesForSlot('ref', files)}
               onExportPowerGrade={handleExportPowerGrade}
               onSaveMasterCubeOnly={handleSavePowerGradeMasterCube}
+              openPremiereNonce={premiereModalNonce}
               requestedCategory={studioCategoryReq}
               onEditBridgeChange={setStudioEditBridge}
               onNotify={(msg, type) => showToast({ message: msg, type: type ?? 'info' }, 3000)}

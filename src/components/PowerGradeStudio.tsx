@@ -213,6 +213,7 @@ interface PowerGradeStudioProps {
     directToDaVinci: boolean;
   }) => void;
   requestedCategory?: { tab: PowerGradeToolCategory; nonce: number } | null;
+  openPremiereNonce?: number;
   onEditBridgeChange?: (bridge: StudioEditBridge | null) => void;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
@@ -402,6 +403,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   onExportPowerGrade,
   onSaveMasterCubeOnly,
   requestedCategory,
+  openPremiereNonce,
   onEditBridgeChange,
   onNotify,
 }) => {
@@ -480,6 +482,11 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [showSavePgModal, setShowSavePgModal] = useState(false);
   const [saveDirectToDaVinci, setSaveDirectToDaVinci] = useState(true);
   const [showPremiereModal, setShowPremiereModal] = useState(false);
+  useEffect(() => {
+    if (openPremiereNonce && openPremiereNonce > 0) {
+      setShowPremiereModal(true);
+    }
+  }, [openPremiereNonce]);
   const [nameTouched, setNameTouched] = useState(false);
   const [sourceMode, setSourceMode] = useState<PowerGradeSourceMode>(
     initialRefStill ? 'reference' : 'lut-pack'

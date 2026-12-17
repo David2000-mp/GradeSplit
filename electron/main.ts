@@ -998,10 +998,14 @@ function getPremierePaths() {
   const sysLutBase = path.join(progFiles, 'Adobe', 'Common', 'LUTs');
   const usrLutBase = path.join(appData, 'Adobe', 'Common', 'LUTs');
   const mediaCoreDir = path.join(progFiles, 'Adobe', 'Common', 'Plug-ins', '7.0', 'MediaCore');
-  const nativeAexPath = path.join(mediaCoreDir, 'GradeSplitFilm.aex');
+  const nativeAexCandidates = [
+    path.join(mediaCoreDir, 'IntenzaColor.aex'),
+    path.join(mediaCoreDir, 'GradeSplitFilm.aex'),
+  ];
+  const nativeAexPath = nativeAexCandidates.find((p) => fs.existsSync(p)) ?? nativeAexCandidates[0];
   const installerCandidates = [
-    path.join(process.resourcesPath || '', 'premiere_installer', 'GradeSplitFilm-Premiere-1.1.0-Setup.exe'),
-    path.join(APP_ROOT_DIR, 'premiere', 'build', 'GradeSplitFilm-Premiere-1.1.0-Setup.exe'),
+    path.join(process.resourcesPath || '', 'premiere_installer', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
+    path.join(APP_ROOT_DIR, 'premiere', 'build', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
   ];
   const bundledInstaller = installerCandidates.find((p) => p && fs.existsSync(p)) ?? null;
   return {
@@ -1015,29 +1019,59 @@ function getPremierePaths() {
   };
 }
 
-function isPremiereProcessRunning(): boolean {
-  if (process.platform !== 'win32') return false;
+function getRunningPremiereInfo(): {
+  running: boolean;
+  projectName: string | null;
+  projectPath: string | null;
+} {
+  if (process.platform !== 'win32') return { running: false, projectName: null, projectPath: null };
   try {
-    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq Adobe Premiere Pro.exe', '/NH'], {
-      encoding: 'utf-8',
-      timeout: 1500,
-      windowsHide: true,
-    });
-    return out.toLowerCase().includes('adobe premiere pro.exe');
+    const out = execFileSync(
+      'tasklist',
+      ['/V', '/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq Adobe Premiere Pro.exe'],
+      { encoding: 'utf-8', timeout: 1800, windowsHide: true }
+    );
+    const lines = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.toLowerCase().includes('adobe premiere pro.exe'));
+    if (lines.length === 0) return { running: false, projectName: null, projectPath: null };
+
+    // CSV last field is Window Title, e.g. "Adobe Premiere - P:\...\LUISFELIPE *"
+    let projectPath: string | null = null;
+    let projectName: string | null = null;
+    for (const line of lines) {
+      const m = line.match(/"([^"]*)"\s*$/);
+      const title = m ? m[1].trim() : '';
+      if (!title || title === 'N/A' || title === 'N/D') continue;
+      const dashIdx = title.indexOf(' - ');
+      if (dashIdx >= 0) {
+        const rawProj = title.slice(dashIdx + 3).replace(/\s*\*\s*$/, '').trim();
+        if (rawProj) {
+          projectPath = rawProj;
+          projectName = path.basename(rawProj).replace(/\.prproj$/i, '') || rawProj;
+          break;
+        }
+      }
+    }
+    return { running: true, projectName, projectPath };
   } catch {
-    return false;
+    return { running: false, projectName: null, projectPath: null };
   }
 }
 
 ipcMain.handle('premiere:getStatus', async () => {
   const p = getPremierePaths();
+  const proc = getRunningPremiereInfo();
   const mediaCoreExists = fs.existsSync(p.mediaCoreDir);
   const sysCreativeExists = fs.existsSync(p.sysCreative);
   const sysTechnicalExists = fs.existsSync(p.sysTechnical);
   const adobeBaseExists = fs.existsSync(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Adobe'));
   return {
-    premiereInstalled: mediaCoreExists || sysCreativeExists || adobeBaseExists,
-    premiereRunning: isPremiereProcessRunning(),
+    premiereInstalled: proc.running || mediaCoreExists || sysCreativeExists || adobeBaseExists,
+    premiereRunning: proc.running,
+    activeProjectName: proc.projectName,
+    activeProjectPath: proc.projectPath,
     creativeLutDir: sysCreativeExists ? p.sysCreative : null,
     technicalLutDir: sysTechnicalExists ? p.sysTechnical : null,
     userCreativeLutDir: p.usrCreative,

@@ -202,12 +202,14 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
             <>
               <div className="pg-val-row">
                 <div className="pg-val-head">
-                  <span className={`pg-val-dot ${status?.premiereInstalled || status?.mediaCoreExists ? 'ok' : 'warn'}`} />
+                  <span className={`pg-val-dot ${status?.premiereRunning ? 'ok' : status?.premiereInstalled || status?.mediaCoreExists ? 'warn' : 'off'}`} />
                   <strong>
                     {status?.premiereRunning
-                      ? 'Adobe Premiere Pro detectado (en ejecución)'
+                      ? status.activeProjectName
+                        ? `Adobe Premiere Pro abierto · Proyecto: ${status.activeProjectName}`
+                        : 'Adobe Premiere Pro detectado (en ejecución)'
                       : status?.premiereInstalled || status?.mediaCoreExists
-                        ? 'Adobe MediaCore / Lumetri detectado'
+                        ? 'Adobe Premiere Pro / Lumetri detectado (cerrado)'
                         : 'Carpeta de usuario Adobe Lumetri lista'}
                   </strong>
                 </div>
@@ -216,6 +218,9 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                   {lutSlot === 'creative'
                     ? status?.creativeLutDir || status?.userCreativeLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Creative'
                     : status?.technicalLutDir || status?.userTechnicalLutDir || '%APPDATA%\\Adobe\\Common\\LUTs\\Technical'}
+                </span>
+                <span className="pg-hint-text" style={{ marginTop: 2 }}>
+                  Cómo aplicarlo en Premiere: pulsa <strong>Instalar LUT en Lumetri</strong> → en Premiere abre <strong>Color de Lumetri → Creativo → Look</strong> (o importa el <code>.prfpset</code> en el panel Efectos).
                 </span>
               </div>
 
@@ -323,8 +328,8 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
                   <span className={`pg-val-dot ${status?.nativePluginInstalled ? 'ok' : 'warn'}`} />
                   <strong>
                     {status?.nativePluginInstalled
-                      ? 'GradeSplitFilm.aex instalado en Adobe MediaCore'
-                      : 'GradeSplitFilm.aex aún no instalado en MediaCore'}
+                      ? 'IntenzaColor.aex instalado en Adobe MediaCore'
+                      : 'IntenzaColor.aex aún no instalado en MediaCore'}
                   </strong>
                 </div>
                 <span className="pg-hint-text" style={{ wordBreak: 'break-all' }}>
@@ -335,10 +340,10 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
               <div className="pg-val-row">
                 <div className="pg-val-head">
                   <Cpu size={12} style={{ color: 'var(--intenza-yellow)' }} />
-                  <strong>Motor C++17 + CUDA Mercury Playback Engine</strong>
+                  <strong>INTENZA Color Engine · C++17 + CUDA Mercury Playback Engine</strong>
                 </div>
                 <span className="pg-hint-text">
-                  Comparte el 100% del núcleo matemático (<code>core/include</code>) y kernels CUDA (<code>CudaKernels.cu</code>) con DaVinci Resolve OpenFX: 14 perfiles Film/Print, 13 CSTs Log, Halación, Bloom, Grano PCG32 y Gate Weave en 32-bit float BGRA.
+                  Comparte el 100% del motor fotoquímico/óptico CUDA de INTENZA Color: 14 perfiles Film/Print, 13 CSTs Log, Halación, Bloom, Grano PCG32 y Gate Weave en 32-bit float BGRA.
                 </span>
               </div>
 
@@ -350,7 +355,7 @@ export const PremiereExportModal: React.FC<PremiereExportModalProps> = ({
               >
                 <FolderOpen size={13} />
                 {status?.nativeInstallerAvailable
-                  ? 'Instalar GradeSplitFilm.aex en Premiere Pro'
+                  ? 'Instalar IntenzaColor.aex en Premiere Pro'
                   : 'Abrir guía de compilación SDK / carpeta MediaCore'}
               </button>
             </>
