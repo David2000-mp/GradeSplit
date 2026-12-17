@@ -190,7 +190,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('3.7.1');
+  const [appVersion, setAppVersion] = useState<string>('3.7.2');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [premiereModalNonce, setPremiereModalNonce] = useState(0);
   useEffect(() => {

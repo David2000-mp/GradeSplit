@@ -583,6 +583,8 @@ export interface ElectronAPI {
     xmlContent: string;
   }) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
   openPremierePluginInstaller?: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  /** Electron 32+ official helper to resolve native disk path from a dropped File object */
+  getPathForFile?: (file: File) => string;
 }
 
 /** One clip of the Resolve timeline, as read by the bridge (frame = graded, as Resolve renders it). */

@@ -1,6 +1,13 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   openStillDialog: (title: string) => ipcRenderer.invoke('dialog:openStill', title),
   openRefFolderDialog: (title?: string) => ipcRenderer.invoke('dialog:openImageFolder', title),
   openLogoDialog: () => ipcRenderer.invoke('dialog:openLogo'),

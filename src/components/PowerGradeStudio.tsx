@@ -2736,7 +2736,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
       );
       if (videoFile) {
         manualClipRef.current = true;
-        const nativePath = (videoFile as File & { path?: string }).path;
+        const nativePath =
+          window.electronAPI?.getPathForFile?.(videoFile) ||
+          (videoFile as File & { path?: string }).path;
         if (nativePath && window.electronAPI?.probeVideoFfmpeg) {
           const probe = await window.electronAPI.probeVideoFfmpeg(nativePath);
           const useFfmpeg = Boolean(probe.isProFormat || /\.(mxf|mkv|avi|mts)$/i.test(videoFile.name));

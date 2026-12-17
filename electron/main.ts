@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, shell } from 'electron';
-import { execFile, execFileSync, spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import { autoUpdater } from 'electron-updater';
 import * as fs from 'fs';
@@ -1019,61 +1019,74 @@ function getPremierePaths() {
   };
 }
 
-function getRunningPremiereInfo(): {
+let premierePollInFlight: Promise<{
   running: boolean;
   projectName: string | null;
   projectPath: string | null;
-} {
-  if (process.platform !== 'win32') return { running: false, projectName: null, projectPath: null };
-  try {
-    const out = execFileSync(
-      'tasklist',
-      ['/V', '/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq Adobe Premiere Pro.exe'],
-      { encoding: 'utf-8', timeout: 1800, windowsHide: true }
-    );
-    const lines = out
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.toLowerCase().includes('adobe premiere pro.exe'));
-    if (lines.length === 0) return { running: false, projectName: null, projectPath: null };
+}> | null = null;
 
-    // CSV last field is Window Title, e.g. "Adobe Premiere - P:\...\LUISFELIPE *"
-    let projectPath: string | null = null;
-    let projectName: string | null = null;
-    for (const line of lines) {
-      const m = line.match(/"([^"]*)"\s*$/);
-      const title = m ? m[1].trim() : '';
-      if (!title || title === 'N/A' || title === 'N/D') continue;
-      const dashIdx = title.indexOf(' - ');
-      if (dashIdx >= 0) {
-        const rawProj = title.slice(dashIdx + 3).replace(/\s*\*\s*$/, '').trim();
-        if (rawProj) {
-          projectPath = rawProj;
-          projectName = path.basename(rawProj).replace(/\.prproj$/i, '') || rawProj;
-          break;
+function getRunningPremiereInfoAsync(): Promise<{
+  running: boolean;
+  projectName: string | null;
+  projectPath: string | null;
+}> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({ running: false, projectName: null, projectPath: null });
+  }
+  if (premierePollInFlight) return premierePollInFlight;
+
+  premierePollInFlight = new Promise((resolve) => {
+    const psScript =
+      "$p = Get-Process | Where-Object { $_.ProcessName -like '*Premiere*' } | Select-Object -First 1 ProcessName,MainWindowTitle; if ($p) { $p | ConvertTo-Json -Compress }";
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      { encoding: 'utf-8', timeout: 4500, windowsHide: true },
+      (err, stdout) => {
+        premierePollInFlight = null;
+        if (err || !stdout || !stdout.trim()) {
+          resolve({ running: false, projectName: null, projectPath: null });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(stdout.trim()) as { ProcessName?: string; MainWindowTitle?: string };
+          const title = (parsed.MainWindowTitle || '').trim();
+          let projectPath: string | null = null;
+          let projectName: string | null = null;
+          const dashIdx = title.indexOf(' - ');
+          if (dashIdx >= 0) {
+            const rawProj = title.slice(dashIdx + 3).replace(/\s*\*\s*$/, '').trim();
+            if (rawProj) {
+              projectPath = rawProj;
+              projectName = path.basename(rawProj).replace(/\.prproj$/i, '') || rawProj;
+            }
+          }
+          resolve({ running: true, projectName, projectPath });
+        } catch {
+          resolve({ running: true, projectName: null, projectPath: null });
         }
       }
-    }
-    return { running: true, projectName, projectPath };
-  } catch {
-    return { running: false, projectName: null, projectPath: null };
-  }
+    );
+  });
+  return premierePollInFlight;
 }
 
 ipcMain.handle('premiere:getStatus', async () => {
   const p = getPremierePaths();
-  const proc = getRunningPremiereInfo();
+  const proc = await getRunningPremiereInfoAsync();
   const mediaCoreExists = fs.existsSync(p.mediaCoreDir);
   const sysCreativeExists = fs.existsSync(p.sysCreative);
   const sysTechnicalExists = fs.existsSync(p.sysTechnical);
+  const usrCreativeExists = fs.existsSync(p.usrCreative);
+  const usrTechnicalExists = fs.existsSync(p.usrTechnical);
   const adobeBaseExists = fs.existsSync(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Adobe'));
   return {
-    premiereInstalled: proc.running || mediaCoreExists || sysCreativeExists || adobeBaseExists,
+    premiereInstalled: proc.running || mediaCoreExists || sysCreativeExists || usrCreativeExists || adobeBaseExists,
     premiereRunning: proc.running,
     activeProjectName: proc.projectName,
     activeProjectPath: proc.projectPath,
-    creativeLutDir: sysCreativeExists ? p.sysCreative : null,
-    technicalLutDir: sysTechnicalExists ? p.sysTechnical : null,
+    creativeLutDir: usrCreativeExists ? p.usrCreative : sysCreativeExists ? p.sysCreative : null,
+    technicalLutDir: usrTechnicalExists ? p.usrTechnical : sysTechnicalExists ? p.sysTechnical : null,
     userCreativeLutDir: p.usrCreative,
     userTechnicalLutDir: p.usrTechnical,
     mediaCorePluginDir: p.mediaCoreDir,
@@ -1088,17 +1101,17 @@ ipcMain.handle(
   'premiere:installLutToLumetri',
   async (_event, options: { slot: 'creative' | 'technical'; fileName: string; content: string }) => {
     const p = getPremierePaths();
-    const safeFile =
-      (options.fileName || 'INTENZA_Look.cube').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').replace(/\.cube$/i, '') +
-      '.cube';
-    const sysBase = options.slot === 'technical' ? p.sysTechnical : p.sysCreative;
+    const rawBase = (options.fileName || 'INTENZA_Look.cube')
+      .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_')
+      .replace(/\.cube$/i, '');
+    const prefixedBase = /^intenza_/i.test(rawBase) ? rawBase : `INTENZA_${rawBase}`;
+    const safeFile = `${prefixedBase}.cube`;
     const usrBase = options.slot === 'technical' ? p.usrTechnical : p.usrCreative;
+    const sysBase = options.slot === 'technical' ? p.sysTechnical : p.sysCreative;
 
-    // Prefer user Adobe Common LUTs (no admin UAC needed and read automatically by Premiere Lumetri!)
-    // Try system folder first only if it already exists and is writable; otherwise write to user Adobe Common LUTs.
-    const targets = fs.existsSync(sysBase)
-      ? [path.join(sysBase, 'INTENZA'), path.join(usrBase, 'INTENZA')]
-      : [path.join(usrBase, 'INTENZA')];
+    // Premiere Pro's Lumetri dropdown reads .cube files placed DIRECTLY in Creative/ or Technical/
+    // (not nested subfolders!). Prefer user %APPDATA%\Adobe\Common\LUTs\ (always writable, zero UAC).
+    const targets = [usrBase, ...(fs.existsSync(sysBase) ? [sysBase] : [])];
 
     for (const dir of targets) {
       try {
@@ -1107,7 +1120,7 @@ ipcMain.handle(
         fs.writeFileSync(fullPath, options.content, 'utf-8');
         return { ok: true, filePath: fullPath };
       } catch {
-        // Fall back to user-writable %APPDATA%\Adobe\Common\LUTs\...
+        // try next
       }
     }
     return { ok: false, error: 'No se pudo escribir la LUT en las carpetas de Adobe Lumetri.' };
