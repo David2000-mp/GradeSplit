@@ -231,19 +231,30 @@ test('Fase A1: 20.3 MP (6000×3376) LUT-accelerated 16-bit develop throughput be
     vibrance: 18,
   });
 
-  const t0 = performance.now();
-  const res = developPhotoBuffer({
-    rgb16,
-    width,
-    height,
-    develop: dev,
-    colorSpace: 'srgb',
-    include16BitRgb: true,
-  });
-  const ms = Math.round(performance.now() - t0);
+  const LIMIT_MS = 12000;
+  const runOnce = () => {
+    const t0 = performance.now();
+    const out = developPhotoBuffer({
+      rgb16,
+      width,
+      height,
+      develop: dev,
+      colorSpace: 'srgb',
+      include16BitRgb: true,
+    });
+    return { out, ms: Math.round(performance.now() - t0) };
+  };
+  // Shared CI runners (macOS) add one-off slow runs. A fast first run passes immediately; only when it is over the
+  // limit do we take two more and judge the MEDIAN of three, so a single noisy outlier cannot fail the suite while a
+  // genuinely slow develop (median over the limit) still does.
+  const first = runOnce();
+  const res = first.out;
+  const samples = [first.ms];
+  if (first.ms >= LIMIT_MS) samples.push(runOnce().ms, runOnce().ms);
+  const ms = [...samples].sort((a, b) => a - b)[samples.length >> 1];
   assert.equal(res.rgb16?.length, n * 3);
-  assert.ok(ms < 12000, `Expected 20.3 MP single-thread Stage C (Bradford + OKLCh) develop < 12000 ms, got ${ms} ms`);
-  console.log(`    ↳ 20.3 MP (6000×3376) 16-bit single-thread develop (Bradford + OKLCh): ${ms} ms (old baseline: ~14,200 ms; ~${(ms / 6000).toFixed(1)}s on 6 Worker cores)`);
+  assert.ok(ms < LIMIT_MS, `Expected 20.3 MP single-thread Stage C (Bradford + OKLCh) develop < ${LIMIT_MS} ms (median of ${samples.length}), got ${ms} ms [${samples.join(', ')}]`);
+  console.log(`    ↳ 20.3 MP (6000×3376) 16-bit single-thread develop (Bradford + OKLCh): ${ms} ms${samples.length > 1 ? ` (median of [${samples.join(', ')}])` : ''} (old baseline: ~14,200 ms; ~${(ms / 6000).toFixed(1)}s on 6 Worker cores)`);
 });
 
 // ---------------------------------------------------------------------------
