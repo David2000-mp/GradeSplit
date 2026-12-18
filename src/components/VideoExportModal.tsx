@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Download, Film, X } from 'lucide-react';
 
 export interface VideoExportOptions {
-  codec: 'h264' | 'hevc' | 'prores_422_hq';
+  codec: 'h264' | 'hevc' | 'prores_422_hq' | 'dnxhr_hqx';
   container: 'mp4' | 'mov';
   quality: 'master' | 'high' | 'web';
   bitrateMbps?: number;
@@ -32,7 +32,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
   onCancelExport,
   onStartExport,
 }) => {
-  const [codec, setCodec] = useState<'h264' | 'hevc' | 'prores_422_hq'>('h264');
+  const [codec, setCodec] = useState<'h264' | 'hevc' | 'prores_422_hq' | 'dnxhr_hqx'>('h264');
   const [container, setContainer] = useState<'mp4' | 'mov'>('mp4');
   const [quality, setQuality] = useState<'master' | 'high' | 'web'>('high');
   const [useCustomBitrate, setUseCustomBitrate] = useState(false);
@@ -53,7 +53,7 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
 
   if (!open) return null;
 
-  const isProRes = codec === 'prores_422_hq';
+  const isProRes = codec === 'prores_422_hq' || codec === 'dnxhr_hqx'; // intra-frame mastering codecs: always .mov, no bitrate control
 
   return (
     <div
@@ -135,6 +135,18 @@ export const VideoExportModal: React.FC<VideoExportModalProps> = ({
                 }}
               >
                 ProRes 422 HQ
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${codec === 'dnxhr_hqx' ? 'active' : ''}`}
+                style={{ flex: 1 }}
+                disabled={exporting}
+                onClick={() => {
+                  setCodec('dnxhr_hqx');
+                  setContainer('mov');
+                }}
+              >
+                DNxHR HQX
               </button>
             </div>
           </div>

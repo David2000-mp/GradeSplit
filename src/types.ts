@@ -456,7 +456,7 @@ export interface ElectronAPI {
     sourcePath: string;
     cubeText: string;
     defaultName: string;
-    codec: 'h264' | 'hevc' | 'prores_422_hq';
+    codec: 'h264' | 'hevc' | 'prores_422_hq' | 'dnxhr_hqx';
     container: 'mp4' | 'mov';
     quality: 'master' | 'high' | 'web';
     bitrateMbps?: number;

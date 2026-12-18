@@ -11,6 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getPlatformFfmpegCandidates } from '../platformPaths';
 import { MAX_LUT_BYTES } from './lutScannerIpc';
+import { EXPORT_CODECS, rec709OutputFilters } from '../videoExportFilters';
 
 export const VIDEO_MEDIA_RE = /\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i;
 const MAX_FFMPEG_FRAME_BYTES = 64 * 1024 * 1024;
@@ -29,8 +30,23 @@ const isSafeLocalPath = (p: unknown): p is string => deps.isSafeLocalPath(p);
 let activeVideoExportProc: ReturnType<typeof spawn> | null = null;
 let activeProxyBuildProc: ReturnType<typeof spawn> | null = null;
 
+let activeExportCleanup: (() => void) | null = null;
+
+function removeQuietly(...files: string[]): void {
+  for (const f of files) {
+    try {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /** Kills any in-flight FFmpeg export/proxy process (called from main `before-quit`). */
 export function killActiveVideoProcs(): void {
+  // the 'close' handler may never run once the app is quitting: drop partial output + temp cube synchronously
+  const cleanup = activeExportCleanup;
+  activeExportCleanup = null;
   for (const proc of [activeVideoExportProc, activeProxyBuildProc]) {
     if (proc) {
       try { proc.kill('SIGTERM'); } catch { /* ignore */ }
@@ -38,6 +54,7 @@ export function killActiveVideoProcs(): void {
   }
   activeVideoExportProc = null;
   activeProxyBuildProc = null;
+  cleanup?.();
 }
 
 // Helper: Detect camera brand/model & exact Log color space from ffprobe metadata + filename
@@ -581,7 +598,7 @@ ipcMain.handle(
       sourcePath: string;
       cubeText: string;
       defaultName: string;
-      codec: 'h264' | 'hevc' | 'prores_422_hq';
+      codec: 'h264' | 'hevc' | 'prores_422_hq' | 'dnxhr_hqx';
       container: 'mp4' | 'mov';
       quality: 'master' | 'high' | 'web';
       bitrateMbps?: number;
@@ -601,12 +618,16 @@ ipcMain.handle(
     if (activeVideoExportProc) {
       return { ok: false, error: 'Ya hay una exportación de video en curso.' };
     }
+    if (!EXPORT_CODECS.includes(options.codec)) {
+      return { ok: false, error: 'Códec de exportación no soportado.' };
+    }
     const safeBitrateMbps =
       typeof options.bitrateMbps === 'number' && Number.isFinite(options.bitrateMbps) && options.bitrateMbps > 0
         ? Math.max(1, Math.min(500, Math.round(options.bitrateMbps)))
         : 0;
 
-    const ext = options.codec === 'prores_422_hq' ? 'mov' : options.container;
+    const isIntra = options.codec === 'prores_422_hq' || options.codec === 'dnxhr_hqx';
+    const ext = isIntra ? 'mov' : options.container;
     const baseName = String(options.defaultName || 'INTENZA_Graded').replace(/[<>:"/\\|?*]+/g, '_');
     const saveRes = await dialog.showSaveDialog(mainWindow, {
       title: 'Exportar video gradado Rec.709 (FFmpeg)',
@@ -624,6 +645,9 @@ ipcMain.handle(
     deps.setLastExportDir(path.dirname(outputPath));
 
     const probe = await probeVideoWithFfprobe(options.sourcePath);
+    if (options.codec === 'dnxhr_hqx' && ((probe.width ?? 0) < 256 || (probe.height ?? 0) < 120)) {
+      return { ok: false, error: 'DNxHR requiere al menos 256×120 px de resolución.' };
+    }
     const fullDuration = Math.max(0.1, probe.duration || 0.1);
     const trimStart =
       typeof options.trimStartSec === 'number' && Number.isFinite(options.trimStartSec) && options.trimStartSec > 0
@@ -650,6 +674,9 @@ ipcMain.handle(
       vfParts.push(`scale=in_color_matrix=${meta.inMatrix}${rangeStr}:out_color_matrix=bt709:out_range=pc:flags=accurate_rnd+full_chroma_int`);
     }
     vfParts.push(`format=rgb48le`, `lut3d=file='${escapedCube}':interp=tetrahedral`);
+    // Explicit Rec.709 limited-range conversion (not left to the encoder's implicit swscale default) and frame-level
+    // colour tags: with FFmpeg >= 7 the frame properties override -color_primaries/-color_trc, which were written as "unknown".
+    vfParts.push(...rec709OutputFilters(isIntra));
 
     const args: string[] = ['-y'];
     if (hasTrim) {
@@ -657,7 +684,9 @@ ipcMain.handle(
     }
     args.push('-i', options.sourcePath, '-vf', vfParts.join(','));
 
-    if (options.codec === 'prores_422_hq') {
+    if (options.codec === 'dnxhr_hqx') {
+      args.push('-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', '-pix_fmt', 'yuv422p10le');
+    } else if (options.codec === 'prores_422_hq') {
       args.push('-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', '-pix_fmt', 'yuv422p10le');
     } else if (options.codec === 'hevc') {
       const crf = options.quality === 'master' ? '16' : options.quality === 'high' ? '20' : '24';
@@ -679,11 +708,11 @@ ipcMain.handle(
     }
 
     // Tag Rec.709 colorimetry cleanly so players & NLEs interpret gamma/primaries accurately
-    args.push('-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709');
+    args.push('-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv');
     if (ext === 'mp4') args.push('-movflags', '+faststart');
 
     if (options.keepAudio !== false) {
-      if (options.codec === 'prores_422_hq') {
+      if (isIntra) {
         args.push('-c:a', 'pcm_s16le');
       } else {
         args.push('-c:a', 'aac', '-b:a', '256k');
@@ -697,6 +726,7 @@ ipcMain.handle(
     return new Promise((resolve) => {
       const proc = spawn(resolveFfmpegBinary('ffmpeg'), args, { windowsHide: true });
       activeVideoExportProc = proc;
+      activeExportCleanup = () => removeQuietly(outputPath, tmpCube);
       let stderrTail = '';
       let progressBuf = '';
 
@@ -735,26 +765,20 @@ ipcMain.handle(
 
       const cleanupTmp = () => {
         activeVideoExportProc = null;
-        try {
-          if (fs.existsSync(tmpCube)) fs.unlinkSync(tmpCube);
-        } catch {
-          // ignore
-        }
+        activeExportCleanup = null;
+        removeQuietly(tmpCube);
       };
 
       proc.on('error', () => {
         cleanupTmp();
+        removeQuietly(outputPath); // no partial file left behind
         resolve({ ok: false, error: 'FFmpeg no está instalado o no se encuentra en PATH.' });
       });
 
       proc.on('close', (code, signal) => {
         cleanupTmp();
         if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-          try {
-            if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
-          } catch {
-            // ignore
-          }
+          removeQuietly(outputPath);
           resolve({ ok: false, canceled: true });
           return;
         }
@@ -762,6 +786,7 @@ ipcMain.handle(
           sendProgress(100, 'done');
           resolve({ ok: true, filePath: outputPath });
         } else {
+          removeQuietly(outputPath); // failed encode: never leave a truncated file that looks like a deliverable
           resolve({
             ok: false,
             error: `FFmpeg finalizó con código ${code}. ${stderrTail.split(/\r?\n/).filter(Boolean).slice(-2).join(' ')}`,

@@ -8,9 +8,13 @@
  *  3. Worker structure: ES-module worker, no DOM access, results are structured-cloneable.
  *  4. App.tsx delegates batch maths to the worker client and still warms stats in time slices.
  *  5. Modular refactor guards: styles.css only @imports modules; main.ts delegates to the extracted IPC modules.
+ *  6. Video Export Pro: DNxHR HQX wired end-to-end (types/preload/UI/allowlist), explicit Rec.709 filters, orphan cleanup.
+ *  7. Real FFmpeg round trip (skipped honestly when ffmpeg is not installed): every codec carries bt709 tags + tv range.
  */
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { LoadedStill } from '../src/types';
 
@@ -133,6 +137,53 @@ async function main() {
     assert.ok(main.split('\n').length < 1800, 'main.ts should stay decomposed');
   });
 
+
+  await test('Video Export Pro: DNxHR HQX wired through types, preload, UI and allowlist; orphan cleanup present', () => {
+    const ipc = read('electron', 'ipc', 'videoFfmpegIpc.ts');
+    for (const f of [read('src', 'types.ts'), read('electron', 'preload.ts'), read('src', 'components', 'VideoExportModal.tsx'), ipc]) {
+      assert.ok(f.includes("'dnxhr_hqx'"), 'dnxhr_hqx missing from a codec union');
+    }
+    assert.ok(ipc.includes("'-profile:v', 'dnxhr_hqx'") && ipc.includes('EXPORT_CODECS.includes(options.codec)'));
+    assert.ok(ipc.includes("'-color_range', 'tv'") && ipc.includes('rec709OutputFilters(isIntra)'));
+    assert.ok(ipc.includes('activeExportCleanup') && ipc.includes('cleanup?.()'), 'quit must drop partial output');
+    assert.ok((ipc.match(/removeQuietly\(outputPath\)/g) || []).length >= 3, 'cancel, error and failed encode must delete partial output');
+  });
+
+  await test('Real FFmpeg round trip: every export codec writes bt709 primaries/trc/matrix + tv range', async () => {
+    const probe = spawnSync('ffmpeg', ['-version']);
+    if (probe.status !== 0) {
+      console.log('    (skipped: ffmpeg not installed on this machine)');
+      return;
+    }
+    const { rec709OutputFilters } = await import('../electron/videoExportFilters');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'intenza_v46_'));
+    try {
+      const cube = path.join(dir, 'id.cube');
+      const n = 5;
+      const rows = [`LUT_3D_SIZE ${n}`];
+      for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) rows.push(`${r / (n - 1)} ${g / (n - 1)} ${b / (n - 1)}`);
+      fs.writeFileSync(cube, rows.join('\n'));
+      const cases: Array<[string, string[], boolean, string]> = [
+        ['h264', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'], false, 'mp4'],
+        ['prores', ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le'], true, 'mov'],
+        ['dnxhr', ['-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', '-pix_fmt', 'yuv422p10le'], true, 'mov'],
+      ];
+      for (const [name, codecArgs, intra, ext] of cases) {
+        const out = path.join(dir, `${name}.${ext}`);
+        const cubeEsc = cube.replace(/\\/g, '/').replace(/:/g, '\\:');
+        const vf = ['format=rgb48le', `lut3d=file='${cubeEsc}':interp=tetrahedral`, ...rec709OutputFilters(intra)].join(',');
+        const run = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x20A060:s=512x288:d=1,format=rgb24', '-vf', vf, ...codecArgs,
+          '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', out]);
+        assert.equal(run.status, 0, `${name}: ffmpeg failed: ${run.stderr}`);
+        const info = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=color_range,color_space,color_primaries,color_transfer', '-of', 'default=nw=1', out]).toString();
+        for (const kv of ['color_range=tv', 'color_space=bt709', 'color_primaries=bt709', 'color_transfer=bt709']) {
+          assert.ok(info.includes(kv), `${name}: expected ${kv}, got ${info.replace(/\n/g, ' ')}`);
+        }
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   await test('Vectorscope: Cb/Cr candidate gate is a strict superset of the Lab skin classifier (full RGB grid)', async () => {
     const { isSkinCandidateCbCr } = await import('../src/engine/scopesEngine');
