@@ -1,6 +1,7 @@
 import { ComparisonConfig, LoadedStill } from '../types';
 import { ColorSimilarityReport } from './colorSimilarity';
 import { ReferenceIntelligenceProfile } from './referenceIntelligence';
+import type { ResolveClosedLoopReport } from './closedLoopVerify';
 
 export type MatchReportExportFormat = 'png+txt' | 'png' | 'txt' | 'json';
 
@@ -734,11 +735,12 @@ export function buildCommercialClientReportHtml(params: {
   finalImageDataUrl?: string | null;
   report: ColorSimilarityReport;
   refIntelligence?: ReferenceIntelligenceProfile | null;
+  closedLoopVerify?: ResolveClosedLoopReport | null;
   parameters?: Record<string, string | number | boolean | null | undefined>;
   notes?: string;
 }): string {
   const {
-    softwareVersion = '4.1.0',
+    softwareVersion = '4.3.0',
     projectName = 'Proyecto de Color',
     timelineName = '—',
     resolveVersion = '—',
@@ -749,6 +751,7 @@ export function buildCommercialClientReportHtml(params: {
     finalImageDataUrl,
     report,
     refIntelligence,
+    closedLoopVerify = null,
     parameters = {},
     notes = '',
   } = params;
@@ -987,6 +990,50 @@ export function buildCommercialClientReportHtml(params: {
         : ''
     }
   </section>
+
+  ${
+    closedLoopVerify
+      ? `<section class="card" style="margin-bottom:20px;border-color:${closedLoopVerify.improved ? 'rgba(125,187,145,0.45)' : 'rgba(240,68,36,0.45)'}">
+      <h2>4. Verificación Closed-Loop en DaVinci Resolve (ΔE₂₀₀₀ real)</h2>
+      <table>
+        <thead>
+          <tr><th>Métrica</th><th>Antes (Entrada)</th><th>Después en Resolve (Salida Real)</th><th>Variación</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>ΔE₂₀₀₀ Medio (ISO 11664-6)</td>
+            <td class="mono">${closedLoopVerify.beforeDeltaE2000.toFixed(2)}</td>
+            <td class="mono"><strong>${closedLoopVerify.afterDeltaE2000.toFixed(2)}</strong></td>
+            <td class="mono" style="color:${closedLoopVerify.deltaEImprovement >= 0 ? 'var(--ok)' : 'var(--orange)'}">${closedLoopVerify.deltaEImprovement >= 0 ? '−' : '+'}${Math.abs(closedLoopVerify.deltaEImprovement).toFixed(2)} ΔE</td>
+          </tr>
+          <tr>
+            <td>ΔE₂₀₀₀ Mediana / P95</td>
+            <td class="mono">${closedLoopVerify.beforeMedianDeltaE2000.toFixed(2)} / ${closedLoopVerify.beforeP95DeltaE2000.toFixed(2)}</td>
+            <td class="mono">${closedLoopVerify.afterMedianDeltaE2000.toFixed(2)} / ${closedLoopVerify.afterP95DeltaE2000.toFixed(2)}</td>
+            <td class="mono">${closedLoopVerify.pctBelowJnd2After !== null ? `${closedLoopVerify.pctBelowJnd2After}% &lt; 2.0 JND` : '—'}</td>
+          </tr>
+          <tr>
+            <td>Similitud Tonal (CIE L*)</td>
+            <td class="mono">${closedLoopVerify.beforeTonalScore}%</td>
+            <td class="mono"><strong>${closedLoopVerify.afterTonalScore}%</strong></td>
+            <td class="mono">${closedLoopVerify.afterTonalScore - closedLoopVerify.beforeTonalScore >= 0 ? '+' : ''}${closedLoopVerify.afterTonalScore - closedLoopVerify.beforeTonalScore}%</td>
+          </tr>
+          <tr>
+            <td>Similitud Visual (ADN Look)</td>
+            <td class="mono">${closedLoopVerify.beforeVisualScore}%</td>
+            <td class="mono"><strong>${closedLoopVerify.afterVisualScore}%</strong></td>
+            <td class="mono">${closedLoopVerify.afterVisualScore - closedLoopVerify.beforeVisualScore >= 0 ? '+' : ''}${closedLoopVerify.afterVisualScore - closedLoopVerify.beforeVisualScore}%</td>
+          </tr>
+        </tbody>
+      </table>
+      <p style="font-size:11.5px;color:var(--muted);margin:10px 0 0">
+        <strong>Veredicto Resolve:</strong> ${escapeHtml(closedLoopVerify.verdict)}
+        · Versión: <span class="mono">${escapeHtml(closedLoopVerify.resolveVersion || '—')}</span>
+        ${closedLoopVerify.timecode ? ` · TC: <span class="mono">${escapeHtml(closedLoopVerify.timecode)}</span>` : ''}
+      </p>
+    </section>`
+      : ''
+  }
 
   ${
     paramRows || notes

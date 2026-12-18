@@ -122,7 +122,7 @@ import {
   runScientificValidationSuite,
   ScientificValidationReport,
 } from '../engine/scientificValidation';
-import { validateLutForSlot } from '../engine/lutInspector';
+import { isLutMetadataCompatibleWithSlot, validateLutForSlot } from '../engine/lutInspector';
 import {
   runStageByStageDiagnostics,
   StageDiagnosticOutput,
@@ -166,6 +166,9 @@ import { PremiereExportModal } from './PremiereExportModal';
 import { HistorySnapshotsPanel } from './HistorySnapshotsPanel';
 import { PasteAttributesModal } from './PasteAttributesModal';
 import { SelectiveCurvesPanel } from './SelectiveCurvesPanel';
+import { VideoTransportBar } from './powergrade/VideoTransportBar';
+import { LutLibrarySidebar, LutCategoryFilter } from './powergrade/LutLibrarySidebar';
+import { SavedPowerGradesDrawer } from './powergrade/SavedPowerGradesDrawer';
 import {
   cloneSelectiveCurves,
   DEFAULT_SELECTIVE_CURVES,
@@ -256,7 +259,6 @@ export interface StudioEditBridge {
 }
 
 type StageCompareView = 'before-after' | 'ref-after' | 'after-only';
-type LutCategoryFilter = 'favs' | 'film' | 'creative' | 'igualar' | 'conversion' | 'all';
 type LookSlotKey = 'A' | 'B' | 'C';
 type RightLabTab = PowerGradeToolCategory;
 
@@ -1131,6 +1133,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [selectedPack, setSelectedPack] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(16);
+  const [runtimeIncompatibleLutIds, setRuntimeIncompatibleLutIds] = useState<Record<string, boolean>>({});
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
   const [topMatches, setTopMatches] = useState<RecommendedLutResult[]>([]);
   const [recProgress, setRecProgress] = useState<{ done: number; total: number } | null>(null);
@@ -1590,6 +1593,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         spaceTag: item.spaceTag,
       });
       if (!compat.compatible) {
+        setRuntimeIncompatibleLutIds((prev) => ({ ...prev, [item.id]: true }));
         setLutCompatNotice({ kind: 'error', text: compat.reason });
         return;
       }
@@ -1643,6 +1647,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         pack: 'Archivo externo',
       });
       if (!compat.compatible) {
+        setRuntimeIncompatibleLutIds((prev) => ({ ...prev, [item.id]: true }));
         setLutCompatNotice({ kind: 'error', text: compat.reason });
         return;
       }
@@ -1786,29 +1791,56 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     [library]
   );
 
-  const availablePacks = useMemo(() => {
+  // Pre-filter library items by real slot compatibility so incompatible Log/HDR/Technical/Camera LUTs
+  // never appear as clickable creative Look LUTs (only shown in Log→709 where they apply to Input CST!)
+  const categoryCompatibleLuts = useMemo(() => {
     if (!library) return [];
-    if (catFilter === 'all' || catFilter === 'favs') return library.packs;
-    return library.packs.filter((p) => p.category === catFilter);
-  }, [library, catFilter]);
-
-  const filteredLuts = useMemo(() => {
-    if (!library) return [];
-    const q = searchQuery.trim().toLowerCase();
     const favSet = new Set(favLutIds);
     return library.items.filter((it) => {
-      if (catFilter === 'favs') {
-        if (!favSet.has(it.id)) return false;
-      } else if (catFilter !== 'all' && it.category !== catFilter) {
-        return false;
+      if (catFilter === 'conversion') {
+        if (!isLutMetadataCompatibleWithSlot(it, 'log_cst').compatible) return false;
+        return (
+          it.category === 'conversion' ||
+          it.category === 'camera' ||
+          it.spaceTag === 'Log → Rec.709' ||
+          it.spaceTag === 'Log'
+        );
       }
+      if (runtimeIncompatibleLutIds[it.id]) return false;
+      if (!isLutMetadataCompatibleWithSlot(it, 'rec709_look').compatible) return false;
+      if (catFilter === 'favs') return favSet.has(it.id);
+      if (catFilter !== 'all' && it.category !== catFilter) return false;
+      return true;
+    });
+  }, [library, catFilter, favLutIds, runtimeIncompatibleLutIds]);
+
+  const compatibleLookCount = useMemo(() => {
+    if (!library) return 0;
+    return library.items.filter(
+      (it) => !runtimeIncompatibleLutIds[it.id] && isLutMetadataCompatibleWithSlot(it, 'rec709_look').compatible
+    ).length;
+  }, [library, runtimeIncompatibleLutIds]);
+
+  const availablePacks = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of categoryCompatibleLuts) {
+      counts.set(it.pack, (counts.get(it.pack) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [categoryCompatibleLuts]);
+
+  const filteredLuts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return categoryCompatibleLuts.filter((it) => {
       if (selectedPack !== 'ALL' && it.pack !== selectedPack) return false;
       if (q && !it.name.toLowerCase().includes(q) && !it.pack.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [library, catFilter, favLutIds, selectedPack, searchQuery]);
+  }, [categoryCompatibleLuts, selectedPack, searchQuery]);
 
   const visibleLuts = useMemo(
     () => filteredLuts.slice(0, visibleCount),
@@ -3545,292 +3577,66 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
 
           {/* Local PC LUT Packs Browser with ★ Favorites */}
           {(sourceMode === 'lut-pack' || sourceMode === 'hybrid') && (
-            <div className="pg-section" style={{ flex: 1 }}>
-              <div className="pg-sec-head">
-                <span>
-                  LUTs en tu PC {library ? `(${library.uniqueCount})` : isScanningLuts ? '…' : ''}
-                </span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="text-link" onClick={handleBrowseExternalCube}>
-                    .cube
-                  </button>
-                  <button className="text-link" onClick={handleAddExtraLutFolder}>
-                    <FolderPlus size={11} style={{ verticalAlign: -1 }} /> Carpeta
-                  </button>
-                </div>
-              </div>
-
-              <div className="pg-cat-pills">
-                {(
-                  [
-                    ['favs', `★ ${favLutIds.length}`],
-                    ['film', 'Film'],
-                    ['creative', 'Creativos'],
-                    ['igualar', 'IGUALAR'],
-                    ['conversion', 'Log→709'],
-                    ['all', 'Todos'],
-                  ] as const
-                ).map(([cat, lbl]) => (
-                  <button
-                    key={cat}
-                    className={`pg-cat-pill ${catFilter === cat ? 'active' : ''}`}
-                    onClick={() => {
-                      setCatFilter(cat);
-                      setSelectedPack('ALL');
-                      setVisibleCount(16);
-                    }}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-
-              {catFilter !== 'favs' && (
-                <select
-                  className="select-input"
-                  value={selectedPack}
-                  onChange={(e) => {
-                    setSelectedPack(e.target.value);
-                    setVisibleCount(16);
-                  }}
-                >
-                  <option value="ALL">Todos los paquetes ({filteredLuts.length} LUTs)</option>
-                  {availablePacks.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name} ({p.count})
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <div className="pg-search-wrap">
-                <Search size={12} className="pg-search-icon" />
-                <input
-                  type="text"
-                  className="text-input pg-search-input"
-                  placeholder="Buscar Kodak, Fuji, 2383, DJI…"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setVisibleCount(16);
-                  }}
-                />
-                {searchQuery && (
-                  <button className="pg-search-clear" onClick={() => setSearchQuery('')}>
-                    <X size={11} />
-                  </button>
-                )}
-              </div>
-
-              {isScanningLuts ? (
-                <div className="pg-lut-empty">Buscando LUTs instalados…</div>
-              ) : visibleLuts.length === 0 ? (
-                <div className="pg-lut-empty">
-                  {catFilter === 'favs'
-                    ? 'Aún no marcas LUTs con ★.'
-                    : 'No se encontraron LUTs con ese filtro.'}
-                </div>
-              ) : (
-                <>
-                  <div className="pg-lut-grid">
-                    {visibleLuts.map((item) => {
-                      const isActive = lookLutItem?.id === item.id;
-                      const isFav = favLutIds.includes(item.id);
-                      const thumb = thumbUrls[item.id];
-                      return (
-                        <div
-                          key={item.id}
-                          className={`pg-lut-card ${isActive ? 'active' : ''}`}
-                          onClick={() => handleSelectLookLut(item)}
-                          title={`${item.name}\nPaquete: ${item.pack}`}
-                        >
-                          <div className="pg-lut-thumb">
-                            {thumb ? (
-                              <img src={thumb} alt={item.name} />
-                            ) : (
-                              <img src={clipStill.thumbUrl} alt={item.name} style={{ opacity: 0.45 }} />
-                            )}
-                            <span className="pg-lut-space-tag">{item.spaceTag}</span>
-                            <button
-                              className={`pg-lut-star ${isFav ? 'on' : ''}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleFavoriteLut(item.id);
-                              }}
-                            >
-                              <Star size={10} fill={isFav ? 'currentColor' : 'none'} />
-                            </button>
-                            {isActive && (
-                              <span className="pg-lut-active-badge">
-                                <Check size={10} />
-                              </span>
-                            )}
-                          </div>
-                          <span className="pg-lut-name">{item.name}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {filteredLuts.length > visibleCount && (
-                    <button
-                      className="btn btn-sm"
-                      style={{ width: '100%', marginTop: 8 }}
-                      onClick={() => setVisibleCount((c) => c + 16)}
-                    >
-                      Ver más LUTs ({filteredLuts.length - visibleCount} restantes)
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
+            <LutLibrarySidebar
+              library={library}
+              compatibleLookCount={compatibleLookCount}
+              isScanningLuts={isScanningLuts}
+              catFilter={catFilter}
+              selectedPack={selectedPack}
+              searchQuery={searchQuery}
+              favLutIds={favLutIds}
+              availablePacks={availablePacks}
+              filteredLuts={filteredLuts}
+              visibleLuts={visibleLuts}
+              visibleCount={visibleCount}
+              activeLutId={catFilter === 'conversion' ? (customCstLutItem?.id ?? null) : (lookLutItem?.id ?? null)}
+              thumbUrls={thumbUrls}
+              fallbackThumbUrl={clipStill.thumbUrl}
+              onChangeCategory={(cat) => {
+                setCatFilter(cat);
+                setSelectedPack('ALL');
+                setVisibleCount(16);
+              }}
+              onChangePack={(pack) => {
+                setSelectedPack(pack);
+                setVisibleCount(16);
+              }}
+              onChangeSearch={(q) => {
+                setSearchQuery(q);
+                setVisibleCount(16);
+              }}
+              onBrowseExternalCube={handleBrowseExternalCube}
+              onAddExtraLutFolder={handleAddExtraLutFolder}
+              onSelectLookLut={(item) =>
+                catFilter === 'conversion' ? handleSelectCustomCstLut(item) : handleSelectLookLut(item)
+              }
+              onToggleFavoriteLut={toggleFavoriteLut}
+              onLoadMore={() => setVisibleCount((c) => c + 16)}
+            />
           )}
         </div>
 
-        {/* Presets Manager Drawer (Save / Duplicate / Import / Export JSON) */}
-        <div className="pg-saved-bar">
-          <button className="pg-saved-toggle" onClick={() => setShowSavedPgs((v) => !v)}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Bookmark size={12} style={{ color: 'var(--accent)' }} />
-              Mis Presets / PowerGrades ({savedPgs.length})
-            </span>
-            <ChevronDown size={12} style={{ transform: showSavedPgs ? 'rotate(180deg)' : 'none' }} />
-          </button>
-
-          {showSavedPgs && (
-            <div className="pg-saved-list">
-              <div style={{ display: 'flex', gap: 4, marginBottom: 4 }}>
-                <button className="btn btn-sm" style={{ flex: 1 }} onClick={handleSaveCurrentPgPreset}>
-                  <BookmarkPlus size={11} /> Guardar
-                </button>
-                <button
-                  className="btn btn-sm btn-icon"
-                  onClick={() => presetImportRef.current?.click()}
-                  title="Importar presets (.json)"
-                >
-                  <Upload size={11} />
-                </button>
-                <button
-                  className="btn btn-sm btn-icon"
-                  disabled={savedPgs.length === 0}
-                  onClick={handleExportPresetsJson}
-                  title="Exportar presets (.json)"
-                >
-                  <Download size={11} />
-                </button>
-                {savedPgs.length >= 2 && (
-                  <button
-                    className={`btn btn-sm ${showPgCompare ? 'btn-active' : ''}`}
-                    style={{ padding: '2px 6px', fontSize: 10 }}
-                    onClick={() => setShowPgCompare((v) => !v)}
-                    title="Comparar 2 PowerGrades guardados lado a lado"
-                  >
-                    Comparar
-                  </button>
-                )}
-              </div>
-              {showPgCompare && savedPgs.length >= 2 && (
-                <div
-                  style={{
-                    padding: '6px 8px',
-                    marginBottom: 6,
-                    borderRadius: 6,
-                    border: '1px solid rgba(255, 196, 0, 0.28)',
-                    background: 'rgba(255, 196, 0, 0.05)',
-                    fontSize: 10,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 5,
-                  }}
-                >
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-                    <select
-                      className="select-input"
-                      style={{ fontSize: 10, padding: '2px 4px' }}
-                      value={comparePgAId || savedPgs[0]?.id || ''}
-                      onChange={(e) => setComparePgAId(e.target.value)}
-                    >
-                      {savedPgs.map((pg) => (
-                        <option key={pg.id} value={pg.id}>
-                          {pg.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="select-input"
-                      style={{ fontSize: 10, padding: '2px 4px' }}
-                      value={comparePgBId || savedPgs[1]?.id || ''}
-                      onChange={(e) => setComparePgBId(e.target.value)}
-                    >
-                      {savedPgs.map((pg) => (
-                        <option key={pg.id} value={pg.id}>
-                          {pg.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {pgPairComparison && (
-                    <>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ color: 'var(--text-muted)' }}>Similitud PowerGrade:</span>
-                        <strong style={{ color: '#FFC400', fontFamily: 'var(--font-mono)' }}>
-                          {pgPairComparison.similarityScore}%
-                        </strong>
-                      </div>
-                      <div style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', fontSize: 9.5 }}>
-                        ΔTemp {pgPairComparison.warmthDelta >= 0 ? '+' : ''}{pgPairComparison.warmthDelta} ·
-                        ΔCon {pgPairComparison.contrastDelta >= 0 ? '+' : ''}{pgPairComparison.contrastDelta} ·
-                        ΔSat {pgPairComparison.saturationDelta >= 0 ? '+' : ''}{pgPairComparison.saturationDelta} ·
-                        ΔEV {pgPairComparison.exposureDelta >= 0 ? '+' : ''}{pgPairComparison.exposureDelta}
-                      </div>
-                      <div style={{ color: 'var(--text-muted)', lineHeight: 1.35 }}>
-                        {pgPairComparison.differences[0]}
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-              {pgIntelligence.ordered.map((p) => {
-                const intel = pgIntelligence.byId.get(p.id);
-                return (
-                <div className="pg-saved-item" key={p.id} title={intel ? `${intel.traits.join(' · ')} — ${intel.diff}` : p.name}>
-                  <button className="pg-saved-name" onClick={() => handleLoadSavedPgPreset(p)}>
-                    <span>{p.name}</span>
-                    {intel?.score !== null && intel?.score !== undefined && (
-                      <span
-                        style={{
-                          marginLeft: 6,
-                          fontSize: 9.5,
-                          fontFamily: 'var(--font-mono)',
-                          color: intel.score >= 78 ? '#7DBB91' : intel.score >= 60 ? '#FFC400' : 'var(--text-muted)',
-                        }}
-                      >
-                        {intel.score}%
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    className="btn btn-ghost btn-icon"
-                    style={{ padding: 3 }}
-                    onClick={() => handleDuplicateSavedPg(p)}
-                    title="Duplicar"
-                  >
-                    <Copy size={10} />
-                  </button>
-                  <button
-                    className="btn btn-ghost btn-icon"
-                    style={{ padding: 3 }}
-                    onClick={() => persistSavedPgs(savedPgs.filter((x) => x.id !== p.id))}
-                    title="Eliminar"
-                  >
-                    <Trash2 size={10} />
-                  </button>
-                </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        {/* Presets Manager Drawer (Save / Duplicate / Import / Export JSON + PowerGrade Intelligence Comparator) */}
+        <SavedPowerGradesDrawer
+          savedPgs={savedPgs}
+          orderedPgs={pgIntelligence.ordered}
+          intelById={pgIntelligence.byId}
+          showSavedPgs={showSavedPgs}
+          showPgCompare={showPgCompare}
+          comparePgAId={comparePgAId}
+          comparePgBId={comparePgBId}
+          pgPairComparison={pgPairComparison}
+          onToggleOpen={() => setShowSavedPgs((v) => !v)}
+          onSaveCurrent={handleSaveCurrentPgPreset}
+          onTriggerImport={() => presetImportRef.current?.click()}
+          onExportJson={handleExportPresetsJson}
+          onToggleCompare={() => setShowPgCompare((v) => !v)}
+          onChangeCompareA={setComparePgAId}
+          onChangeCompareB={setComparePgBId}
+          onLoadPreset={handleLoadSavedPgPreset}
+          onDuplicatePreset={handleDuplicateSavedPg}
+          onDeletePreset={(id) => persistSavedPgs(savedPgs.filter((x) => x.id !== id))}
+        />
       </aside>
 
       {/* CENTER STAGE */}
@@ -4142,210 +3948,79 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           )}
         </div>
 
-        {/* Video Frame Scrubber Bar */}
-        {videoState && (
-          <div className="pg-video-bar">
-            {!videoState.useFfmpeg ? (
-              <button
-                className="btn btn-ghost btn-icon"
-                onClick={() => {
-                  const v = videoElRef.current;
-                  if (!v) return;
-                  if (v.paused) {
-                    v.play();
-                    setVideoState((prev) => (prev ? { ...prev, playing: true } : prev));
-                  } else {
-                    v.pause();
-                    setVideoState((prev) => (prev ? { ...prev, playing: false } : prev));
-                  }
-                }}
-              >
-                {videoState.playing ? <Pause size={13} /> : <Play size={13} />}
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon"
-                  disabled={Boolean(videoState.proxyBuilding)}
-                  onClick={() => void handlePlayProVideoProxy()}
-                  title="Reproducir video 10-bit/Pro en tiempo real (genera proxy fluido 720p cacheado)"
-                >
-                  <Play size={13} />
-                </button>
-                <span className="pg-pro-badge">
-                  {videoState.proxyBuilding ? 'PROXY…' : videoState.extracting ? 'DECOD…' : 'PRO FFMPEG'}
-                </span>
-              </>
-            )}
-            <span className="pg-video-tc">{fmtTimecode(videoState.currentTime)}</span>
-            <input
-              type="range"
-              className="range-input"
-              min={0}
-              max={Math.max(0.1, videoState.duration)}
-              step={videoState.useFfmpeg ? 0.1 : 0.04}
-              value={videoState.currentTime}
-              onChange={(e) => {
-                const t = Number(e.target.value);
-                if (videoState.useFfmpeg && videoState.filePath) {
-                  setVideoState((prev) => (prev ? { ...prev, currentTime: t } : prev));
-                  if (ffmpegSeekTimerRef.current) window.clearTimeout(ffmpegSeekTimerRef.current);
-                  const fp = videoState.filePath;
-                  const nm = videoState.name;
-                  ffmpegSeekTimerRef.current = window.setTimeout(() => {
-                    extractFfmpegFrame(fp, nm, t);
-                  }, 180);
-                } else {
-                  const v = videoElRef.current;
-                  if (v) {
-                    v.pause();
-                    v.currentTime = t;
-                  }
-                  setVideoState((prev) => (prev ? { ...prev, currentTime: t, playing: false } : prev));
-                }
-              }}
-            />
-            <span className="pg-video-tc">{fmtTimecode(videoState.duration)}</span>
-            {!videoState.useFfmpeg && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                onClick={() => {
-                  setVideoMuted((m) => {
-                    const next = !m;
-                    if (videoElRef.current) videoElRef.current.muted = next;
-                    return next;
-                  });
-                }}
-                title={videoMuted ? 'Activar audio del video' : 'Silenciar audio'}
-              >
-                {videoMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-              </button>
-            )}
-            {videoState.filePath && videoState.duration > 0.2 && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${trimInSec !== null ? 'btn-active' : ''}`}
-                  style={{ padding: '2px 5px', fontSize: 10 }}
-                  title="Marcar punto IN de recorte para exportar este fragmento"
-                  onClick={() => {
-                    const t = videoState.currentTime;
-                    setTrimInSec(t);
-                    if (trimOutSec !== null && trimOutSec <= t + 0.1) setTrimOutSec(null);
-                  }}
-                >
-                  In{trimInSec !== null ? ` ${fmtTimecode(trimInSec)}` : ''}
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${trimOutSec !== null ? 'btn-active' : ''}`}
-                  style={{ padding: '2px 5px', fontSize: 10 }}
-                  title="Marcar punto OUT de recorte para exportar este fragmento"
-                  onClick={() => {
-                    const t = videoState.currentTime;
-                    if (trimInSec !== null && t <= trimInSec + 0.1) return;
-                    setTrimOutSec(t);
-                  }}
-                >
-                  Out{trimOutSec !== null ? ` ${fmtTimecode(trimOutSec)}` : ''}
-                </button>
-                {(trimInSec !== null || trimOutSec !== null) && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-icon"
-                    style={{ padding: 2 }}
-                    title="Quitar recorte In/Out"
-                    onClick={() => {
-                      setTrimInSec(null);
-                      setTrimOutSec(null);
-                    }}
-                  >
-                    <RotateCcw size={10} />
-                  </button>
-                )}
-              </div>
-            )}
-            {!videoState.useFfmpeg && videoState.filePath && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ padding: '2px 7px', fontSize: 10 }}
-                title="Usar decodificador Pro FFmpeg (ideal para 10-bit / Log / cámaras Canon y Sony)"
-                onClick={() => {
-                  const fp = videoState.filePath!;
-                  const nm = videoState.name;
-                  const t = videoState.currentTime;
-                  setVideoState((prev) => (prev ? { ...prev, useFfmpeg: true, playing: false } : prev));
-                  void extractFfmpegFrame(fp, nm, t);
-                }}
-              >
-                FFmpeg
-              </button>
-            )}
-            {videoState.filePath && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                style={{ padding: '3px 9px', fontSize: 10.5 }}
-                onClick={() => setShowVideoExportModal(true)}
-                title="Exportar este video gradado en Rec.709 mediante FFmpeg (LUT 65³)"
-              >
-                <Download size={11} /> Exportar Video
-              </button>
-            )}
-            <button className="btn btn-ghost btn-icon" onClick={handleCloseVideo}>
-              <X size={13} />
-            </button>
-          </div>
-        )}
-
-        {/* Multi-Clip Shot Bin Strip (switch clips in 1 click keeping your active Look!) */}
-        {videoBin.length > 1 && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              padding: '4px 10px',
-              background: '#121317',
-              borderTop: '1px solid rgba(255,255,255,0.06)',
-              overflowX: 'auto',
-            }}
-          >
-            <span style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0, fontWeight: 600 }}>
-              Shot Bin ({videoBin.length}):
-            </span>
-            {videoBin.map((clip) => {
-              const active = videoState?.filePath?.toLowerCase() === clip.filePath.toLowerCase();
-              return (
-                <button
-                  key={clip.filePath}
-                  type="button"
-                  className={`btn btn-sm ${active ? 'btn-active' : ''}`}
-                  style={{
-                    padding: '2px 8px',
-                    fontSize: 10.5,
-                    flexShrink: 0,
-                    maxWidth: 160,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                  title={`${clip.name} — clic para cambiar de plano manteniendo el look actual`}
-                  onClick={() => {
-                    if (active) return;
-                    manualClipRef.current = true;
-                    void loadDaVinciClipByPath(clip.filePath, 0.2);
-                  }}
-                >
-                  <Film size={10} /> {clip.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {/* Video Transport Bar + Multi-Clip Shot Bin */}
+        <VideoTransportBar
+          videoState={videoState}
+          videoMuted={videoMuted}
+          trimInSec={trimInSec}
+          trimOutSec={trimOutSec}
+          videoBin={videoBin}
+          formatTimecode={fmtTimecode}
+          onTogglePlay={() => {
+            const v = videoElRef.current;
+            if (!v) return;
+            if (v.paused) {
+              v.play();
+              setVideoState((prev) => (prev ? { ...prev, playing: true } : prev));
+            } else {
+              v.pause();
+              setVideoState((prev) => (prev ? { ...prev, playing: false } : prev));
+            }
+          }}
+          onPlayProProxy={() => void handlePlayProVideoProxy()}
+          onSeek={(t) => {
+            if (!videoState) return;
+            if (videoState.useFfmpeg && videoState.filePath) {
+              setVideoState((prev) => (prev ? { ...prev, currentTime: t } : prev));
+              if (ffmpegSeekTimerRef.current) window.clearTimeout(ffmpegSeekTimerRef.current);
+              const fp = videoState.filePath;
+              const nm = videoState.name;
+              ffmpegSeekTimerRef.current = window.setTimeout(() => {
+                extractFfmpegFrame(fp, nm, t);
+              }, 180);
+            } else {
+              const v = videoElRef.current;
+              if (v) {
+                v.pause();
+                v.currentTime = t;
+              }
+              setVideoState((prev) => (prev ? { ...prev, currentTime: t, playing: false } : prev));
+            }
+          }}
+          onToggleMute={() => {
+            setVideoMuted((m) => {
+              const next = !m;
+              if (videoElRef.current) videoElRef.current.muted = next;
+              return next;
+            });
+          }}
+          onSetTrimIn={(t) => {
+            setTrimInSec(t);
+            if (trimOutSec !== null && trimOutSec <= t + 0.1) setTrimOutSec(null);
+          }}
+          onSetTrimOut={(t) => {
+            if (trimInSec !== null && t <= trimInSec + 0.1) return;
+            setTrimOutSec(t);
+          }}
+          onClearTrim={() => {
+            setTrimInSec(null);
+            setTrimOutSec(null);
+          }}
+          onSwitchToFfmpeg={() => {
+            if (!videoState?.filePath) return;
+            const fp = videoState.filePath;
+            const nm = videoState.name;
+            const t = videoState.currentTime;
+            setVideoState((prev) => (prev ? { ...prev, useFfmpeg: true, playing: false } : prev));
+            void extractFfmpegFrame(fp, nm, t);
+          }}
+          onOpenExportModal={() => setShowVideoExportModal(true)}
+          onCloseVideo={handleCloseVideo}
+          onSelectBinClip={(fp) => {
+            manualClipRef.current = true;
+            void loadDaVinciClipByPath(fp, 0.2);
+          }}
+        />
 
         {showScopes && clipStill && (
           <ScopesDock

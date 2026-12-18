@@ -19,6 +19,8 @@ import {
   ReferenceComparisonSummary,
   ReferenceIntelligenceProfile,
 } from '../engine/referenceIntelligence';
+import type { ConvertibleWideGamut } from '../engine/gamutConversion';
+import type { ResolveClosedLoopReport } from '../engine/closedLoopVerify';
 import { DEFAULT_CHROMATIC_SEPARATION } from '../engine/semanticColorEngine';
 
 interface SimilarityPanelProps {
@@ -48,6 +50,14 @@ interface SimilarityPanelProps {
   onOpenPowerGrade: () => void;
   onExportClientReport?: () => void;
   onExportReferenceJson?: () => void;
+  wideGamutSource?: ConvertibleWideGamut | null;
+  wideGamutConvertActive?: boolean;
+  wideGamutOutOfGamutPct?: number | null;
+  onToggleWideGamutConvert?: (enabled: boolean) => void;
+  resolveConnected?: boolean;
+  isVerifyingResolve?: boolean;
+  closedLoopReport?: ResolveClosedLoopReport | null;
+  onVerifyInResolve?: () => void;
 }
 
 function scoreColor(score: number): string {
@@ -121,6 +131,14 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
   onOpenPowerGrade,
   onExportClientReport,
   onExportReferenceJson,
+  wideGamutSource = null,
+  wideGamutConvertActive = false,
+  wideGamutOutOfGamutPct = null,
+  onToggleWideGamutConvert,
+  resolveConnected = false,
+  isVerifyingResolve = false,
+  closedLoopReport = null,
+  onVerifyInResolve,
 }) => {
   const [showAdvancedLut, setShowAdvancedLut] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -376,6 +394,79 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
                 <FileText size={13} style={{ color: '#FFC400' }} />
                 Reporte Cliente (.html / PDF)
               </button>
+            )}
+
+            {onVerifyInResolve && (
+              <button
+                className="btn"
+                style={{
+                  width: '100%',
+                  borderColor: resolveConnected ? 'rgba(125, 187, 145, 0.4)' : undefined,
+                }}
+                disabled={isVerifyingResolve}
+                onClick={onVerifyInResolve}
+                title="Re-captura el fotograma real renderizado por DaVinci Resolve y mide ΔE2000 Antes vs. Después (Closed-Loop Verify)"
+              >
+                <Sparkles size={13} style={{ color: resolveConnected ? '#7DBB91' : 'var(--text-muted)' }} />
+                {isVerifyingResolve ? 'Verificando en Resolve…' : 'Verificar en Resolve (ΔE₂₀₀₀ real)'}
+              </button>
+            )}
+
+            {closedLoopReport && (
+              <div
+                style={{
+                  padding: '8px 9px',
+                  borderRadius: 7,
+                  border: `1px solid ${closedLoopReport.improved ? 'rgba(125, 187, 145, 0.42)' : 'rgba(240, 68, 36, 0.42)'}`,
+                  background: closedLoopReport.improved
+                    ? 'rgba(125, 187, 145, 0.08)'
+                    : 'rgba(240, 68, 36, 0.08)',
+                  fontSize: 10.5,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ color: closedLoopReport.improved ? '#7DBB91' : '#ffb4a2' }}>
+                    Closed-Loop Resolve
+                  </strong>
+                  <span style={{ fontSize: 9.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                    {closedLoopReport.resolveVersion || 'Versión activa'}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto 1fr',
+                    gap: 4,
+                    alignItems: 'center',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 10.5,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 8.5, color: 'var(--text-muted)' }}>ANTES</div>
+                    <div>ΔE {closedLoopReport.beforeDeltaE2000.toFixed(2)}</div>
+                    <div style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>{closedLoopReport.beforeVisualScore}%</div>
+                  </div>
+                  <div style={{ color: '#FFC400', fontWeight: 700 }}>→</div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: 8.5, color: 'var(--text-muted)' }}>RESOLVE REAL</div>
+                    <div style={{ color: closedLoopReport.afterDeltaE2000 <= 2.5 ? '#7DBB91' : '#FFC400', fontWeight: 700 }}>
+                      ΔE {closedLoopReport.afterDeltaE2000.toFixed(2)}
+                    </div>
+                    <div style={{ fontSize: 9.5, color: '#7DBB91' }}>
+                      {closedLoopReport.afterVisualScore}% (
+                      {closedLoopReport.deltaEImprovement >= 0 ? '−' : '+'}
+                      {Math.abs(closedLoopReport.deltaEImprovement).toFixed(2)} ΔE)
+                    </div>
+                  </div>
+                </div>
+                <div style={{ fontSize: 9.5, color: 'var(--text-secondary)', lineHeight: 1.3 }}>
+                  {closedLoopReport.verdict}
+                </div>
+              </div>
             )}
 
 
@@ -693,14 +784,49 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
                   <div
                     style={{
                       marginTop: 4,
-                      padding: '4px 6px',
-                      borderRadius: 4,
+                      padding: '5px 7px',
+                      borderRadius: 5,
                       background: 'rgba(240, 68, 36, 0.12)',
                       border: '1px solid rgba(240, 68, 36, 0.35)',
                       color: '#ffb4a2',
                     }}
                   >
-                    {refIntelligence.iccGamutWarning}
+                    <div>{refIntelligence.iccGamutWarning}</div>
+                  </div>
+                )}
+                {wideGamutSource && onToggleWideGamutConvert && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      padding: '6px 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${wideGamutConvertActive ? 'rgba(125, 187, 145, 0.45)' : 'rgba(255, 196, 0, 0.32)'}`,
+                      background: wideGamutConvertActive
+                        ? 'rgba(125, 187, 145, 0.08)'
+                        : 'rgba(255, 196, 0, 0.06)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    <div className="field-label-row" style={{ margin: 0 }}>
+                      <span style={{ color: 'var(--text-primary)', fontWeight: 600, fontSize: 10 }}>
+                        Convertir {wideGamutSource} → sRGB/Rec.709 D65
+                      </span>
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          checked={wideGamutConvertActive}
+                          onChange={(e) => onToggleWideGamutConvert(e.target.checked)}
+                        />
+                        <span className="switch-track" />
+                      </label>
+                    </div>
+                    <div style={{ fontSize: 9.5, color: 'var(--text-muted)', lineHeight: 1.3 }}>
+                      {wideGamutConvertActive
+                        ? `Matriz CIE/Bradford D65 activa${wideGamutOutOfGamutPct !== null ? ` · ${wideGamutOutOfGamutPct}% píxeles fuera de gamut mapeados preservando luminancia.` : '.'}`
+                        : 'Activa esta conversión matricial para evitar sobre-saturación al igualar referencias de iPhone/MacBook en gama amplia.'}
+                    </div>
                   </div>
                 )}
               </div>

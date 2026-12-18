@@ -101,7 +101,7 @@ Write-Host "resources/ clean; bundled OFX installer: $($bundledExe[0].Name) (+ S
 
 Step "SHA256SUMS.txt"
 Copy-Item $ofxSetup $out -Force
-$assets = @("GradeSplit-Setup-$version.exe", "GradeSplit-Portable-$version.exe", (Split-Path $ofxSetup -Leaf))
+$assets = @("INTENZA-Color-Setup-$version.exe", "INTENZA-Color-Portable-$version.exe", (Split-Path $ofxSetup -Leaf))
 $lines = foreach ($a in $assets) {
   $p = Join-Path $out $a
   if (-not (Test-Path $p)) { Fail "expected artifact missing: $a" }

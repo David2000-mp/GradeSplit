@@ -30,6 +30,7 @@ jobs:
       - run: npm run test:v4
       - run: npm run test:commercial
       - run: npm run test:v42
+      - run: npm run test:v43
       - run: npm run dist:win
       - name: Upload Release Assets (idempotent)
         env:
@@ -40,9 +41,9 @@ jobs:
           $ver = $tag.TrimStart('v')
           $assets = @(
             "release/latest.yml",
-            "release/GradeSplit-Setup-$ver.exe",
-            "release/GradeSplit-Setup-$ver.exe.blockmap",
-            "release/GradeSplit-Portable-$ver.exe"
+            "release/INTENZA-Color-Setup-$ver.exe",
+            "release/INTENZA-Color-Setup-$ver.exe.blockmap",
+            "release/INTENZA-Color-Portable-$ver.exe"
           ) | Where-Object { Test-Path $_ }
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {

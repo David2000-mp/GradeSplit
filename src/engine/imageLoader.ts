@@ -227,6 +227,7 @@ export async function loadStillFromBytes(params: {
 
   if (format === 'TIFF') {
     const decoded = decodeTiffToCanvas(bytes);
+    const tiffIcc = detectIccProfileFromBytes(bytes);
     return {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       name,
@@ -236,11 +237,9 @@ export async function loadStillFromBytes(params: {
       format: 'TIFF',
       bitDepth: decoded.bitDepth,
       fileSize: size ?? bytes.byteLength,
-      iccProfileLabel: (() => {
-        const icc = detectIccProfileFromBytes(bytes);
-        return icc.embedded ? `${icc.gamut} (${icc.profileName})` : icc.profileName;
-      })(),
-      iccGamutWarning: detectIccProfileFromBytes(bytes).wideGamutWarning,
+      iccProfileLabel: tiffIcc.embedded ? `${tiffIcc.gamut} (${tiffIcc.profileName})` : tiffIcc.profileName,
+      iccGamut: tiffIcc.gamut,
+      iccGamutWarning: tiffIcc.wideGamutWarning,
       source: decoded.canvas,
       thumbUrl: createThumb(decoded.canvas, decoded.width, decoded.height),
     };
@@ -269,6 +268,7 @@ export async function loadStillFromBytes(params: {
     bitDepth: 8,
     fileSize: size ?? bytes.byteLength,
     iccProfileLabel: iccInfo.embedded ? `${iccInfo.gamut} (${iccInfo.profileName})` : iccInfo.profileName,
+    iccGamut: iccInfo.gamut,
     iccGamutWarning: iccInfo.wideGamutWarning,
     source: img,
     thumbUrl: createThumb(img, width, height),

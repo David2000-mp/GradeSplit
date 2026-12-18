@@ -697,3 +697,63 @@ export async function applyLutToTimelineItem(options: {
     30000
   );
 }
+
+/**
+ * Applies a full 13-node editable modular INTENZA grade to a single timeline clip
+ * inside a brand-new local version (using the verified 13-node .drx template).
+ */
+export async function applyModularGradeToTimelineItem(options: {
+  itemId: string;
+  gradeName: string;
+  versionName: string;
+  nodes: DaVinciBridgeNodePayload[];
+  filesToWrite: Array<{ fileName: string; text: string }>;
+}) {
+  const templateDrxPath = getTemplateDrxPath();
+  if (!fs.existsSync(templateDrxPath)) {
+    return {
+      ok: false,
+      connected: true,
+      needsTemplate: true,
+      error:
+        'Se requiere la plantilla modular de 13 nodos (.drx). Captúrala una vez desde PowerGrade Studio → Resolve.',
+    };
+  }
+  const lutRoot = detectDaVinciLutRoot();
+  if (!lutRoot) {
+    return {
+      ok: false,
+      connected: true,
+      error: 'No se encontró la carpeta de LUTs de DaVinci Resolve en este equipo.',
+    };
+  }
+  const safeFolder =
+    String(options.gradeName || 'INTENZA_13N')
+      .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'INTENZA_13N';
+  const targetDir = path.join(lutRoot, 'INTENZA_TIMELINE', safeFolder);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const resolvedTargetDir = path.resolve(targetDir) + path.sep;
+
+  for (const f of options.filesToWrite || []) {
+    const safeFile = path.basename(String(f.fileName || '')).replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_');
+    if (!safeFile || !/\.cube$/i.test(safeFile)) continue;
+    const text = String(f.text || '');
+    if (!text || text.length > 8 * 1024 * 1024) continue;
+    const destPath = path.resolve(targetDir, safeFile);
+    if (!destPath.startsWith(resolvedTargetDir)) continue;
+    fs.writeFileSync(destPath, text, 'utf8');
+  }
+
+  return runBridgeCli(
+    'apply_modular_item',
+    {
+      itemId: options.itemId,
+      templateDrxPath,
+      versionName: options.versionName,
+      nodes: options.nodes || [],
+    },
+    45000
+  );
+}

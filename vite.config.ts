@@ -14,12 +14,39 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('lucide-react')) return 'vendor-icons';
-            if (id.includes('react-dom') || id.includes('react')) return 'vendor-react';
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/node_modules/')) {
+            if (norm.includes('lucide-react')) return 'vendor-icons';
+            if (norm.includes('react-dom') || norm.includes('/react/')) return 'vendor-react';
             return 'vendor';
           }
-          if (id.includes('/src/engine/') || id.includes('\\src\\engine\\')) {
+          if (norm.includes('/src/engine/')) {
+            // Strictly acyclic leaf chunks (only depend downward on engine-color, never vice versa)
+            if (
+              norm.includes('/webgl') ||
+              norm.includes('/opticalGpuBenchmark') ||
+              norm.includes('/shaders/')
+            ) {
+              return 'engine-webgl';
+            }
+            if (
+              norm.includes('/photoWebgl') ||
+              norm.includes('/photoExporter') ||
+              norm.includes('/photoMetadataIcc') ||
+              norm.includes('/photoPresets') ||
+              norm.includes('/photoWorkerPool') ||
+              norm.includes('/photoAutoTone')
+            ) {
+              return 'engine-photo-io';
+            }
+            if (
+              norm.includes('/reportExporter') ||
+              norm.includes('/videoExporter') ||
+              norm.includes('/premiereBridgeEngine') ||
+              norm.includes('/diagnosticsBundle')
+            ) {
+              return 'engine-reports-export';
+            }
             return 'engine-color';
           }
           return undefined;

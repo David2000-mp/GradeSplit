@@ -35,6 +35,7 @@ jobs:
       - run: npm run test:v4
       - run: npm run test:commercial
       - run: npm run test:v42
+      - run: npm run test:v43
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build

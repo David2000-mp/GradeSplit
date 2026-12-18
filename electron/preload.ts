@@ -80,6 +80,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveProjectDialog: (options: { defaultName: string; json: string }) =>
     ipcRenderer.invoke('project:save', options),
   openProjectDialog: () => ipcRenderer.invoke('project:open'),
+  writeSessionAutosave: (json: string) => ipcRenderer.invoke('session:writeAutosave', json),
+  readSessionAutosave: () => ipcRenderer.invoke('session:readAutosave'),
+  clearSessionAutosave: () => ipcRenderer.invoke('session:clearAutosave'),
+  getMigrationStatus: () => ipcRenderer.invoke('app:getMigrationStatus'),
   scanLocalLuts: (extraDirs?: string[]) => ipcRenderer.invoke('lut:scanLibrary', extraDirs),
   readLutTextByPath: (filePath: string) => ipcRenderer.invoke('lut:readText', filePath),
   openVideoDialog: () => ipcRenderer.invoke('dialog:openVideo'),
@@ -133,6 +137,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     versionName: string;
     nodeLabel?: string;
   }) => ipcRenderer.invoke('davinci:applyLutToItem', options),
+  applyModularGradeToTimelineItem: (options: {
+    itemId: string;
+    gradeName: string;
+    versionName: string;
+    nodes: unknown[];
+    filesToWrite: Array<{ fileName: string; text: string }>;
+  }) => ipcRenderer.invoke('davinci:applyModularToItem', options),
   getPremiereStatus: () => ipcRenderer.invoke('premiere:getStatus'),
   getPremiereProjectClips: () => ipcRenderer.invoke('premiere:getProjectClips'),
   readPremierePrprojClips: (prprojPath: string) => ipcRenderer.invoke('premiere:readPrprojClips', prprojPath),

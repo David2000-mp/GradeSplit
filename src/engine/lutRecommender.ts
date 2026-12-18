@@ -4,7 +4,7 @@ import {
   renderLutPreviewThumbDataUrl,
   sampleLut3DTetrahedral,
 } from './colorSpaceEngine';
-import { validateLutForSlot } from './lutInspector';
+import { isLutMetadataCompatibleWithSlot, validateLutForSlot } from './lutInspector';
 
 export interface RecommendedLutResult {
   item: LocalLutItem;
@@ -190,10 +190,8 @@ export async function findTopMatchingLocalLuts(params: {
     );
 
   const creativePool = candidates.filter((c) => {
-    if (c.category === 'conversion' || c.category === 'camera' || c.category === 'igualar') return false;
-    if (/(automatch|igualar|01_input_cst|10_look_adjust|11_look_adjust|11_secondary|12_secondary|13_output_cst)/i.test(`${c.name} ${c.pack} ${c.relPath}`)) {
-      return false;
-    }
+    if (c.category === 'igualar') return false;
+    if (!isLutMetadataCompatibleWithSlot(c, 'rec709_look').compatible) return false;
     if (isLogInputLut(c)) return false;
     if (!refIsMonochrome && isBwLut(c)) return false;
     return true;

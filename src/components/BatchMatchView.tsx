@@ -79,6 +79,8 @@ interface BatchMatchViewProps {
   onToggleExcludeClip?: (clipId: string) => void;
   timelineRun?: TimelineOperationRun | null;
   isApplyingTimeline?: boolean;
+  timelineApplyMode?: 'lut' | 'modular13';
+  onTimelineApplyModeChange?: (mode: 'lut' | 'modular13') => void;
   onApplyTimelineSafe?: (resumeOnly?: boolean) => void;
   onCancelTimelineApply?: () => void;
   onClearTimelineRun?: () => void;
@@ -137,6 +139,8 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onToggleExcludeClip,
   timelineRun = null,
   isApplyingTimeline = false,
+  timelineApplyMode = 'lut',
+  onTimelineApplyModeChange,
   onApplyTimelineSafe,
   onCancelTimelineApply,
   onClearTimelineRun,
@@ -503,28 +507,46 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
               </button>
 
               {onApplyTimelineSafe && timelineItemsList.length > 0 && (
-                isApplyingTimeline ? (
-                  <button
-                    className="btn btn-sm"
-                    style={{ borderColor: '#F04424', color: '#F04424' }}
-                    onClick={onCancelTimelineApply}
-                    title="Detener la aplicación en timeline tras el clip actual (puedes reanudar después)"
-                  >
-                    <XCircle size={13} />
-                    Cancelar envío
-                  </button>
-                ) : (
-                  <button
-                    className="btn btn-sm"
-                    style={{ borderColor: '#FFC400', color: '#FFC400' }}
-                    onClick={() => onApplyTimelineSafe(false)}
-                    disabled={isBatchExporting || summary.items.length - excludedCount <= 0}
-                    title="Aplica en DaVinci Resolve creando SIEMPRE una nueva versión por clip (respeta clips excluidos y nunca sobrescribe originales)"
-                  >
-                    <Send size={13} />
-                    Aplicar Timeline ({summary.items.length - excludedCount})
-                  </button>
-                )
+                <>
+                  {onTimelineApplyModeChange && !isApplyingTimeline && (
+                    <select
+                      className="select-input"
+                      style={{ height: 28, fontSize: 11, padding: '0 8px', width: 'auto' }}
+                      value={timelineApplyMode}
+                      onChange={(e) => onTimelineApplyModeChange(e.target.value as 'lut' | 'modular13')}
+                      title="Elige cómo aplicar en cada clip de la timeline (siempre en versión nueva)"
+                    >
+                      <option value="lut">LUT 3D rápida (1 nodo)</option>
+                      <option value="modular13">Propuesta editable (13 nodos .drx)</option>
+                    </select>
+                  )}
+                  {isApplyingTimeline ? (
+                    <button
+                      className="btn btn-sm"
+                      style={{ borderColor: '#F04424', color: '#F04424' }}
+                      onClick={onCancelTimelineApply}
+                      title="Detener la aplicación en timeline tras el clip actual (puedes reanudar después)"
+                    >
+                      <XCircle size={13} />
+                      Cancelar envío
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-sm"
+                      style={{ borderColor: '#FFC400', color: '#FFC400' }}
+                      onClick={() => onApplyTimelineSafe(false)}
+                      disabled={isBatchExporting || summary.items.length - excludedCount <= 0}
+                      title={
+                        timelineApplyMode === 'modular13'
+                          ? 'Aplica la estructura editable de 13 nodos (.drx) creando SIEMPRE una nueva versión por clip'
+                          : 'Aplica LUT 3D en DaVinci Resolve creando SIEMPRE una nueva versión por clip (respeta clips excluidos y nunca sobrescribe originales)'
+                      }
+                    >
+                      <Send size={13} />
+                      Aplicar Timeline ({summary.items.length - excludedCount})
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>

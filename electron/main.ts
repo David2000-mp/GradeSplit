@@ -15,11 +15,13 @@ import {
   listDaVinciPowerGrades,
   applyPowerGradeToItem,
   applyLutToTimelineItem,
+  applyModularGradeToTimelineItem,
   getDaVinciBridgeStatus,
   readSyncHistory,
   restoreDaVinciVersion,
   sendGradeToDaVinci,
 } from './davinciBridge';
+import { migrateLegacyUserData, UserDataMigrationResult } from './userDataMigration';
 
 // Register streaming-capable local media protocol for direct MP4/MOV video preview & frame scrubbing
 protocol.registerSchemesAsPrivileged([
@@ -38,6 +40,13 @@ protocol.registerSchemesAsPrivileged([
 let activeWatcher: fs.FSWatcher | null = null;
 const watchKnownFiles = new Set<string>();
 const watchDebounceTimers = new Map<string, NodeJS.Timeout>();
+let cachedMigrationResult: UserDataMigrationResult | null = null;
+
+function getSessionAutosaveFilePath(): string {
+  const dir = path.join(app.getPath('userData'), 'autosave');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, 'session_autosave.intenza');
+}
 
 const APP_ROOT_DIR = path.resolve(__dirname, '..');
 const UPDATE_RELEASE_DIR = process.env.GRADESPLIT_RELEASE_DIR || path.join(APP_ROOT_DIR, 'release');
@@ -535,7 +544,17 @@ process.on('uncaughtException', (err) => {
 });
 
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.gradesplit.app');
+  app.setAppUserModelId('com.intenza.color');
+}
+
+// Run safe, non-destructive GradeSplit -> INTENZA Color userData migration BEFORE Chromium initializes Local Storage
+try {
+  cachedMigrationResult = migrateLegacyUserData({
+    currentUserDataDir: app.getPath('userData'),
+    appDataDir: app.getPath('appData'),
+  });
+} catch {
+  cachedMigrationResult = null;
 }
 
 // One GradeSplit at a time: several instances each polled Resolve and made it refuse scripting calls
@@ -1844,7 +1863,7 @@ ipcMain.handle('watch:stop', async () => {
   return { ok: true };
 });
 
-// Save & Open `.gradesplit` project session files
+// Save & Open `.intenza` (and legacy `.gradesplit`) project session files
 ipcMain.handle(
   'project:save',
   async (_event, options: { defaultName: string; json: string }) => {
@@ -1857,9 +1876,12 @@ ipcMain.handle(
       title: 'Guardar proyecto INTENZA Color',
       defaultPath: path.join(
         lastExportDir || app.getPath('documents'),
-        `${safeDefault}.gradesplit`
+        `${safeDefault}.intenza`
       ),
-      filters: [{ name: 'Proyecto INTENZA Color (*.gradesplit)', extensions: ['gradesplit'] }],
+      filters: [
+        { name: 'Proyecto INTENZA Color (*.intenza)', extensions: ['intenza'] },
+        { name: 'Proyecto GradeSplit clásico (*.gradesplit)', extensions: ['gradesplit'] },
+      ],
     });
     if (res.canceled || !res.filePath) return { canceled: true };
     try {
@@ -1880,7 +1902,9 @@ ipcMain.handle('project:open', async () => {
     title: 'Abrir proyecto INTENZA Color',
     defaultPath: lastExportDir || app.getPath('documents'),
     properties: ['openFile'],
-    filters: [{ name: 'Proyecto INTENZA Color (*.gradesplit)', extensions: ['gradesplit'] }],
+    filters: [
+      { name: 'Proyectos INTENZA / GradeSplit (*.intenza, *.gradesplit)', extensions: ['intenza', 'gradesplit'] },
+    ],
   });
   if (res.canceled || res.filePaths.length === 0) return null;
   try {
@@ -1892,6 +1916,57 @@ ipcMain.handle('project:open', async () => {
   } catch {
     return null;
   }
+});
+
+// Atomic periodic session autosave in userData/autosave/session_autosave.intenza
+ipcMain.handle('session:writeAutosave', async (_event, json: string) => {
+  if (typeof json !== 'string' || Buffer.byteLength(json, 'utf-8') > MAX_PROJECT_BYTES) {
+    return { ok: false, error: 'Autosave excede el límite seguro de 16 MB.' };
+  }
+  try {
+    const target = getSessionAutosaveFilePath();
+    const tmp = `${target}.tmp`;
+    fs.writeFileSync(tmp, json, 'utf-8');
+    fs.renameSync(tmp, target);
+    return { ok: true, savedAt: new Date().toISOString() };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Error escribiendo autosave.' };
+  }
+});
+
+ipcMain.handle('session:readAutosave', async () => {
+  try {
+    const target = getSessionAutosaveFilePath();
+    if (!fs.existsSync(target)) return { ok: true, json: null, savedAt: null };
+    const stat = fs.statSync(target);
+    if (!stat.isFile() || stat.size > MAX_PROJECT_BYTES) return { ok: true, json: null, savedAt: null };
+    const json = fs.readFileSync(target, 'utf-8');
+    return { ok: true, json, savedAt: stat.mtime.toISOString() };
+  } catch (err) {
+    return { ok: false, json: null, savedAt: null, error: err instanceof Error ? err.message : 'Error leyendo autosave.' };
+  }
+});
+
+ipcMain.handle('session:clearAutosave', async () => {
+  try {
+    const target = getSessionAutosaveFilePath();
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('app:getMigrationStatus', async () => {
+  return (
+    cachedMigrationResult ?? {
+      ok: true,
+      migratedFromLegacy: false,
+      legacyDir: null,
+      currentDir: app.getPath('userData'),
+      copiedItems: [],
+    }
+  );
 });
 
 // Scan installed .cube LUT library on this PC (DaVinci Resolve LUT root + optional extra dirs)
@@ -1923,38 +1998,43 @@ function classifyLocalLut(relPath: string, fileName: string): {
     /^igualar\//i.test(norm) ||
     parts[0]?.toLowerCase() === 'igualar' ||
     /^automatch\//i.test(norm) ||
-    parts[0]?.toLowerCase() === 'automatch'
+    parts[0]?.toLowerCase() === 'automatch' ||
+    /^intenza_timeline\//i.test(norm)
   ) {
     category = 'igualar';
     pack = parts[0]?.toLowerCase() === 'automatch' ? 'AUTOMATCH (Exportados)' : 'IGUALAR (Tus LUTs)';
   } else if (
-    /(conversion|to overlay rec|to rec\.?709|to video|to extended video|log to|log-c to|c-log to|s-log\d? to|v-log to|d-log to|redlog|vfx io|hdr st|hdr hybrid|aces)/i.test(
+    /(conversion|to overlay rec|to rec\.?709|to rec\.?2020|to 2020|to video|to extended|to hlg|to pq|to st2084|to srgb|to linear|to p3|film to |log to |linear to |log-c to|c-log to|s-log\d? to|v-log to|d-log to|redlog|vfx io|hdr st|st2084|\bhlg\b|hdr hybrid|\baces\b|davinci.?wide|davinci.?int|blackmagic.*(broadcast|gen ?[456]|pocket|ursa|cinema|4k|6k))/i.test(
       lowerFull
     )
   ) {
     category = 'conversion';
   } else if (
-    /(kodak|fuji|film|16mm|super16|analogica|filmy|cinematic|2383|eterna|classic film)/i.test(lowerFull)
-  ) {
-    category = 'film';
-  } else if (
-    /^(blackmagic|sony|red|dji|panasonic|leica|olympus|samsung|arri|canon|astrodesign|dci|monitoring)/i.test(
+    /^(blackmagic|sony|red|dji|panasonic|leica|olympus|samsung|arri|canon|astrodesign|dci|monitoring|vfx io|hdr|aces)/i.test(
       parts[0] || ''
     )
   ) {
     category = 'camera';
+  } else if (
+    /(kodak|fuji|film|16mm|super16|analogica|filmy|cinematic|2383|eterna|classic film)/i.test(lowerFull)
+  ) {
+    category = 'film';
   }
 
   let spaceTag: LutSpaceTag = 'Universal';
   if (
-    /(to rec\.?709|to overlay rec|log.*to.*rec|to video|to extended|log-c to|s-log\d? to|c-log to|v-log to|d-log to|bmdfilm.*to)/i.test(
+    /(to rec\.?709|to rec\.?2020|to overlay rec|to hlg|to pq|to st2084|log.*to.*rec|film to |to video|to extended|log-c to|s-log\d? to|c-log to|v-log to|d-log to|bmdfilm.*to|blackmagic.*(broadcast|gen ?[456]|film to))/i.test(
       lowerFull
     )
   ) {
     spaceTag = 'Log → Rec.709';
   } else if (/(rec\.?709|r709|rec709)/i.test(lowerName) && !/log/i.test(lowerName)) {
     spaceTag = 'Rec.709';
-  } else if (/(slog|s-log|clog|c-log|vlog|v-log|dlog|d-log|logc|log-c|redlog|bmdfilm|\blog\b)/i.test(lowerName)) {
+  } else if (
+    /(slog\d?|s-log\d?|clog\d?|c-log\d?|vlog|v-log|dlog|d-log|logc\d?|log-c|redlog|bmdfilm|dwg|davinci.?wide|davinci.?int|\bhlg\b|\bst2084\b|\blog\b)/i.test(
+      lowerName
+    )
+  ) {
     spaceTag = 'Log';
   } else if (/(rec\.?709|r709)/i.test(lowerFull) && !/log/i.test(lowerFull)) {
     spaceTag = 'Rec.709';
@@ -2899,6 +2979,19 @@ ipcMain.handle(
     _event,
     options: { itemId: string; lutName: string; cubeText: string; versionName: string; nodeLabel?: string }
   ) => applyLutToTimelineItem(options)
+);
+ipcMain.handle(
+  'davinci:applyModularToItem',
+  async (
+    _event,
+    options: {
+      itemId: string;
+      gradeName: string;
+      versionName: string;
+      nodes: DaVinciBridgeSendRequest['nodes'];
+      filesToWrite: Array<{ fileName: string; text: string }>;
+    }
+  ) => applyModularGradeToTimelineItem(options)
 );
 
 ipcMain.handle('davinci:bridgeHistory', async () => {

@@ -27,6 +27,8 @@ import {
   ReferenceComparisonSummary,
   ReferenceIntelligenceProfile,
 } from '../engine/referenceIntelligence';
+import type { ConvertibleWideGamut } from '../engine/gamutConversion';
+import type { ResolveClosedLoopReport } from '../engine/closedLoopVerify';
 import type { BrandIntroPreset } from './IntenzaBrandOverlays';
 import { SimilarityPanel } from './SimilarityPanel';
 
@@ -77,6 +79,14 @@ interface RightInspectorProps {
   onOpenPowerGrade: () => void;
   onExportClientReport?: () => void;
   onExportReferenceJson?: () => void;
+  wideGamutSource?: ConvertibleWideGamut | null;
+  wideGamutConvertActive?: boolean;
+  wideGamutOutOfGamutPct?: number | null;
+  onToggleWideGamutConvert?: (enabled: boolean) => void;
+  resolveConnected?: boolean;
+  isVerifyingResolve?: boolean;
+  closedLoopReport?: ResolveClosedLoopReport | null;
+  onVerifyInResolve?: () => void;
   matchTop?: React.ReactNode; // e.g. light-ranked references + real print, shown above the similarity panel
 }
 
@@ -152,6 +162,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onOpenPowerGrade,
   onExportClientReport,
   onExportReferenceJson,
+  wideGamutSource = null,
+  wideGamutConvertActive = false,
+  wideGamutOutOfGamutPct = null,
+  onToggleWideGamutConvert,
+  resolveConnected = false,
+  isVerifyingResolve = false,
+  closedLoopReport = null,
+  onVerifyInResolve,
   matchTop,
 }) => {
   const [openDivider, setOpenDivider] = useState(false);
@@ -217,6 +235,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             onOpenPowerGrade={onOpenPowerGrade}
             onExportClientReport={onExportClientReport}
             onExportReferenceJson={onExportReferenceJson}
+            wideGamutSource={wideGamutSource}
+            wideGamutConvertActive={wideGamutConvertActive}
+            wideGamutOutOfGamutPct={wideGamutOutOfGamutPct}
+            onToggleWideGamutConvert={onToggleWideGamutConvert}
+            resolveConnected={resolveConnected}
+            isVerifyingResolve={isVerifyingResolve}
+            closedLoopReport={closedLoopReport}
+            onVerifyInResolve={onVerifyInResolve}
           />
         )}
 

@@ -1496,6 +1496,148 @@ def cmd_apply_lut_item(payload):
     }
 
 
+def cmd_apply_modular_item(payload):
+    """Applies a 13-node modular INTENZA grade (using verified .drx template) to a single timeline clip in a BRAND-NEW version."""
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+    pm = resolve_app.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    timeline = project.GetCurrentTimeline() if project else None
+    if not timeline:
+        return {"ok": False, "connected": True, "error": "No hay timeline activa en DaVinci Resolve."}
+
+    item_id = str(payload.get("itemId") or "")
+    template_drx = str(payload.get("templateDrxPath") or "").strip()
+    nodes = payload.get("nodes") or []
+    if not template_drx or not os.path.isfile(template_drx):
+        return {
+            "ok": False,
+            "connected": True,
+            "needsTemplate": True,
+            "error": "No se encontró la plantilla modular de 13 nodos (.drx). Captúrala primero desde PowerGrade Studio.",
+        }
+
+    item = next((it for _, it in _timeline_video_items(timeline) if it.GetUniqueId() == item_id), None)
+    if not item:
+        return {"ok": False, "connected": True, "error": "El clip ya no está en la timeline."}
+
+    previous = None
+    try:
+        cv = item.GetCurrentVersion()
+        previous = cv.get("versionName") if isinstance(cv, dict) else None
+    except Exception:
+        pass
+
+    base = "".join(c if c.isalnum() or c in "_-" else "_" for c in str(payload.get("versionName") or "INTENZA_13N"))[:24] or "INTENZA_13N"
+    existing = item.GetVersionNameList(0) or []
+    cand, n = base, 2
+    while cand in existing:
+        cand = f"{base}_{n}"
+        n += 1
+
+    if not item.AddVersion(cand, 0):
+        return {"ok": False, "connected": True, "error": f"No se pudo crear una versión nueva; no se tocó '{previous}'."}
+    try:
+        item.LoadVersionByName(cand, 0)
+    except Exception:
+        pass
+    cv = item.GetCurrentVersion()
+    if not (isinstance(cv, dict) and cv.get("versionName") == cand):
+        _abandon_new_version(item, previous, cand)
+        return {"ok": False, "connected": True, "error": f"No se pudo activar la versión nueva '{cand}'; se canceló sin tocar '{previous}'."}
+
+    graph = item.GetNodeGraph()
+    if not graph:
+        _abandon_new_version(item, previous, cand)
+        return {"ok": False, "connected": True, "error": "No se pudo obtener el grafo de nodos del clip."}
+
+    if not graph.ApplyGradeFromDRX(template_drx, 0):
+        _abandon_new_version(item, previous, cand)
+        return {"ok": False, "connected": True, "error": f"Resolve no aplicó la plantilla .drx en '{cand}'; se restauró '{previous}'."}
+
+    try:
+        num_nodes = int(graph.GetNumNodes() or 0)
+    except Exception:
+        num_nodes = 0
+    required = len(nodes) if isinstance(nodes, list) and len(nodes) > 0 else 13
+    if num_nodes < required:
+        _abandon_new_version(item, previous, cand)
+        return {
+            "ok": False,
+            "connected": True,
+            "needsTemplate": True,
+            "error": f"La plantilla creó {num_nodes} nodos (se requieren {required}); se restauró '{previous}'.",
+        }
+
+    try:
+        project.RefreshLUTList()
+    except Exception:
+        pass
+
+    applied_count = 0
+    for nd in nodes:
+        try:
+            idx = int(nd.get("index") or 0)
+            if idx < 1 or idx > num_nodes:
+                continue
+            label = str(nd.get("label") or f"N{idx:02d}")[:28]
+            color = str(nd.get("color") or "Yellow")
+            enabled = bool(nd.get("enabled", True))
+            kind = str(nd.get("kind") or "passthrough")
+            try:
+                graph.SetNodeLabel(idx, label)
+            except Exception:
+                pass
+            try:
+                graph.SetNodeColor(idx, color)
+            except Exception:
+                pass
+            node_ok = True
+            if kind == "cdl" and isinstance(nd.get("cdl"), dict):
+                cdl = nd["cdl"]
+                cdl_map = {
+                    "NodeIndex": str(idx),
+                    "Slope": str(cdl.get("slope") or "1.0 1.0 1.0"),
+                    "Offset": str(cdl.get("offset") or "0.0 0.0 0.0"),
+                    "Power": str(cdl.get("power") or "1.0 1.0 1.0"),
+                    "Saturation": str(cdl.get("saturation") or "1.0"),
+                }
+                node_ok = bool(item.SetCDL(cdl_map))
+            elif kind == "lut" and nd.get("lutRel"):
+                node_ok = bool(graph.SetLUT(idx, str(nd["lutRel"])))
+            try:
+                graph.SetNodeEnabled(idx, enabled)
+            except Exception:
+                pass
+            if node_ok:
+                applied_count += 1
+        except Exception:
+            pass
+
+    if applied_count == 0:
+        _abandon_new_version(item, previous, cand)
+        return {
+            "ok": False,
+            "connected": True,
+            "clipName": item.GetName(),
+            "previousVersion": previous,
+            "activeVersion": previous,
+            "appliedNodeCount": 0,
+            "error": f"No se aplicó ningún nodo modular en '{cand}'; se restauró '{previous}'.",
+        }
+
+    return {
+        "ok": True,
+        "connected": True,
+        "clipName": item.GetName(),
+        "previousVersion": previous,
+        "activeVersion": cand,
+        "appliedNodeCount": applied_count,
+        "error": None,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cmd", required=True)
@@ -1526,6 +1668,8 @@ def main():
             res = cmd_apply_drx_item(payload)
         elif args.cmd == "apply_lut_item":
             res = cmd_apply_lut_item(payload)
+        elif args.cmd == "apply_modular_item":
+            res = cmd_apply_modular_item(payload)
         else:
             res = {"ok": False, "error": f"Comando desconocido: {args.cmd}"}
         emit(res)

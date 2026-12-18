@@ -42,10 +42,60 @@ export interface LutCompatibilityResult {
 }
 
 const LOG_NAME_RE =
-  /\b(dwg|davinci.?wide|davinci.?int|slog|s-log|clog|c-log|dlog|d-log|vlog|v-log|logc|redlog|bmdfilm|cineon|arri.?log|apple.?log|f-?log|n-?log)\b/i;
-const TO_709_RE = /(to.?709|to.?rec|->\s*709|log2rec|cst|conversion|technical)/i;
+  /\b(dwg|davinci.?wide|davinci.?int|slog\d?|s-log\d?|clog\d?|c-log\d?|dlog|d-log|vlog|v-log|logc\d?|redlog\w*|bmdfilm|cineon|arri.?log\w*|apple.?log|f-?log\d?|n-?log|s-?gamut\w*|v-?gamut|blackmagic\s+(broadcast|gen\s*[456]|pocket|ursa|cinema|production|film)|gen\s*[456]\s+(film|video|extended|davinci))\b/i;
+const TO_709_RE =
+  /(to.?709|to.?rec\.?(709|2020)|to.?2020|to.?hlg|to.?pq|to.?st2084|to.?extended|to.?video|to.?linear|to.?srgb|to.?p3|->\s*(709|rec|video|hlg|pq)|film\s+to\s+|log\s+to\s+|linear\s+to\s+|log2rec|\bhlg\b|\bst2084\b|\bpq\b|vfx\s*io|\baces\b|\bcst\b|conversion|technical)/i;
 const INTERNAL_GS_RE =
-  /(automatch|igualar|01_input_cst|05_film_negative|06_film_developer|07_film_compression|08_print_film|09_cmy_color_head|10_look_adjust|11_secondary|13_output_cst|_master_(33|65)cube)/i;
+  /(automatch|intenza_timeline|01_input_cst|05_output_cst|05_film_negative|06_film_developer|07_film_compression|08_print_film|09_cmy_color_head|10_look_adjust|11_look_adjust|11_secondary|12_secondary|13_output_cst|_master_(33|65)cube)/i;
+
+/**
+ * Fast, zero-I/O metadata compatibility gate shared by the LUT Library Sidebar,
+ * LUT Recommender, and strict slot validator. Ensures LUTs incompatible with the
+ * Display Rec.709 Look slot (e.g. Blackmagic Broadcast Film to Rec2020 HLG, Log->709,
+ * camera vendor technical LUTs, DWG/AUTOMATCH internal stages) are filtered out BEFORE
+ * the user clicks them.
+ */
+export function isLutMetadataCompatibleWithSlot(
+  meta: { name?: string; relPath?: string; pack?: string; spaceTag?: string; category?: string },
+  slotDomain: 'rec709_look' | 'log_cst'
+): { compatible: boolean; reason?: string } {
+  const fullId = `${meta.name ?? ''} ${meta.relPath ?? ''} ${meta.pack ?? ''}`;
+  const isInternal = INTERNAL_GS_RE.test(fullId);
+
+  if (slotDomain === 'rec709_look') {
+    if (isInternal) {
+      return {
+        compatible: false,
+        reason: 'LUT interna de etapa modular (AUTOMATCH / CST), no es un Look LUT Rec.709.',
+      };
+    }
+    if (meta.category === 'conversion' || meta.category === 'camera') {
+      return {
+        compatible: false,
+        reason: 'LUT técnica de cámara o conversión Log/HDR, incompatible con la ranura Look Rec.709.',
+      };
+    }
+    if (meta.spaceTag === 'Log' || meta.spaceTag === 'Log → Rec.709') {
+      return {
+        compatible: false,
+        reason: `Requiere entrada ${meta.spaceTag}, incompatible con la ranura Display Rec.709.`,
+      };
+    }
+    if (LOG_NAME_RE.test(fullId) || TO_709_RE.test(fullId)) {
+      return {
+        compatible: false,
+        reason: 'LUT de conversión técnica / entrada Log o salida HDR/Rec.2020, incompatible con Display Rec.709.',
+      };
+    }
+    return { compatible: true };
+  }
+
+  // slotDomain === 'log_cst'
+  if (isInternal && !/01_input_cst/i.test(meta.name ?? '')) {
+    return { compatible: false, reason: 'No es una LUT técnica de conversión CST de entrada.' };
+  }
+  return { compatible: true };
+}
 
 /**
  * Performs a full mathematical & metadata audit of any 3D `.cube` LUT:

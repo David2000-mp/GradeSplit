@@ -22,9 +22,9 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $relDir = Join-Path $Root 'release'
 $yml = Join-Path $relDir 'latest.yml'
-$setup = Join-Path $relDir "GradeSplit-Setup-$version.exe"
+$setup = Join-Path $relDir "INTENZA-Color-Setup-$version.exe"
 $blockmap = "$setup.blockmap"
-$portable = Join-Path $relDir "GradeSplit-Portable-$version.exe"
+$portable = Join-Path $relDir "INTENZA-Color-Portable-$version.exe"
 
 foreach ($f in @($yml, $setup, $blockmap, $portable)) {
   if (-not (Test-Path $f)) {

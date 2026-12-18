@@ -101,6 +101,15 @@ export interface LoadedStill {
   bitDepth?: number;
   fileSize?: number;
   iccProfileLabel?: string;
+  iccGamut?:
+    | 'sRGB / Rec.709'
+    | 'Display P3'
+    | 'Adobe RGB (1998)'
+    | 'ProPhoto RGB'
+    | 'Rec.2020'
+    | 'Custom ICC'
+    | 'Untagged (sRGB)';
+  iccGamutConvertedFrom?: string | null;
   iccGamutWarning?: string | null;
   source: HTMLCanvasElement | HTMLImageElement;
   thumbUrl: string;
@@ -584,6 +593,32 @@ export interface ElectronAPI {
     activeVersion?: string;
     lutRelPath?: string;
     error?: string | null;
+  }>;
+  applyModularGradeToTimelineItem?: (options: {
+    itemId: string;
+    gradeName: string;
+    versionName: string;
+    nodes: DaVinciBridgeNodePayload[];
+    filesToWrite: Array<{ fileName: string; text: string }>;
+  }) => Promise<{
+    ok: boolean;
+    connected: boolean;
+    clipName?: string;
+    previousVersion?: string | null;
+    activeVersion?: string;
+    appliedNodeCount?: number;
+    needsTemplate?: boolean;
+    error?: string | null;
+  }>;
+  writeSessionAutosave?: (json: string) => Promise<{ ok: boolean; savedAt?: string; error?: string }>;
+  readSessionAutosave?: () => Promise<{ ok: boolean; json?: string | null; savedAt?: string | null; error?: string }>;
+  clearSessionAutosave?: () => Promise<{ ok: boolean }>;
+  getMigrationStatus?: () => Promise<{
+    ok: boolean;
+    migratedFromLegacy: boolean;
+    legacyDir?: string | null;
+    currentDir?: string;
+    copiedItems?: string[];
   }>;
   getPremiereStatus?: () => Promise<{
     premiereInstalled: boolean;

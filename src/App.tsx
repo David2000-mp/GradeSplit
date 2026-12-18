@@ -97,16 +97,28 @@ import {
   compareReferenceProfiles,
 } from './engine/referenceIntelligence';
 import {
-  TimelineOperationRun,
-  clearTimelineOperationRun,
-  createTimelineOperationRun,
-  finalizeTimelineRun,
-  getPendingEntries,
-  loadTimelineOperationRun,
-  saveTimelineOperationRun,
+  convertWideGamutStillToSrgb,
+  isConvertibleWideGamut,
+} from './engine/gamutConversion';
+import {
+  buildClosedLoopVerifyReport,
+  ResolveClosedLoopReport,
+} from './engine/closedLoopVerify';
+import {
+  buildIntenzaSessionData,
+  hasRecoverableSessionContent,
+  IntenzaSessionData,
+  parseIntenzaSession,
+  serializeIntenzaSession,
+} from './engine/sessionManager';
+import {
+  readMigratedStorageItem,
+  writeMigratedStorageItem,
+} from './engine/storageMigration';
+import {
   summarizeTimelineRun,
-  updateTimelineEntry,
 } from './engine/timelineOperationLog';
+import { useTimelineIntelligence } from './hooks/useTimelineIntelligence';
 import {
   BatchClipMatch,
   buildBatchReportText,
@@ -115,7 +127,6 @@ import {
   summarizeBatch,
   BatchMatchSummary,
 } from './engine/batchMatcher';
-import { cameraBrandOf } from './engine/batchMatcher';
 const BatchMatchView = lazy(() =>
   import('./components/BatchMatchView').then((m) => ({ default: m.BatchMatchView }))
 );
@@ -200,12 +211,15 @@ export default function App() {
 
   // DaVinci Folder, Watch Folder, Export & Updates
   const [davinciLutDir, setDavinciLutDir] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(DAVINCI_LUT_DIR_KEY) || DEFAULT_DAVINCI_LUT_DIR;
-    } catch {
-      return DEFAULT_DAVINCI_LUT_DIR;
-    }
+    return (
+      readMigratedStorageItem('intenza_davinci_lut_dir_v1', DAVINCI_LUT_DIR_KEY) ||
+      DEFAULT_DAVINCI_LUT_DIR
+    );
   });
+  const [autosaveRecovery, setAutosaveRecovery] = useState<{
+    data: IntenzaSessionData;
+    savedAt: string | null;
+  } | null>(null);
   const [watchFolderPath, setWatchFolderPath] = useState<string | null>(null);
   const [pendingLutSave, setPendingLutSave] = useState<{
     fileName: string;
@@ -217,7 +231,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('4.2.0');
+  const [appVersion, setAppVersion] = useState<string>('4.3.0');
   const [showSplash, setShowSplash] = useState<boolean>(() => !isSplashDisabled());
   const [videoBrandIntro, setVideoBrandIntro] = useState<BrandIntroPreset>('none');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
@@ -479,10 +493,41 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [finalStill, visorRefRanking]);
 
+  const [convertWideGamutRef, setConvertWideGamutRef] = useState(false);
+  const [closedLoopReport, setClosedLoopReport] = useState<ResolveClosedLoopReport | null>(null);
+  const [isVerifyingResolve, setIsVerifyingResolve] = useState(false);
+
+  const convertedRefBundle = useMemo(() => {
+    if (!convertWideGamutRef || !refStill || !isConvertibleWideGamut(refStill.iccGamut)) {
+      return null;
+    }
+    try {
+      return convertWideGamutStillToSrgb(refStill, refStill.iccGamut);
+    } catch {
+      return null;
+    }
+  }, [convertWideGamutRef, refStill]);
+
+  useEffect(() => {
+    return () => {
+      if (convertedRefBundle && convertedRefBundle.still.source instanceof HTMLCanvasElement) {
+        convertedRefBundle.still.source.width = 0;
+        convertedRefBundle.still.source.height = 0;
+      }
+    };
+  }, [convertedRefBundle]);
+
+  const effectiveRefStill = convertedRefBundle?.still ?? refStill;
+
+  // Reset closed-loop report when the active pair changes
+  useEffect(() => {
+    setClosedLoopReport(null);
+  }, [refStill?.id, finalStill?.id]);
+
   const lutTargetStills = useMemo(() => {
     if (lutSettings.useAllGalleryRefs && galleryRefs.length > 0) return galleryRefs;
-    return refStill ? [refStill] : [];
-  }, [lutSettings.useAllGalleryRefs, galleryRefs, refStill]);
+    return effectiveRefStill ? [effectiveRefStill] : [];
+  }, [lutSettings.useAllGalleryRefs, galleryRefs, effectiveRefStill]);
 
   // Live LUT preview (either external .cube OR generated 5-stage Match LUT)
   const lutPreviewStill = useMemo(() => {
@@ -510,32 +555,32 @@ export default function App() {
   }, [lutPreviewStill]);
 
   const similarityReport = useMemo(() => {
-    if (!refStill || !finalStill) return null;
+    if (!effectiveRefStill || !finalStill) return null;
     try {
-      return computeColorSimilarity(refStill, finalStill, roi);
+      return computeColorSimilarity(effectiveRefStill, finalStill, roi);
     } catch {
       return null;
     }
-  }, [refStill, finalStill, roi]);
+  }, [effectiveRefStill, finalStill, roi]);
 
   const postLutScore = useMemo(() => {
-    if (!refStill || !lutPreviewStill) return null;
+    if (!effectiveRefStill || !lutPreviewStill) return null;
     try {
-      return computeColorSimilarity(refStill, lutPreviewStill, roi).overall;
+      return computeColorSimilarity(effectiveRefStill, lutPreviewStill, roi).overall;
     } catch {
       return null;
     }
-  }, [refStill, lutPreviewStill, roi]);
+  }, [effectiveRefStill, lutPreviewStill, roi]);
 
   // Commercial Pillar A: Deterministic Reference Intelligence & Reference-to-Reference Comparison
   const refIntelligence = useMemo(() => {
-    if (!refStill) return null;
+    if (!effectiveRefStill) return null;
     try {
-      return analyzeReferenceStill(refStill, roi);
+      return analyzeReferenceStill(effectiveRefStill, roi);
     } catch {
       return null;
     }
-  }, [refStill, roi]);
+  }, [effectiveRefStill, roi]);
 
   const refComparison = useMemo(() => {
     if (!refIntelligence || galleryRefs.length < 2) return null;
@@ -548,28 +593,13 @@ export default function App() {
     }
   }, [refIntelligence, galleryRefs, refStill?.id]);
 
-  // Commercial Pillar C: Per-clip exclusion & non-destructive Timeline Operation Log / Recovery
-  const [excludedClipIds, setExcludedClipIds] = useState<Record<string, boolean>>({});
-  const [timelineRun, setTimelineRun] = useState<TimelineOperationRun | null>(() =>
-    loadTimelineOperationRun()
-  );
-  const [isApplyingTimeline, setIsApplyingTimeline] = useState(false);
-  const cancelTimelineApplyRef = useRef(false);
-
-  const handleToggleExcludeClip = useCallback((clipId: string) => {
-    setExcludedClipIds((prev) => {
-      const next = { ...prev };
-      if (next[clipId]) delete next[clipId];
-      else next[clipId] = true;
-      return next;
-    });
-  }, []);
+  // (Timeline Intelligence hook is initialized below once resolveStatus & timelineReadingRef exist)
 
   // Stage stills: either Ref | Final(+LUT) OR Clip Original | Clip + LUT!
   const displayedRefStill =
     previewLutActive && lutPreviewStill && lutCompareMode === 'orig-vs-lut'
       ? finalStill
-      : refStill;
+      : effectiveRefStill;
   const displayedFinalStill = lutPreviewStill ?? finalStill;
 
   const exportLayout = useMemo(
@@ -717,14 +747,50 @@ export default function App() {
   // PowerGrade polls the bridge itself and reports its status up; elsewhere the app polls here: every 1.5 s
   // while the Visor follows Resolve, every 4 s otherwise. Followed frames replace Final once the playhead
   // has stayed put for two polls (playback must not trigger a capture storm).
-  const [followResolve, setFollowResolve] = useState<boolean>(() => localStorage.getItem('gs.followResolve') !== '0');
-  useEffect(() => localStorage.setItem('gs.followResolve', followResolve ? '1' : '0'), [followResolve]);
+  const [followResolve, setFollowResolve] = useState<boolean>(
+    () => readMigratedStorageItem('intenza.followResolve', 'gs.followResolve') !== '0'
+  );
+  useEffect(
+    () => writeMigratedStorageItem('intenza.followResolve', 'gs.followResolve', followResolve ? '1' : '0'),
+    [followResolve]
+  );
   const [resolveStatus, setResolveStatus] = useState<DaVinciBridgeStatus | null>(null);
   const followKeyRef = useRef('');
   const followPendingRef = useRef('');
   const followBusyRef = useRef(false);
   // while the Lote reads the timeline the playhead jumps clip to clip: "Seguir" must not capture those frames
   const timelineReadingRef = useRef(false);
+
+  // ---- Lote ↔ Resolve: modular Timeline Intelligence hook ----
+  const {
+    timelineInfo,
+    timelineProgress,
+    excludedClipIds,
+    setExcludedClipIds,
+    timelineRun,
+    isApplyingTimeline,
+    timelineApplyMode,
+    setTimelineApplyMode,
+    powerGrades,
+    readingPowerGrades,
+    pgSuggestions,
+    toggleExcludeClip: handleToggleExcludeClip,
+    handleReadTimeline,
+    handleReadPowerGrades,
+    handleApplyPowerGrade,
+    handleApplyTimelineSafe,
+    handleCancelTimelineApply,
+    clearTimelineRun,
+    resetTimelineInfo,
+  } = useTimelineIntelligence({
+    batchRefs,
+    batchSummary,
+    lutSettings,
+    timelineNameFallback: resolveStatus?.timelineName || config.metaProject || 'Timeline activa',
+    timelineReadingRef,
+    setBatchClips,
+    showToast,
+  });
   const finalStillRef = useRef(finalStill);
   finalStillRef.current = finalStill;
   useEffect(() => {
@@ -1195,7 +1261,7 @@ export default function App() {
     if (picked) {
       setDavinciLutDir(picked);
       try {
-        localStorage.setItem(DAVINCI_LUT_DIR_KEY, picked);
+        writeMigratedStorageItem('intenza_davinci_lut_dir_v1', DAVINCI_LUT_DIR_KEY, picked);
       } catch {
         // ignore
       }
@@ -1308,42 +1374,16 @@ export default function App() {
     }
   }, [watchFolderPath, showToast]);
 
-  // Save & Open `.gradesplit` project files
-  const handleSaveProject = useCallback(async () => {
-    if (!window.electronAPI?.saveProjectDialog) return;
-    const data: ProjectFileData = {
-      version: 3,
-      savedAt: new Date().toISOString(),
-      config,
-      davinciLutDir,
-      refPath: refStill?.filePath,
-      finalPath: finalStill?.filePath,
-      batchRefPaths: batchRefs.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
-      batchClipPaths: batchClips.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
-      watermarkDataUrl: watermark?.dataUrl,
-      watermarkName: watermark?.name,
-      photoDevelopByKey: Object.keys(photoEditsMap).length > 0 ? photoEditsMap : undefined,
-    };
-    const defaultName =
-      (config.metaProject.trim() || 'MiProyecto_Color').replace(/[^a-zA-Z0-9_\-]+/g, '_');
-    const saved = await window.electronAPI.saveProjectDialog({
-      defaultName,
-      json: JSON.stringify(data, null, 2),
-    });
-    if (saved.error) showToast({ message: saved.error, type: 'error' });
-    else if (!saved.canceled && saved.filePath) {
-      showToast({ message: 'Proyecto .gradesplit guardado.', type: 'success', filePath: saved.filePath }, 5000);
-    }
-  }, [config, davinciLutDir, refStill, finalStill, batchRefs, batchClips, watermark, photoEditsMap, showToast]);
-
-  const handleOpenProject = useCallback(async () => {
-    if (!window.electronAPI?.openProjectDialog || !window.electronAPI?.readFileByPath) return;
-    const picked = await window.electronAPI.openProjectDialog();
-    if (!picked) return;
-    try {
-      const data = safeJsonParse<ProjectFileData>(picked.json, 16 * 1024 * 1024);
+  // Shared helper to hydrate an `.intenza` or legacy `.gradesplit` session payload
+  const hydrateSessionData = useCallback(
+    async (data: IntenzaSessionData, sourceLabel: string) => {
       if (data.config) setConfig({ ...DEFAULT_CONFIG, ...data.config });
       if (data.davinciLutDir) setDavinciLutDir(data.davinciLutDir);
+      if (data.lutSettings) setLutSettings((prev) => ({ ...prev, ...data.lutSettings }));
+      if (typeof data.convertWideGamutRef === 'boolean') {
+        setConvertWideGamutRef(data.convertWideGamutRef);
+      }
+      if (data.workspaceView) setWorkspaceView(data.workspaceView);
       if (data.watermarkDataUrl && data.watermarkName) {
         const wm = await loadWatermarkFromDataUrl(data.watermarkDataUrl, data.watermarkName);
         setWatermark(wm);
@@ -1361,8 +1401,8 @@ export default function App() {
       }
 
       const loadByPath = async (fp?: string): Promise<LoadedStill | null> => {
-        if (!fp) return null;
-        const f = await window.electronAPI!.readFileByPath(fp);
+        if (!fp || !window.electronAPI?.readFileByPath) return null;
+        const f = await window.electronAPI.readFileByPath(fp);
         if (!f) return null;
         return loadStillFromBytes({ bytes: f.buffer, name: f.name, filePath: f.filePath, size: f.size });
       };
@@ -1378,14 +1418,128 @@ export default function App() {
       if (r) setRefStill(r);
       if (fn) setFinalStill(fn);
       if (loadedBRefs.length) setBatchRefs(loadedBRefs);
-      if (loadedBClips.length) setBatchClips(loadedBClips);
+      if (loadedBClips.length) {
+        setBatchClips(loadedBClips);
+        if (data.excludedClipPaths && data.excludedClipPaths.length > 0) {
+          const exSet = new Set(data.excludedClipPaths.map((p) => p.toLowerCase()));
+          const restoredEx: Record<string, boolean> = {};
+          for (const clip of loadedBClips) {
+            if (clip.filePath && exSet.has(clip.filePath.toLowerCase())) {
+              restoredEx[clip.id] = true;
+            }
+          }
+          setExcludedClipIds(restoredEx);
+        }
+      }
       const all = [r, fn, ...loadedBRefs, ...loadedBClips].filter((x): x is LoadedStill => Boolean(x));
       if (all.length) setGallery(all);
-      showToast({ message: `Proyecto "${picked.name}" abierto.`, type: 'success' }, 3500);
-    } catch {
-      showToast({ message: 'No se pudo leer el archivo .gradesplit.', type: 'error' });
+      showToast({ message: `Sesión "${sourceLabel}" cargada.`, type: 'success' }, 3500);
+    },
+    [setExcludedClipIds, showToast]
+  );
+
+  // Build current INTENZA session snapshot (for both manual Save and periodic Autosave)
+  const buildCurrentSessionSnapshot = useCallback(
+    (autosaveReason: 'periodic' | 'manual' = 'manual'): IntenzaSessionData => {
+      const excludedClipPaths = batchClips
+        .filter((c) => Boolean(excludedClipIds[c.id]) && Boolean(c.filePath))
+        .map((c) => c.filePath as string);
+      return buildIntenzaSessionData({
+        config,
+        davinciLutDir,
+        refPath: refStill?.filePath,
+        finalPath: finalStill?.filePath,
+        batchRefPaths: batchRefs.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
+        batchClipPaths: batchClips.map((s) => s.filePath).filter((p): p is string => Boolean(p)),
+        excludedClipPaths,
+        lutSettings,
+        workspaceView,
+        convertWideGamutRef,
+        watermarkDataUrl: watermark?.dataUrl,
+        watermarkName: watermark?.name,
+        photoDevelopByKey: Object.keys(photoEditsMap).length > 0 ? photoEditsMap : undefined,
+        autosaveReason,
+      });
+    },
+    [
+      config,
+      davinciLutDir,
+      refStill,
+      finalStill,
+      batchRefs,
+      batchClips,
+      excludedClipIds,
+      lutSettings,
+      workspaceView,
+      convertWideGamutRef,
+      watermark,
+      photoEditsMap,
+    ]
+  );
+
+  // Check for recoverable autosave on startup
+  useEffect(() => {
+    let active = true;
+    const checkAutosave = async () => {
+      try {
+        const res = await window.electronAPI?.readSessionAutosave?.();
+        if (!active || !res?.ok || !res.json) return;
+        const parsed = parseIntenzaSession(res.json);
+        if (hasRecoverableSessionContent(parsed)) {
+          setAutosaveRecovery({ data: parsed, savedAt: res.savedAt ?? parsed.savedAt ?? null });
+        }
+      } catch {
+        // Ignore corrupted or unavailable autosave
+      }
+    };
+    void checkAutosave();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Periodic autosave every 30s when workspace contains active session content
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const snap = buildCurrentSessionSnapshot('periodic');
+      if (!hasRecoverableSessionContent(snap)) return;
+      const json = serializeIntenzaSession(snap);
+      void window.electronAPI?.writeSessionAutosave?.(json);
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [buildCurrentSessionSnapshot]);
+
+  // Save & Open `.intenza` (with `.gradesplit` backward compatibility) project files
+  const handleSaveProject = useCallback(async () => {
+    if (!window.electronAPI?.saveProjectDialog) return;
+    const data = buildCurrentSessionSnapshot('manual');
+    const json = serializeIntenzaSession(data);
+    const defaultName =
+      (config.metaProject.trim() || 'MiProyecto_INTENZA').replace(/[^a-zA-Z0-9_\-]+/g, '_');
+    const saved = await window.electronAPI.saveProjectDialog({
+      defaultName,
+      json,
+    });
+    if (saved.error) showToast({ message: saved.error, type: 'error' });
+    else if (!saved.canceled && saved.filePath) {
+      void window.electronAPI?.clearSessionAutosave?.();
+      setAutosaveRecovery(null);
+      showToast({ message: 'Proyecto .intenza guardado.', type: 'success', filePath: saved.filePath }, 5000);
     }
-  }, [showToast]);
+  }, [buildCurrentSessionSnapshot, config.metaProject, showToast]);
+
+  const handleOpenProject = useCallback(async () => {
+    if (!window.electronAPI?.openProjectDialog || !window.electronAPI?.readFileByPath) return;
+    const picked = await window.electronAPI.openProjectDialog();
+    if (!picked) return;
+    try {
+      const data = parseIntenzaSession(picked.json);
+      await hydrateSessionData(data, picked.name);
+      setAutosaveRecovery(null);
+    } catch {
+      showToast({ message: 'No se pudo leer el archivo .intenza / .gradesplit.', type: 'error' });
+    }
+  }, [hydrateSessionData, showToast]);
 
   // Still & Video file loading
   const handleLoadFilesForSlot = useCallback(
@@ -1602,150 +1756,7 @@ export default function App() {
   }, []);
 
 
-  // ---- Lote ↔ Resolve: read the timeline's graded frames, and the project's PowerGrades ----
-  const [timelineInfo, setTimelineInfo] = useState<Record<string, TimelineFrameItem>>({});
-  const [timelineProgress, setTimelineProgress] = useState<{ done: number; total: number } | null>(null);
-  const handleReadTimeline = useCallback(async () => {
-    const api = window.electronAPI;
-    if (!api?.readTimelineFrames || timelineProgress) return;
-    setTimelineProgress({ done: 0, total: 0 });
-    timelineReadingRef.current = true;
-    const loaded: LoadedStill[] = [];
-    const info: Record<string, TimelineFrameItem> = {};
-    let failed = 0;
-    try {
-      let total = Infinity;
-      for (let start = 0; start < total; start += 6) {
-        const res = await api.readTimelineFrames(start, 6);
-        if (!res.ok) {
-          showToast({ message: res.connected ? res.error ?? 'Resolve no devolvió la línea de tiempo.' : 'DaVinci Resolve no está abierto o no responde.', type: 'error' });
-          break;
-        }
-        total = res.total ?? 0;
-        for (const it of res.items ?? []) {
-          if (!it.bytes) {
-            failed++;
-            continue;
-          }
-          const still = {
-            ...(await loadStillFromBytes({ bytes: it.bytes, name: `${(it.name ?? 'Clip').replace(/\.[^.]+$/, '')} @ ${it.timecode ?? ''}.png` })),
-            // its own mark: "Seguir" may replace a followed frame, never a timeline clip opened from the Lote
-            format: 'RESOLVE_TIMELINE',
-          };
-          const { bytes: _b, ...meta } = it;
-          info[still.id] = meta;
-          loaded.push(still);
-        }
-        setTimelineProgress({ done: Math.min(total, start + 6), total });
-      }
-      if (loaded.length) {
-        setTimelineInfo(info);
-        setBatchClips(loaded);
-        showToast({
-          message: `${loaded.length} clips leídos de Resolve${failed ? ` (${failed} sin cuadro)` : ''}. El cabezal volvió a su sitio.`,
-          type: failed ? 'info' : 'success',
-        }, 4000);
-      }
-    } catch (err) {
-      showToast({ message: err instanceof Error ? err.message : 'No se pudo leer la línea de tiempo.', type: 'error' });
-    } finally {
-      timelineReadingRef.current = false;
-      setTimelineProgress(null);
-    }
-  }, [timelineProgress, showToast]);
-
-  const [powerGrades, setPowerGrades] = useState<Array<{ still: LoadedStill; label: string; album: string; drxPath: string | null }>>([]);
-  const [readingPowerGrades, setReadingPowerGrades] = useState(false);
-  const handleReadPowerGrades = useCallback(async () => {
-    const api = window.electronAPI;
-    if (!api?.listDaVinciPowerGrades) return;
-    setReadingPowerGrades(true);
-    try {
-      const res = await api.listDaVinciPowerGrades();
-      if (!res.ok) {
-        showToast({ message: res.connected ? res.error ?? 'Resolve no devolvió los PowerGrades.' : 'DaVinci Resolve no está abierto o no responde.', type: 'error' });
-        return;
-      }
-      const list: typeof powerGrades = [];
-      for (const pg of res.powergrades ?? []) {
-        if (!pg.bytes || !pg.drxPath) continue; // without a still there is no look to compare
-        list.push({ still: await loadStillFromBytes({ bytes: pg.bytes, name: `${pg.label}.png` }), label: pg.label, album: pg.album, drxPath: pg.drxPath });
-      }
-      setPowerGrades(list);
-      const skipped = (res.powergrades?.length ?? 0) - list.length;
-      showToast({ message: `${list.length} PowerGrades leídos${skipped ? ` (${skipped} sin imagen, no se pueden comparar)` : ''}.`, type: 'success' }, 4000);
-    } finally {
-      setReadingPowerGrades(false);
-    }
-  }, [showToast]);
-
-  // PowerGrade looks ranked for each reference (refs × PowerGrades), computed in slices so the UI stays responsive
-  type PgCandidate = { label: string; album: string; score: number; drxPath: string };
-  const [pgRanking, setPgRanking] = useState<Record<string, PgCandidate[]>>({});
-  useEffect(() => {
-    if (!powerGrades.length || !batchRefs.length) {
-      setPgRanking({});
-      return;
-    }
-    let cancelled = false;
-    const out: Record<string, PgCandidate[]> = {};
-    const pairs = batchRefs.flatMap((r) => powerGrades.map((pg) => [r, pg] as const));
-    let k = 0;
-    const step = () => {
-      if (cancelled) return;
-      const t0 = performance.now();
-      while (k < pairs.length && performance.now() - t0 < 12) {
-        const [ref, pg] = pairs[k++];
-        const score = computeColorSimilarity(ref, pg.still).overall;
-        (out[ref.id] ??= []).push({ label: pg.label, album: pg.album, score, drxPath: pg.drxPath! });
-      }
-      if (k < pairs.length) window.setTimeout(step, 0);
-      else {
-        for (const id in out) out[id].sort((a, b) => b.score - a.score);
-        setPgRanking(out);
-      }
-    };
-    step();
-    return () => {
-      cancelled = true;
-    };
-  }, [powerGrades, batchRefs]);
-
-  // Per clip: the best-ranked PowerGrade for its reference whose name doesn't belong to another camera brand
-  // (a "SONY" PowerGrade usually carries a Sony input transform and would break a DJI clip).
-  const pgSuggestions = useMemo(() => {
-    const out: Record<string, PgCandidate> = {};
-    for (const m of batchSummary.items) {
-      const tl = timelineInfo[m.clip.id];
-      const clipBrand = cameraBrandOf(`${tl?.filePath ?? ''} ${tl?.name ?? ''} ${m.clip.name}`);
-      const pick = (pgRanking[m.bestRef.id] ?? []).find((c) => {
-        const b = cameraBrandOf(`${c.album} ${c.label}`);
-        return !b || !clipBrand || b === clipBrand;
-      });
-      if (pick) out[m.clip.id] = pick;
-    }
-    return out;
-  }, [batchSummary.items, timelineInfo, pgRanking]);
-
-  const handleApplyPowerGrade = useCallback(
-    async (match: BatchClipMatch) => {
-      const item = timelineInfo[match.clip.id];
-      const pg = pgSuggestions[match.clip.id];
-      if (!item?.uniqueId || !pg || !window.electronAPI?.applyPowerGradeToItem) return;
-      const res = await window.electronAPI.applyPowerGradeToItem({
-        itemId: item.uniqueId,
-        drxPath: pg.drxPath,
-        versionName: `GS_PG_${pg.label}`,
-      });
-      showToast(
-        res.ok
-          ? { message: `"${pg.label}" aplicado a ${res.clipName ?? 'el clip'} en la versión ${res.activeVersion}. Tu grade sigue en "${res.previousVersion ?? 'la versión anterior'}".`, type: 'success' }
-          : { message: res.error ?? 'Resolve no aplicó el PowerGrade.', type: 'error' },
-        6000
-      );
-    },
-    [timelineInfo, pgSuggestions, showToast]
-  );
+  // (Timeline Intelligence hook initialized above with resolveStatus & timelineReadingRef)
 
   const handleExportClipLut = useCallback(
     async (match: BatchClipMatch) => {
@@ -1800,136 +1811,6 @@ export default function App() {
       }
     },
     [batchSummary.items, excludedClipIds, lutSettings, davinciLutDir, showToast]
-  );
-
-  const handleApplyTimelineSafe = useCallback(
-    async (resumeOnly = false) => {
-      if (isApplyingTimeline) return;
-      const api = window.electronAPI;
-      if (!api?.applyPowerGradeToItem && !api?.applyLutToTimelineItem) {
-        showToast({ message: 'Conecta DaVinci Resolve Studio para aplicar correcciones a la línea de tiempo.', type: 'info' });
-        return;
-      }
-
-      const matchByClipId = new Map(batchSummary.items.map((it) => [it.clip.id, it]));
-
-      let run: TimelineOperationRun;
-      if (resumeOnly && timelineRun) {
-        run = timelineRun;
-      } else {
-        run = createTimelineOperationRun({
-          timelineName: resolveStatus?.timelineName || config.metaProject || 'Timeline activa',
-          clips: batchSummary.items.map((item) => ({
-            clipId: item.clip.id,
-            resolveItemId: timelineInfo[item.clip.id]?.uniqueId ?? null,
-            clipName: item.clip.name,
-            refName: item.bestRef.name,
-            excluded: Boolean(excludedClipIds[item.clip.id]),
-          })),
-        });
-      }
-
-      const pending = getPendingEntries(run);
-      if (pending.length === 0) {
-        showToast({ message: 'No quedan clips pendientes en este registro de timeline.', type: 'info' });
-        return;
-      }
-
-      cancelTimelineApplyRef.current = false;
-      setIsApplyingTimeline(true);
-      setTimelineRun(run);
-      saveTimelineOperationRun(run);
-
-      try {
-        for (const entry of pending) {
-          if (cancelTimelineApplyRef.current) break;
-          if (excludedClipIds[entry.clipId]) {
-            run = updateTimelineEntry(run, entry.clipId, { status: 'excluded' });
-            setTimelineRun(run);
-            saveTimelineOperationRun(run);
-            continue;
-          }
-          if (!entry.resolveItemId) {
-            run = updateTimelineEntry(run, entry.clipId, {
-              status: 'failed',
-              error: 'Clip no proviene de lectura de timeline de Resolve',
-            });
-            setTimelineRun(run);
-            saveTimelineOperationRun(run);
-            continue;
-          }
-          const pg = pgSuggestions[entry.clipId];
-          const matchItem = matchByClipId.get(entry.clipId);
-          let res: {
-            ok: boolean;
-            previousVersion?: string | null;
-            activeVersion?: string;
-            error?: string | null;
-          };
-          let targetVersion = 'INTENZA_Match';
-
-          if (pg?.drxPath && api.applyPowerGradeToItem) {
-            targetVersion = `INTENZA_${pg.label.replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 20)}`;
-            res = await api.applyPowerGradeToItem({
-              itemId: entry.resolveItemId,
-              drxPath: pg.drxPath,
-              versionName: targetVersion,
-            });
-          } else if (matchItem && api.applyLutToTimelineItem) {
-            const safeClip = entry.clipName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 24);
-            const lutName = `INTENZA_${safeClip}_${lutSettings.cubeSize}c`;
-            targetVersion = `INTENZA_LUT_${safeClip.slice(0, 12)}`;
-            const cubeText = generateMatchCubeLut(matchItem.clip, [matchItem.bestRef], lutName, lutSettings);
-            res = await api.applyLutToTimelineItem({
-              itemId: entry.resolveItemId,
-              lutName,
-              cubeText,
-              versionName: targetVersion,
-              nodeLabel: 'INTENZA_MATCH',
-            });
-          } else {
-            res = { ok: false, error: 'Sin clip emparejado o API de timeline no disponible.' };
-          }
-
-          run = updateTimelineEntry(run, entry.clipId, {
-            status: res.ok ? 'applied' : 'failed',
-            previousVersion: res.previousVersion ?? null,
-            createdVersion: res.activeVersion ?? targetVersion,
-            error: res.ok ? null : res.error ?? 'Error al aplicar en Resolve',
-          });
-          setTimelineRun(run);
-          saveTimelineOperationRun(run);
-        }
-
-        const finalRun = finalizeTimelineRun(run, cancelTimelineApplyRef.current);
-        setTimelineRun(finalRun);
-        saveTimelineOperationRun(finalRun);
-        const st = summarizeTimelineRun(finalRun);
-        showToast(
-          {
-            message: cancelTimelineApplyRef.current
-              ? `Envío pausado: ${st.applied} aplicados, ${st.pending + st.failed} pendientes (puedes reanudar).`
-              : `Timeline actualizada sin sobrescribir originales: ${st.applied} aplicados, ${st.excluded} excluidos, ${st.failed} omitidos.`,
-            type: st.applied > 0 ? 'success' : 'info',
-          },
-          7000
-        );
-      } finally {
-        setIsApplyingTimeline(false);
-      }
-    },
-    [
-      isApplyingTimeline,
-      timelineRun,
-      resolveStatus?.timelineName,
-      config.metaProject,
-      batchSummary.items,
-      timelineInfo,
-      excludedClipIds,
-      pgSuggestions,
-      lutSettings,
-      showToast,
-    ]
   );
 
   const handleExportTimelineHtmlReport = useCallback(async () => {
@@ -2033,8 +1914,59 @@ export default function App() {
     }
   }, [refIntelligence, showToast]);
 
+  const handleVerifyInResolve = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.exportDaVinciCurrentFrame) {
+      showToast({ message: 'La verificación Closed-Loop requiere DaVinci Resolve Studio en escritorio.', type: 'info' });
+      return;
+    }
+    if (!effectiveRefStill || !similarityReport) {
+      showToast({ message: 'Carga primero una Referencia y un Clip base para medir Antes vs. Después.', type: 'info' });
+      return;
+    }
+    setIsVerifyingResolve(true);
+    try {
+      const cap = await api.exportDaVinciCurrentFrame();
+      if (!cap.ok || !cap.bytes) {
+        showToast({
+          message: cap.error || 'No se pudo capturar el fotograma actual desde DaVinci Resolve (abre la página Color).',
+          type: 'error',
+        });
+        return;
+      }
+      const afterStill = await loadStillFromBytes({
+        bytes: cap.bytes,
+        name: `${cap.clipName || finalStill?.name || 'Resolve_Frame'}_Verified.png`,
+      });
+      const verified = buildClosedLoopVerifyReport({
+        refStill: effectiveRefStill,
+        beforeReport: similarityReport,
+        afterResolveStill: afterStill,
+        roi,
+        resolveVersion: cap.currentVersion ?? resolveStatus?.currentVersion ?? null,
+        clipName: cap.clipName ?? resolveStatus?.clipName ?? finalStill?.name ?? null,
+        timecode: cap.timecode ?? resolveStatus?.timecode ?? null,
+      });
+      setClosedLoopReport(verified);
+      showToast(
+        {
+          message: `Resolve verificado: ΔE₂₀₀₀ ${verified.beforeDeltaE2000.toFixed(2)} → ${verified.afterDeltaE2000.toFixed(2)} (${verified.afterVisualScore}% visual)`,
+          type: verified.improved ? 'success' : 'info',
+        },
+        6000
+      );
+    } catch (err) {
+      showToast({
+        message: err instanceof Error ? err.message : 'Error al verificar fotograma en DaVinci Resolve.',
+        type: 'error',
+      });
+    } finally {
+      setIsVerifyingResolve(false);
+    }
+  }, [effectiveRefStill, finalStill?.name, similarityReport, roi, resolveStatus, showToast]);
+
   const handleExportClientReport = useCallback(async () => {
-    if (!refStill || !finalStill || !similarityReport) return;
+    if (!effectiveRefStill || !finalStill || !similarityReport) return;
     const encodePreview = (still: LoadedStill): string | null => {
       try {
         const maxW = 960;
@@ -2057,7 +1989,7 @@ export default function App() {
     const targetFinal = previewLutActive && lutPreviewStill ? lutPreviewStill : finalStill;
     const activeReport =
       previewLutActive && lutPreviewStill
-        ? computeColorSimilarity(refStill, lutPreviewStill, roi)
+        ? computeColorSimilarity(effectiveRefStill, lutPreviewStill, roi)
         : similarityReport;
 
     const html = buildCommercialClientReportHtml({
@@ -2066,18 +1998,22 @@ export default function App() {
       timelineName: resolveStatus?.timelineName || '—',
       resolveVersion: resolveStatus?.currentVersion || '—',
       clipName: resolveStatus?.clipName || finalStill.name,
-      refName: refStill.name,
+      refName: effectiveRefStill.name,
       finalName: previewLutActive ? `${finalStill.name} (+LUT)` : finalStill.name,
-      refImageDataUrl: encodePreview(refStill),
+      refImageDataUrl: encodePreview(effectiveRefStill),
       finalImageDataUrl: encodePreview(targetFinal),
       report: activeReport,
       refIntelligence,
+      closedLoopVerify: closedLoopReport,
       parameters: {
         'Modo LUT / Look': externalLut?.name || `Match Automático (${lutSettings.cubeSize}³)`,
         'Intensidad LUT': `${Math.round((externalLut ? externalLutStrength : lutSettings.strength) * 100)}%`,
         'Curva / Luma': `${Math.round(lutSettings.lumaWeight * 100)}%`,
         'Split-Toning': `${Math.round(lutSettings.splitToneWeight * 100)}%`,
         'Protección de Piel': `${Math.round(lutSettings.skinProtection * 100)}%`,
+        'Gestión Gamut Ref': effectiveRefStill.iccGamutConvertedFrom
+          ? `${effectiveRefStill.iccGamutConvertedFrom} → sRGB/Rec.709 D65`
+          : effectiveRefStill.iccProfileLabel || 'sRGB / Rec.709 D65',
         'Cámara / Notas': config.metaCamera.trim() || '—',
       },
       notes: config.metaNotes.trim(),
@@ -2101,7 +2037,7 @@ export default function App() {
       }
     }
   }, [
-    refStill,
+    effectiveRefStill,
     finalStill,
     lutPreviewStill,
     previewLutActive,
@@ -2111,6 +2047,7 @@ export default function App() {
     config,
     resolveStatus,
     refIntelligence,
+    closedLoopReport,
     externalLut,
     externalLutStrength,
     lutSettings,
@@ -2540,8 +2477,8 @@ export default function App() {
           { id: 'load-final', label: 'Cargar Final / Clip…', onSelect: () => handleBrowseSlot('final') },
           { id: 'load-ref-folder', label: 'Cargar carpeta de referencias…', onSelect: () => void handleLoadRefFolder() },
           { type: 'separator', id: 'sep-f1' },
-          { id: 'open-proj', label: 'Abrir proyecto (.gradesplit)…', onSelect: () => void handleOpenProject() },
-          { id: 'save-proj', label: 'Guardar proyecto…', onSelect: () => void handleSaveProject() },
+          { id: 'open-proj', label: 'Abrir proyecto (.intenza / .gradesplit)…', onSelect: () => void handleOpenProject() },
+          { id: 'save-proj', label: 'Guardar proyecto (.intenza)…', onSelect: () => void handleSaveProject() },
           { type: 'separator', id: 'sep-f2' },
           { id: 'load-lut', label: 'Cargar LUT externa (.cube)…', onSelect: () => void handleLoadExternalLut() },
           { id: 'pick-lut-dir', label: 'Configurar carpeta LUTs DaVinci…', onSelect: () => void handlePickDaVinciLutDir() },
@@ -3124,6 +3061,52 @@ export default function App() {
         </div>
       </header>
 
+      {/* Autosave Crash-Recovery Banner */}
+      {autosaveRecovery && (
+        <div
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            padding: '6px 14px',
+            background: 'rgba(255, 196, 0, 0.1)',
+            borderBottom: '1px solid rgba(255, 196, 0, 0.35)',
+            fontSize: 11.5,
+          }}
+        >
+          <span>
+            <strong style={{ color: '#FFC400' }}>Sesión autoguardada detectada</strong>
+            {autosaveRecovery.savedAt
+              ? ` (${new Date(autosaveRecovery.savedAt).toLocaleString('es-ES')})`
+              : ''}
+            {' — recupera tus referencias, clips de lote, exclusiones y ajustes de LUT.'}
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={async () => {
+                const payload = autosaveRecovery.data;
+                setAutosaveRecovery(null);
+                await hydrateSessionData(payload, 'Autosave');
+              }}
+            >
+              Recuperar sesión
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setAutosaveRecovery(null);
+                void window.electronAPI?.clearSessionAutosave?.();
+              }}
+            >
+              Descartar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Commercial 5-Step Guided Workflow Strip (hidden in Zen/Photo mode for minimal focus) */}
       {!zenMode && (workspaceView === 'viewer' || workspaceView === 'batch') && (
         <nav
@@ -3297,7 +3280,7 @@ export default function App() {
                   onClearClientRefs={() => setBatchRefs([])}
                   onClearClips={() => {
                     setBatchClips([]);
-                    setTimelineInfo({});
+                    resetTimelineInfo();
                   }}
                   onInspectPair={handleInspectBatchPair}
                   onExportClipLut={handleExportClipLut}
@@ -3334,14 +3317,11 @@ export default function App() {
                   onToggleExcludeClip={handleToggleExcludeClip}
                   timelineRun={timelineRun}
                   isApplyingTimeline={isApplyingTimeline}
+                  timelineApplyMode={timelineApplyMode}
+                  onTimelineApplyModeChange={setTimelineApplyMode}
                   onApplyTimelineSafe={handleApplyTimelineSafe}
-                  onCancelTimelineApply={() => {
-                    cancelTimelineApplyRef.current = true;
-                  }}
-                  onClearTimelineRun={() => {
-                    clearTimelineOperationRun();
-                    setTimelineRun(null);
-                  }}
+                  onCancelTimelineApply={handleCancelTimelineApply}
+                  onClearTimelineRun={clearTimelineRun}
                 />
               </Suspense>
             ) : (
@@ -3438,6 +3418,14 @@ export default function App() {
                 onOpenPowerGrade={() => setWorkspaceView('powergrade')}
                 onExportClientReport={handleExportClientReport}
                 onExportReferenceJson={handleExportReferenceJson}
+                wideGamutSource={isConvertibleWideGamut(refStill?.iccGamut) ? refStill!.iccGamut : null}
+                wideGamutConvertActive={convertWideGamutRef}
+                wideGamutOutOfGamutPct={convertedRefBundle?.outOfGamutPct ?? null}
+                onToggleWideGamutConvert={setConvertWideGamutRef}
+                resolveConnected={Boolean(resolveStatus?.connected)}
+                isVerifyingResolve={isVerifyingResolve}
+                closedLoopReport={closedLoopReport}
+                onVerifyInResolve={window.electronAPI?.exportDaVinciCurrentFrame ? handleVerifyInResolve : undefined}
               />
             )}
           </>
@@ -3460,13 +3448,7 @@ export default function App() {
                   : 'Procesando exportación de lote…'
           }
           sublabel="INTENZA Color · Flujo no destructivo"
-          onCancel={
-            isApplyingTimeline
-              ? () => {
-                  cancelTimelineApplyRef.current = true;
-                }
-              : undefined
-          }
+          onCancel={isApplyingTimeline ? handleCancelTimelineApply : undefined}
         />
       )}
 

@@ -320,7 +320,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <button
             className="btn btn-ghost btn-icon"
             onClick={onSaveProject}
-            title="Guardar proyecto (.gradesplit)"
+            title="Guardar proyecto (.intenza)"
           >
             <Save size={14} />
           </button>
