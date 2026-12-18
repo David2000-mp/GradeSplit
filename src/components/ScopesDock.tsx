@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, X } from 'lucide-react';
 import { LoadedStill } from '../types';
+import { computeColorSimilarity } from '../engine/colorSimilarity';
 import {
   renderLiveScopeFromCanvas,
   renderScopeCanvas,
@@ -37,6 +38,13 @@ export const ScopesDock: React.FC<ScopesDockProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 720, h: 170 });
+
+  // Paired Skin ΔE2000 (same metric as the Similarity panel) shown next to the skin cloud of the vectorscope
+  const skinDe = useMemo(() => {
+    if (scopeType !== 'vectorscope' || !refStill || !finalStill || refStill.id === finalStill.id) return null;
+    const sm = computeColorSimilarity(refStill, finalStill).scientificMetrics?.skinMetrics;
+    return sm?.detected && sm.meanDeltaE2000 !== null ? sm : null;
+  }, [scopeType, refStill, finalStill]);
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -115,6 +123,15 @@ export const ScopesDock: React.FC<ScopesDockProps> = ({
               </button>
             ))}
           </div>
+          {skinDe && skinDe.meanDeltaE2000 !== null && (
+            <span
+              className="scopes-live-stats"
+              title={`Piel detectada en ${skinDe.coveragePct}% del cuadro · Δa* ${skinDe.deltaA} · Δb* ${skinDe.deltaB}`}
+              style={{ color: skinDe.castWarning ? '#F04424' : skinDe.meanDeltaE2000 <= 2.5 ? '#6ee67c' : '#FFC400' }}
+            >
+              Piel ΔE₂₀₀₀ {skinDe.meanDeltaE2000.toFixed(2)}
+            </span>
+          )}
           {isLiveMode && liveStats && (
             <span className="scopes-live-stats" title="Señal BT.709 en vivo (IRE 0–100)">
               IRE {liveStats.minIre.toFixed(0)}–{liveStats.maxIre.toFixed(0)} (avg {liveStats.avgIre.toFixed(0)})

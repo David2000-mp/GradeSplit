@@ -133,6 +133,68 @@ async function main() {
     assert.ok(main.split('\n').length < 1800, 'main.ts should stay decomposed');
   });
 
+
+  await test('Vectorscope: Cb/Cr candidate gate is a strict superset of the Lab skin classifier (full RGB grid)', async () => {
+    const { isSkinCandidateCbCr } = await import('../src/engine/scopesEngine');
+    const { isHumanSkinRgb8 } = await import('../src/engine/colorMetrics');
+    let skin = 0;
+    for (let r = 0; r < 256; r += 4) for (let g = 0; g < 256; g += 4) for (let b = 0; b < 256; b += 4) {
+      if (!isHumanSkinRgb8(r, g, b)) continue;
+      skin++;
+      const [R, G, B] = [r / 255, g / 255, b / 255];
+      assert.ok(isSkinCandidateCbCr(-0.1146 * R - 0.3854 * G + 0.5 * B, 0.5 * R - 0.4542 * G - 0.0458 * B), `gate rejected skin rgb(${r},${g},${b})`);
+    }
+    assert.ok(skin > 3000, `expected thousands of skin colours, got ${skin}`);
+  });
+
+  await test('Vectorscope: skin analysis finds skin near the 123° I-line, ignores sky/foliage, mask matches count', async () => {
+    const { analyzeVectorscopeSkin, SKIN_LINE_DEG } = await import('../src/engine/scopesEngine');
+    assert.equal(SKIN_LINE_DEG, 123);
+    const fill = (px: number[][], n: number) => {
+      const d = new Uint8ClampedArray(n * 4);
+      for (let i = 0; i < n; i++) { const c = px[i % px.length]; d.set([c[0], c[1], c[2], 255], i * 4); }
+      return d;
+    };
+    const skinTones = [[224, 172, 140], [198, 134, 100], [141, 85, 60], [236, 188, 158]]; // light -> deep (classifier caps L* at 85, so near-white skin highlights are excluded by design)
+    const a = analyzeVectorscopeSkin(fill(skinTones, 400));
+    assert.equal(a.skinPct, 100);
+    assert.ok(a.centroidDeg! > 105 && a.centroidDeg! < 140, `skin centroid ${a.centroidDeg}° far from I-line`);
+    assert.ok(Math.abs(a.offsetDeg!) < 18);
+    const none = analyzeVectorscopeSkin(fill([[90, 140, 230], [40, 120, 50]], 400));
+    assert.equal(none.skinPixels, 0);
+    assert.equal(none.centroidDeg, null);
+    const mixed = fill([...skinTones.slice(0, 2), [90, 140, 230], [40, 120, 50]], 400);
+    const mask = new Uint8Array(400);
+    const m = analyzeVectorscopeSkin(mixed, mask);
+    assert.equal(m.skinPct, 50);
+    assert.equal(mask.reduce((x, y) => x + y, 0), m.skinPixels);
+    // a green cast on the same skin must move the cloud away from the I-line (offset grows)
+    const greenCast = skinTones.map(([r, g, b]) => [Math.round(r * 0.88), Math.min(255, Math.round(g * 1.04)), b]);
+    const gc = analyzeVectorscopeSkin(fill(greenCast, 400));
+    if (gc.skinPixels > 0) assert.ok(Math.abs(gc.offsetDeg!) > Math.abs(a.offsetDeg!), 'green cast should drift off the I-line');
+  });
+
+  await test('Vectorscope: 256x144 live sample analysed well inside the 66 ms scope tick', async () => {
+    const { analyzeVectorscopeSkin } = await import('../src/engine/scopesEngine');
+    const d = new Uint8ClampedArray(256 * 144 * 4);
+    const r = rng(7);
+    for (let i = 0; i < 256 * 144; i++) d.set([150 + r() * 80, 100 + r() * 60, 70 + r() * 60, 255], i * 4);
+    analyzeVectorscopeSkin(d);
+    const t0 = performance.now();
+    for (let k = 0; k < 5; k++) analyzeVectorscopeSkin(d);
+    const ms = (performance.now() - t0) / 5;
+    console.log(`    (skin analysis: ${ms.toFixed(2)} ms per 256x144 frame, worst-case all-skin-like content)`);
+    assert.ok(ms < 25, `too slow for a 15 Hz live scope: ${ms.toFixed(1)} ms`);
+  });
+
+  await test('Vectorscope wiring: renderer uses the shared skin analysis; dock shows paired Skin ΔE2000', () => {
+    const eng = read('src', 'engine', 'scopesEngine.ts');
+    assert.ok(eng.includes('analyzeVectorscopeSkin(data, skinMask)') && eng.includes('I-LINE'));
+    assert.ok(eng.includes('SKIN_LINE_DEG') && !eng.includes('(-123 * Math.PI)'));
+    const dock = read('src', 'components', 'ScopesDock.tsx');
+    assert.ok(dock.includes('skinMetrics') && dock.includes('Piel ΔE₂₀₀₀'));
+  });
+
   console.log(`\n✓ v4.6.0 Batch Worker + Modular Refactor: ${passed} / ${passed} pruebas aprobadas.\n`);
 }
 
