@@ -965,6 +965,21 @@ export function buildCommercialClientReportHtml(params: {
   </section>
 
   ${
+    sci?.skinMetrics?.detected && sci.skinMetrics.meanDeltaE2000 !== null
+      ? `<section class="card" style="margin-bottom:20px;border-color:${sci.skinMetrics.castWarning ? 'rgba(240,68,36,0.45)' : 'rgba(125,187,145,0.35)'}">
+      <h2>Control de Tonos de Piel (Skin-Tone Line · CIEDE2000)</h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div>
+          <strong style="font-size:18px;color:${sci.skinMetrics.meanDeltaE2000 <= 2.5 ? 'var(--ok)' : sci.skinMetrics.meanDeltaE2000 <= 4.5 ? 'var(--yellow)' : 'var(--orange)'}">Skin ΔE ${sci.skinMetrics.meanDeltaE2000.toFixed(2)}</strong>
+          <span class="kpi-sub" style="margin-left:10px">Cobertura: ${sci.skinMetrics.coveragePct}% · Δa* (Verde/Magenta): <strong>${sci.skinMetrics.deltaA >= 0 ? '+' : ''}${sci.skinMetrics.deltaA}</strong> · Δb* (Frío/Cálido): <strong>${sci.skinMetrics.deltaB >= 0 ? '+' : ''}${sci.skinMetrics.deltaB}</strong></span>
+        </div>
+        <div class="kpi-sub">${escapeHtml(sci.skinMetrics.castWarning || 'Tonos de piel dentro de tolerancia natural.')}</div>
+      </div>
+    </section>`
+      : ''
+  }
+
+  ${
     refIntelligence
       ? `<section class="card" style="margin-bottom:20px">
       <h2>Reference Intelligence · Paleta Determinista (${refIntelligence.temperature.estimatedKelvin}K · ${escapeHtml(refIntelligence.tonal.keyLabel)})</h2>

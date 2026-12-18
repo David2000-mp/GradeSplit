@@ -42,8 +42,11 @@ interface DaVinciBridgeBarProps {
     improved: boolean;
     verdict: string;
     resolveVersion?: string | null;
+    refinementSummary?: string | null;
+    canAutoRefine?: boolean;
   } | null;
   onVerifyClosedLoop?: () => void;
+  onAutoRefineClosedLoop?: () => void;
 }
 
 export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
@@ -64,6 +67,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
   isVerifyingClosedLoop = false,
   closedLoopSummary = null,
   onVerifyClosedLoop,
+  onAutoRefineClosedLoop,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -295,6 +299,23 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
             {closedLoopSummary.resolveVersion ? ` (${closedLoopSummary.resolveVersion})` : ''} ·{' '}
             {closedLoopSummary.verdict}
           </span>
+          {closedLoopSummary.canAutoRefine && onAutoRefineClosedLoop && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{
+                padding: '2px 8px',
+                fontSize: 10,
+                background: 'rgba(255, 196, 0, 0.16)',
+                borderColor: 'rgba(255, 196, 0, 0.45)',
+                color: '#FFC400',
+              }}
+              onClick={onAutoRefineClosedLoop}
+              title={closedLoopSummary.refinementSummary || 'Aplica corrección residual acotada para acercar ΔE₂₀₀₀ en la siguiente versión'}
+            >
+              Auto-Refinar ΔE₀₀
+            </button>
+          )}
         </div>
       )}
 

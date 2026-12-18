@@ -42,6 +42,8 @@ import {
   saveOnboardingPrefsLocal,
   shouldAutoOpenOnboarding,
 } from '../src/engine/onboardingPrefs';
+import { computeScientificMetricsFromBuffers } from '../src/engine/colorMetrics';
+import { computeClosedLoopRefinementDelta } from '../src/engine/closedLoopVerify';
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -394,7 +396,154 @@ function runTests() {
       console.log('  [PASS] 8. Full Electron IPC, Preload & UI wiring verified');
     }
 
-    console.log(`\nALL ${passed}/8 v4.5.0 ONBOARDING & ED25519 LICENSING CHECKS PASSED.`);
+    // ── Test 9: Dedicated Off-Main-Thread LUT Web Worker ──
+    {
+      const workerSrc = readText('src/engine/workers/matchLut.worker.ts');
+      assert.ok(workerSrc.includes('compileSemanticMatchLutFromProfiles'), 'matchLut.worker.ts must run semantic LUT compiler off main thread');
+      assert.ok(workerSrc.includes('serializeLut3DToCube'), 'matchLut.worker.ts must serialize .cube off main thread');
+      const asyncSrc = readText('src/engine/workers/batchLutAsync.ts');
+      assert.ok(asyncSrc.includes("new URL('./matchLut.worker.ts', import.meta.url)"), 'batchLutAsync.ts must instantiate ES module Web Worker');
+      assert.ok(asyncSrc.includes('terminateMatchLutWorker'), 'batchLutAsync.ts must export worker cleanup');
+
+      passed++;
+      console.log('  [PASS] 9. Dedicated Off-Main-Thread 3D LUT Web Worker verified');
+    }
+
+    // ── Test 10: Dedicated Skin ΔE2000 & Green/Magenta Cast Detection ──
+    {
+      // Build 8x8 synthetic skin patch (warm skin RGB ~ 204, 152, 124) vs green-pushed skin (184, 168, 122)
+      const w = 8;
+      const h = 8;
+      const refBuf = new Uint8ClampedArray(w * h * 4);
+      const matchBuf = new Uint8ClampedArray(w * h * 4);
+      const greenBuf = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        const o = i * 4;
+        refBuf[o] = 204; refBuf[o + 1] = 152; refBuf[o + 2] = 124; refBuf[o + 3] = 255;
+        matchBuf[o] = 204; matchBuf[o + 1] = 152; matchBuf[o + 2] = 124; matchBuf[o + 3] = 255;
+        greenBuf[o] = 182; greenBuf[o + 1] = 170; greenBuf[o + 2] = 122; greenBuf[o + 3] = 255;
+      }
+
+      const matched = computeScientificMetricsFromBuffers({
+        refRgba: refBuf,
+        finRgba: matchBuf,
+        width: w,
+        height: h,
+        isSameShot: true,
+        structuralCorrelation: 1,
+        visualSimilarityScore: 100,
+        tonalSummary: { score: 100, meanDeltaL: 0, contrastDeltaL: 0, blackPointDeltaL: 0, whitePointDeltaL: 0 },
+      });
+      assert.equal(matched.skinMetrics?.detected, true, 'Human skin tones must be detected');
+      assert.equal(matched.skinMetrics?.meanDeltaE2000, 0, 'Identical skin patch must yield Skin ΔE2000 = 0');
+      assert.equal(matched.skinMetrics?.castWarning, null, 'Matched skin must have no cast warning');
+
+      const drifted = computeScientificMetricsFromBuffers({
+        refRgba: refBuf,
+        finRgba: greenBuf,
+        width: w,
+        height: h,
+        isSameShot: true,
+        structuralCorrelation: 0.99,
+        visualSimilarityScore: 80,
+        tonalSummary: { score: 95, meanDeltaL: 0, contrastDeltaL: 0, blackPointDeltaL: 0, whitePointDeltaL: 0 },
+      });
+      assert.equal(drifted.skinMetrics?.detected, true);
+      assert.equal(drifted.skinMetrics?.castDirection, 'green', 'Green-pushed skin must flag castDirection = green');
+      assert.ok((drifted.skinMetrics?.meanDeltaE2000 ?? 0) > 4, 'Green-pushed skin must report real elevated Skin ΔE2000');
+      assert.ok(drifted.skinMetrics?.castWarning?.includes('verde'), 'Green cast warning must guide colorist');
+
+      const simPanelSrc = readText('src/components/SimilarityPanel.tsx');
+      assert.ok(simPanelSrc.includes('skin-deltae-strip'), 'SimilarityPanel must render Skin ΔE2000 strip');
+      const reportSrc = readText('src/engine/reportExporter.ts');
+      assert.ok(reportSrc.includes('Skin-Tone Line'), 'Client Report HTML must include Skin-Tone Line section');
+
+      passed++;
+      console.log('  [PASS] 10. Dedicated Skin ΔE2000 & Green/Magenta cast warning verified (engine + UI + report)');
+    }
+
+    // ── Test 11: Closed-Loop Auto-Refine ΔE2000 Delta Solver ──
+    {
+      const broadcastReport = computeClosedLoopRefinementDelta({
+        verifiedAt: new Date().toISOString(),
+        clipName: 'A001',
+        refName: 'Ref',
+        resolveVersion: 'v2',
+        timecode: '01:00:00:00',
+        beforeDeltaE2000: 6.5,
+        afterDeltaE2000: 1.6,
+        deltaEImprovement: 4.9,
+        beforeMedianDeltaE2000: 6,
+        afterMedianDeltaE2000: 1.4,
+        beforeP95DeltaE2000: 10,
+        afterP95DeltaE2000: 2.5,
+        beforeVisualScore: 70,
+        afterVisualScore: 95,
+        beforeTonalScore: 72,
+        afterTonalScore: 96,
+        pctBelowJnd2Before: 20,
+        pctBelowJnd2After: 82,
+        improved: true,
+        verdict: 'ok',
+        residualLab: { deltaL: 0.4, deltaA: 0.2, deltaB: -0.3, contrastDeltaL: 0.5 },
+      });
+      assert.equal(broadcastReport.needsRefinement, false, 'Broadcast precision (ΔE <= 2.0) must not over-refine');
+
+      const highResidual = computeClosedLoopRefinementDelta({
+        verifiedAt: new Date().toISOString(),
+        clipName: 'A002',
+        refName: 'Ref',
+        resolveVersion: 'v2',
+        timecode: '01:00:05:00',
+        beforeDeltaE2000: 8.0,
+        afterDeltaE2000: 5.2,
+        deltaEImprovement: 2.8,
+        beforeMedianDeltaE2000: 7.5,
+        afterMedianDeltaE2000: 4.8,
+        beforeP95DeltaE2000: 12,
+        afterP95DeltaE2000: 8.1,
+        beforeVisualScore: 68,
+        afterVisualScore: 81,
+        beforeTonalScore: 70,
+        afterTonalScore: 82,
+        pctBelowJnd2Before: 12,
+        pctBelowJnd2After: 35,
+        improved: true,
+        verdict: 'converging',
+        residualLab: { deltaL: 8.0, deltaA: -5.0, deltaB: 6.0, contrastDeltaL: 6.0 },
+      });
+      assert.equal(highResidual.needsRefinement, true);
+      assert.ok(highResidual.exposureDelta < 0 && highResidual.exposureDelta >= -0.35, 'Bright residual must pull exposure down within bounds');
+      assert.ok(highResidual.tintDelta > 0 && highResidual.tintDelta <= 0.18, 'Green residual (deltaA < 0) must push tint toward magenta');
+      assert.ok(highResidual.tempDelta < 0 && highResidual.tempDelta >= -0.22, 'Warm residual (deltaB > 0) must cool temp');
+
+      passed++;
+      console.log('  [PASS] 11. Closed-Loop Auto-Refine ΔE2000 solver verified (damped, bounded, sign-accurate)');
+    }
+
+    // ── Test 12: Background .cube Library Auditor, CI E2E & Release SHA256SUMS ──
+    {
+      const pgSrc = readText('src/components/PowerGradeStudio.tsx');
+      assert.ok(pgSrc.includes('handleStartLutLibraryAudit'), 'PowerGradeStudio must implement background .cube library audit');
+      assert.ok(pgSrc.includes('handleCancelLutLibraryAudit'), 'PowerGradeStudio must support canceling library audit');
+      assert.ok(pgSrc.includes('handleAutoRefineClosedLoop'), 'PowerGradeStudio must wire Closed-Loop Auto-Refine');
+
+      const barSrc = readText('src/components/DaVinciBridgeBar.tsx');
+      assert.ok(barSrc.includes('Auto-Refinar ΔE₀₀'), 'DaVinciBridgeBar must expose Auto-Refinar ΔE00 button');
+
+      const sidebarSrc = readText('src/components/powergrade/LutLibrarySidebar.tsx');
+      assert.ok(sidebarSrc.includes('onStartLibraryAudit'), 'LutLibrarySidebar must expose Auditar action');
+
+      const ciYml = readText('.github/workflows/ci.yml');
+      assert.ok(ciYml.includes('xvfb-run -a npm run test:e2e'), 'ci.yml must run headless Electron E2E on Linux');
+      const relYml = readText('.github/workflows/release.yml');
+      assert.ok(relYml.includes('SHA256SUMS-win.txt') && relYml.includes('SHA256SUMS-mac.txt') && relYml.includes('SHA256SUMS-linux.txt'), 'release.yml must publish SHA256SUMS for all 3 OS');
+
+      passed++;
+      console.log('  [PASS] 12. Background .cube auditor, Auto-Refine UI, CI Electron E2E & SHA256SUMS verified');
+    }
+
+    console.log(`\nALL ${passed}/12 v4.5.0 CHECKS PASSED.`);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

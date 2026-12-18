@@ -300,6 +300,57 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
           </div>
         )}
 
+        {report.scientificMetrics?.skinMetrics?.detected &&
+          report.scientificMetrics.skinMetrics.meanDeltaE2000 !== null && (
+            <div
+              data-testid="skin-deltae-strip"
+              title={`Tonos de piel detectados (${report.scientificMetrics.skinMetrics.coveragePct}% del cuadro) · Δa* Verde/Magenta: ${report.scientificMetrics.skinMetrics.deltaA >= 0 ? '+' : ''}${report.scientificMetrics.skinMetrics.deltaA} · Δb* Frío/Cálido: ${report.scientificMetrics.skinMetrics.deltaB >= 0 ? '+' : ''}${report.scientificMetrics.skinMetrics.deltaB}`}
+              style={{
+                marginTop: 6,
+                padding: '5px 8px',
+                borderRadius: 6,
+                border: `1px solid ${
+                  report.scientificMetrics.skinMetrics.castWarning
+                    ? 'rgba(240, 68, 36, 0.45)'
+                    : 'rgba(125, 187, 145, 0.3)'
+                }`,
+                background: report.scientificMetrics.skinMetrics.castWarning
+                  ? 'rgba(240, 68, 36, 0.08)'
+                  : 'rgba(125, 187, 145, 0.06)',
+                fontSize: 10.5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  Piel ΔE₂₀₀₀ ({report.scientificMetrics.skinMetrics.coveragePct}%)
+                </span>
+                <strong
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    color:
+                      report.scientificMetrics.skinMetrics.meanDeltaE2000 <= 2.5
+                        ? '#7dbb91'
+                        : report.scientificMetrics.skinMetrics.meanDeltaE2000 <= 4.5
+                          ? '#FFC400'
+                          : '#F04424',
+                  }}
+                >
+                  {report.scientificMetrics.skinMetrics.meanDeltaE2000.toFixed(2)} · Δa*{' '}
+                  {report.scientificMetrics.skinMetrics.deltaA >= 0 ? '+' : ''}
+                  {report.scientificMetrics.skinMetrics.deltaA}
+                </strong>
+              </div>
+              {report.scientificMetrics.skinMetrics.castWarning && (
+                <div style={{ fontSize: 10, color: '#ffb49e' }}>
+                  {report.scientificMetrics.skinMetrics.castWarning}
+                </div>
+              )}
+            </div>
+          )}
+
         {report.suggestions[0] && (
           <div className="match-tip-quiet">{report.suggestions[0]}</div>
         )}

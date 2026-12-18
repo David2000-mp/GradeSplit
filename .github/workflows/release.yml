@@ -48,6 +48,12 @@ jobs:
             "release/INTENZA-Color-Setup-$ver.exe.blockmap",
             "release/INTENZA-Color-Portable-$ver.exe"
           ) | Where-Object { Test-Path $_ }
+          $sumFile = "release/SHA256SUMS-win.txt"
+          $assets | ForEach-Object {
+            $h = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower()
+            "$h  $(Split-Path $_ -Leaf)"
+          } | Set-Content -Encoding ascii $sumFile
+          $assets += $sumFile
           for ($attempt = 1; $attempt -le 3; $attempt++) {
             gh release view $tag 2>$null
             if ($LASTEXITCODE -eq 0) {
@@ -104,6 +110,8 @@ jobs:
           for f in "release/latest-mac.yml" "release/INTENZA-Color-${VER}-mac-arm64.dmg" "release/INTENZA-Color-${VER}-mac-arm64.zip" "release/INTENZA-Color-${VER}-mac-x64.dmg" "release/INTENZA-Color-${VER}-mac-x64.zip"; do
             [ -f "$f" ] && ASSETS+=("$f")
           done
+          (cd release && shasum -a 256 latest-mac.yml INTENZA-Color-"${VER}"-mac-*.dmg INTENZA-Color-"${VER}"-mac-*.zip 2>/dev/null || true) > release/SHA256SUMS-mac.txt
+          [ -s release/SHA256SUMS-mac.txt ] && ASSETS+=("release/SHA256SUMS-mac.txt")
           for attempt in 1 2 3; do
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "${ASSETS[@]}" --clobber && break
@@ -146,6 +154,8 @@ jobs:
           for f in release/latest-linux.yml release/*.AppImage release/*.deb; do
             [ -f "$f" ] && ASSETS+=("$f")
           done
+          (cd release && sha256sum latest-linux.yml *.AppImage *.deb 2>/dev/null || true) > release/SHA256SUMS-linux.txt
+          [ -s release/SHA256SUMS-linux.txt ] && ASSETS+=("release/SHA256SUMS-linux.txt")
           for attempt in 1 2 3; do
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "${ASSETS[@]}" --clobber && break

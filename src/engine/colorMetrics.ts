@@ -28,6 +28,20 @@ export interface DeltaEHistogramBucket {
   pct: number;
 }
 
+export interface SkinToneMetrics {
+  detected: boolean;
+  sampleCount: number;
+  coveragePct: number;
+  meanDeltaE2000: number | null;
+  deltaL: number;
+  /** Negative = green shift on skin, positive = magenta/red shift on skin */
+  deltaA: number;
+  /** Negative = cool/blue shift on skin, positive = warm/yellow shift on skin */
+  deltaB: number;
+  castDirection: 'neutral' | 'green' | 'magenta' | 'yellow' | 'cool';
+  castWarning: string | null;
+}
+
 export interface ScientificColorMetrics {
   standard: 'CIEDE2000 (CIE 142-2001 / ISO 11664-6)';
   workingSpace: 'sRGB / Rec.709 D65';
@@ -46,7 +60,14 @@ export interface ScientificColorMetrics {
     pctAboveNoticeable5: number;
     /** Pure chromaticity component (a*, b* only at equal L*) */
     meanChromaDeltaE2000: number;
+    /** Signed global CIE Lab mean shift (Final − Reference) for closed-loop refinement */
+    meanDeltaL?: number;
+    meanDeltaA?: number;
+    meanDeltaB?: number;
   };
+
+  /** Dedicated Human Skin-Tone Line CIEDE2000 & Green/Magenta drift check */
+  skinMetrics?: SkinToneMetrics;
 
   /** 2. Pure Tonal Similarity (L* luminance, black/white anchor, contrast range — 0..100) */
   tonalSimilarity: {
@@ -206,6 +227,17 @@ function percentileSorted(sorted: Float32Array, p: number): number {
   return sorted[idx];
 }
 
+function isHumanSkinLab(lab: CieLab): boolean {
+  const [L, a, b] = lab;
+  if (L < 22 || L > 85) return false;
+  if (a < 4.0 || a > 30.0) return false;
+  if (b < 6.0 || b > 36.0) return false;
+  const chroma = Math.hypot(a, b);
+  if (chroma < 8.0 || chroma > 42.0) return false;
+  const hueDeg = Math.atan2(b, a) * (180 / Math.PI);
+  return hueDeg >= 22 && hueDeg <= 74;
+}
+
 /**
  * Computes objective CIEDE2000 metrics on two aligned RGBA buffers (same dimensions).
  * Works cleanly both in browser (ImageData) and Node.js test environments.
@@ -231,8 +263,18 @@ export function computeScientificMetricsFromBuffers(params: {
   const des = new Float32Array(n);
   let sumDe = 0;
   let sumChromaDe = 0;
+  let sumDl = 0;
+  let sumDa = 0;
+  let sumDb = 0;
   let below2 = 0;
   let above5 = 0;
+
+  // Dedicated skin-tone accumulators
+  let skinCount = 0;
+  let skinDeSum = 0;
+  let skinDlSum = 0;
+  let skinDaSum = 0;
+  let skinDbSum = 0;
 
   // 3x3 regional accumulators
   const regDeSum = new Float64Array(9);
@@ -248,11 +290,25 @@ export function computeScientificMetricsFromBuffers(params: {
     const labF = srgb8ToCieLab(finRgba[o], finRgba[o + 1], finRgba[o + 2]);
     const de = deltaE2000(labR, labF);
     const chromaDe = deltaE2000([50, labR[1], labR[2]], [50, labF[1], labF[2]]);
+    const dL = labF[0] - labR[0];
+    const dA = labF[1] - labR[1];
+    const dB = labF[2] - labR[2];
     des[i] = de;
     sumDe += de;
     sumChromaDe += chromaDe;
+    sumDl += dL;
+    sumDa += dA;
+    sumDb += dB;
     if (de < 2.0) below2++;
     if (de > 5.0) above5++;
+
+    if (isHumanSkinLab(labR)) {
+      skinCount++;
+      skinDeSum += de;
+      skinDlSum += dL;
+      skinDaSum += dA;
+      skinDbSum += dB;
+    }
 
     if (de < 1.0) bCounts[0]++;
     else if (de < 2.0) bCounts[1]++;
@@ -267,12 +323,63 @@ export function computeScientificMetricsFromBuffers(params: {
     const row = Math.min(2, Math.floor((y * 3) / Math.max(1, height)));
     const cell = row * 3 + col;
     regDeSum[cell] += de;
-    regDlSum[cell] += labF[0] - labR[0];
+    regDlSum[cell] += dL;
     regCount[cell]++;
   }
 
   const sorted = Float32Array.from(des).sort();
   const invN = n > 0 ? 1 / n : 0;
+
+  const skinDetected = skinCount >= Math.max(8, Math.floor(n * 0.005));
+  const skinMetrics: SkinToneMetrics = (() => {
+    if (!skinDetected) {
+      return {
+        detected: false,
+        sampleCount: skinCount,
+        coveragePct: +(skinCount * invN * 100).toFixed(1),
+        meanDeltaE2000: null,
+        deltaL: 0,
+        deltaA: 0,
+        deltaB: 0,
+        castDirection: 'neutral',
+        castWarning: null,
+      };
+    }
+    const meanDe = +(skinDeSum / skinCount).toFixed(2);
+    const dL = +(skinDlSum / skinCount).toFixed(2);
+    const dA = +(skinDaSum / skinCount).toFixed(2);
+    const dB = +(skinDbSum / skinCount).toFixed(2);
+
+    let castDirection: SkinToneMetrics['castDirection'] = 'neutral';
+    let castWarning: string | null = null;
+    if (dA <= -2.2) {
+      castDirection = 'green';
+      castWarning = `Sesgo verde en piel (Δa* ${dA.toFixed(1)}): añade tinte magenta o sube Protección de Piel.`;
+    } else if (dA >= 2.2) {
+      castDirection = 'magenta';
+      castWarning = `Sesgo magenta/rojo en piel (Δa* +${dA.toFixed(1)}): compensa tinte hacia verde suave.`;
+    } else if (dB >= 3.2) {
+      castDirection = 'yellow';
+      castWarning = `Piel demasiado amarilla/cálida (Δb* +${dB.toFixed(1)}): enfría ligeramente medios.`;
+    } else if (dB <= -3.2) {
+      castDirection = 'cool';
+      castWarning = `Piel fría/cian (Δb* ${dB.toFixed(1)}): calienta ligeramente temperatura en piel.`;
+    } else if (meanDe >= 4.0) {
+      castWarning = `Desviación de piel perceptible (Skin ΔE₂₀₀₀ = ${meanDe.toFixed(2)}).`;
+    }
+
+    return {
+      detected: true,
+      sampleCount: skinCount,
+      coveragePct: +(skinCount * invN * 100).toFixed(1),
+      meanDeltaE2000: meanDe,
+      deltaL: dL,
+      deltaA: dA,
+      deltaB: dB,
+      castDirection,
+      castWarning,
+    };
+  })();
 
   const regionalGrid3x3: RegionalErrorCell[] = [];
   for (let idx = 0; idx < 9; idx++) {
@@ -315,7 +422,11 @@ export function computeScientificMetricsFromBuffers(params: {
       pctBelowJnd2: +(below2 * invN * 100).toFixed(1),
       pctAboveNoticeable5: +(above5 * invN * 100).toFixed(1),
       meanChromaDeltaE2000: +(sumChromaDe * invN).toFixed(2),
+      meanDeltaL: +(sumDl * invN).toFixed(2),
+      meanDeltaA: +(sumDa * invN).toFixed(2),
+      meanDeltaB: +(sumDb * invN).toFixed(2),
     },
+    skinMetrics,
     tonalSimilarity: tonalSummary,
     visualSimilarity: {
       score: visualSimilarityScore,

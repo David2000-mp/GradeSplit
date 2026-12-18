@@ -27,6 +27,9 @@ interface LutLibrarySidebarProps {
   onSelectLookLut: (item: LocalLutItem) => void;
   onToggleFavoriteLut: (id: string) => void;
   onLoadMore: () => void;
+  auditProgress?: { done: number; total: number; blocked: number } | null;
+  onStartLibraryAudit?: () => void;
+  onCancelLibraryAudit?: () => void;
 }
 
 export const LutLibrarySidebar: React.FC<LutLibrarySidebarProps> = React.memo(
@@ -53,6 +56,9 @@ export const LutLibrarySidebar: React.FC<LutLibrarySidebarProps> = React.memo(
     onSelectLookLut,
     onToggleFavoriteLut,
     onLoadMore,
+    auditProgress = null,
+    onStartLibraryAudit,
+    onCancelLibraryAudit,
   }) => {
     const categories: ReadonlyArray<readonly [LutCategoryFilter, string]> = [
       ['favs', `★ ${favLutIds.length}`],
@@ -77,7 +83,17 @@ export const LutLibrarySidebar: React.FC<LutLibrarySidebarProps> = React.memo(
               ? `CST Log→709 (${filteredLuts.length})`
               : `LUTs compatibles ${library ? `(${compatibleLookCount ?? filteredLuts.length})` : isScanningLuts ? '…' : ''}`}
           </span>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {onStartLibraryAudit && library && library.items.length > 0 && !auditProgress && (
+              <button
+                type="button"
+                className="text-link"
+                onClick={onStartLibraryAudit}
+                title="Audita en segundo plano las LUTs .cube no verificadas y filtra automáticamente las incompatibles"
+              >
+                Auditar
+              </button>
+            )}
             <button type="button" className="text-link" onClick={onBrowseExternalCube}>
               .cube
             </button>
@@ -86,6 +102,33 @@ export const LutLibrarySidebar: React.FC<LutLibrarySidebarProps> = React.memo(
             </button>
           </div>
         </div>
+
+        {auditProgress && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '5px 8px',
+              marginBottom: 6,
+              borderRadius: 6,
+              background: 'rgba(255, 196, 0, 0.08)',
+              border: '1px solid rgba(255, 196, 0, 0.3)',
+              fontSize: 10.5,
+              color: '#f0eee8',
+            }}
+          >
+            <span>
+              Auditando .cube ({auditProgress.done}/{auditProgress.total}) · {auditProgress.blocked} incompatibles
+            </span>
+            {onCancelLibraryAudit && (
+              <button type="button" className="text-link" onClick={onCancelLibraryAudit}>
+                Cancelar
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="pg-cat-pills">
           {categories.map(([cat, lbl]) => (

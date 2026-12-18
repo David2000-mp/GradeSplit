@@ -245,7 +245,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('4.4.0');
+  const [appVersion, setAppVersion] = useState<string>('4.5.0');
   const [showSplash, setShowSplash] = useState<boolean>(() => !isSplashDisabled());
   const [onboardingPrefs, setOnboardingPrefs] = useState<OnboardingPreferences | null>(() =>
     loadOnboardingPrefsLocal()

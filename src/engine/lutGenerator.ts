@@ -200,7 +200,7 @@ function readStillToRgba(still: LoadedStill, roi?: NormalizedROI | null, maxDim 
   return { data, width: w, height: h };
 }
 
-function extractSemanticProfileFromStills(
+export function extractSemanticProfileFromStills(
   stills: LoadedStill[],
   roi?: NormalizedROI | null
 ): SemanticSceneProfile {
@@ -778,7 +778,7 @@ export function compileLegacyLabMatchLutFromRgba(
  * Preserves semantic chromatic identity (foliage, skin, earth, clean shadows, neutrals)
  * while transferring tonal character and harmonious regional color relationships.
  */
-function compileSemanticMatchLutFromProfiles(
+export function compileSemanticMatchLutFromProfiles(
   srcProfile: SemanticSceneProfile,
   tgtProfile: SemanticSceneProfile,
   settings: LutMatchSettings,

@@ -126,9 +126,15 @@ import { isLutMetadataCompatibleWithSlot, validateLutForSlot } from '../engine/l
 import {
   extractIncompatibleLutIdsFromCache,
   loadLutCompatCache,
+  makeLutCompatCacheKey,
   recordLutCompatResult,
 } from '../engine/lutCompatCache';
-import { buildClosedLoopVerifyReport } from '../engine/closedLoopVerify';
+import {
+  buildClosedLoopVerifyReport,
+  computeClosedLoopRefinementDelta,
+  type ClosedLoopRefinementDelta,
+} from '../engine/closedLoopVerify';
+import { yieldToUiFrame } from '../engine/workers/batchLutAsync';
 import {
   runStageByStageDiagnostics,
   StageDiagnosticOutput,
@@ -1151,7 +1157,16 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     improved: boolean;
     verdict: string;
     resolveVersion?: string | null;
+    refinement?: ClosedLoopRefinementDelta | null;
+    refinementSummary?: string | null;
+    canAutoRefine?: boolean;
   } | null>(null);
+  const [lutAuditProgress, setLutAuditProgress] = useState<{
+    done: number;
+    total: number;
+    blocked: number;
+  } | null>(null);
+  const lutAuditCancelRef = useRef<boolean>(false);
 
   // Pre-hydrate mathematically verified incompatible LUTs from persistent localStorage cache
   useEffect(() => {
@@ -1678,17 +1693,97 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         clipName: cap.clipName ?? bridgeStatus?.clipName ?? clipStill.name,
         timecode: cap.timecode ?? bridgeStatus?.timecode ?? null,
       });
+      const refinement = computeClosedLoopRefinementDelta(rep);
       setStudioClosedLoop({
         beforeDe: rep.beforeDeltaE2000,
         afterDe: rep.afterDeltaE2000,
         improved: rep.improved,
         verdict: rep.verdict,
         resolveVersion: rep.resolveVersion,
+        refinement,
+        refinementSummary: refinement.summary,
+        canAutoRefine: refinement.needsRefinement,
       });
     } finally {
       setIsVerifyingStudioResolve(false);
     }
   }, [clipStill, refStill, bridgeStatus]);
+
+  const handleAutoRefineClosedLoop = useCallback(() => {
+    const ref = studioClosedLoop?.refinement;
+    if (!ref || !ref.needsRefinement) return;
+    setPrimary((prev) => ({
+      ...prev,
+      exposure: Math.max(-1.5, Math.min(1.5, +(prev.exposure + ref.exposureDelta).toFixed(3))),
+      contrast: Math.max(-0.4, Math.min(0.6, +(prev.contrast + ref.contrastDelta).toFixed(3))),
+      temp: Math.max(-1, Math.min(1, +(prev.temp + ref.tempDelta).toFixed(3))),
+      tint: Math.max(-1, Math.min(1, +(prev.tint + ref.tintDelta).toFixed(3))),
+    }));
+    setStudioClosedLoop((prev) => (prev ? { ...prev, canAutoRefine: false } : prev));
+    onNotify?.(
+      `Auto-Refinado aplicado (${ref.summary}). Re-envía a DaVinci Resolve para verificar la nueva versión.`,
+      'success'
+    );
+  }, [studioClosedLoop, onNotify]);
+
+  const handleCancelLutLibraryAudit = useCallback(() => {
+    lutAuditCancelRef.current = true;
+  }, []);
+
+  const handleStartLutLibraryAudit = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.readLutTextByPath || !library?.items?.length || lutAuditProgress) return;
+    lutAuditCancelRef.current = false;
+    const cache = loadLutCompatCache();
+    const candidates = library.items.filter((it) => {
+      if (!isLutMetadataCompatibleWithSlot(it, 'rec709_look')) return false;
+      const key = makeLutCompatCacheKey(it.filePath, it.size);
+      return !cache[key];
+    });
+    if (candidates.length === 0) {
+      onNotify?.('Todas las LUTs visibles ya están auditadas en el caché local.', 'info');
+      return;
+    }
+    let blocked = 0;
+    let done = 0;
+    setLutAuditProgress({ done: 0, total: candidates.length, blocked: 0 });
+    try {
+      for (const item of candidates) {
+        if (lutAuditCancelRef.current) break;
+        try {
+          const read = await api.readLutTextByPath(item.filePath);
+          if (read?.content) {
+            const parsed = parseCubeLutText(read.content, item.name);
+            const compat = validateLutForSlot(parsed.lut, 'rec709_look', {
+              name: item.name,
+              relPath: item.relPath,
+              pack: item.pack,
+              spaceTag: item.spaceTag,
+            });
+            recordLutCompatResult(item.filePath, item.size, compat);
+            if (!compat.compatible) {
+              blocked++;
+              setRuntimeIncompatibleLutIds((prev) => ({ ...prev, [item.id]: true }));
+            }
+          }
+        } catch {
+          // skip unreadable individual .cube file without aborting audit
+        }
+        done++;
+        setLutAuditProgress({ done, total: candidates.length, blocked });
+        if (done % 4 === 0) await yieldToUiFrame();
+      }
+      onNotify?.(
+        lutAuditCancelRef.current
+          ? `Auditoría cancelada tras ${done}/${candidates.length} LUTs (${blocked} incompatibles ocultadas).`
+          : `Auditoría completada: ${done} LUTs verificadas, ${blocked} incompatibles filtradas.`,
+        'success'
+      );
+    } finally {
+      setLutAuditProgress(null);
+      lutAuditCancelRef.current = false;
+    }
+  }, [library, lutAuditProgress, onNotify]);
 
   const handleSelectCustomCstLut = useCallback(
     async (item: LocalLutItem) => {
@@ -3680,6 +3775,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
               }
               onToggleFavoriteLut={toggleFavoriteLut}
               onLoadMore={() => setVisibleCount((c) => c + 16)}
+              auditProgress={lutAuditProgress}
+              onStartLibraryAudit={window.electronAPI?.readLutTextByPath ? handleStartLutLibraryAudit : undefined}
+              onCancelLibraryAudit={handleCancelLutLibraryAudit}
             />
           )}
         </div>
@@ -4118,6 +4216,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           isVerifyingClosedLoop={isVerifyingStudioResolve}
           closedLoopSummary={studioClosedLoop}
           onVerifyClosedLoop={window.electronAPI?.exportDaVinciCurrentFrame ? handleVerifyClosedLoopInStudio : undefined}
+          onAutoRefineClosedLoop={handleAutoRefineClosedLoop}
         />
 
         {/* DaVinci Serial Node Graph */}

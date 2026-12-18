@@ -73,3 +73,11 @@ jobs:
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build
+      - name: Run Electron E2E & 50-clip RAM benchmark (Linux headless)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb libgtk-3-0 libnss3 libasound2t64 || sudo apt-get install -y xvfb libgtk-3-0 libnss3 libasound2
+          xvfb-run -a npm run test:e2e
+      - name: Run Electron E2E & 50-clip RAM benchmark (Windows)
+        if: runner.os == 'Windows'
+        run: npm run test:e2e

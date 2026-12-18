@@ -32,6 +32,86 @@ export interface ResolveClosedLoopReport {
   improved: boolean;
   verdict: string;
   afterThumbUrl?: string | null;
+  /** Signed residual Lab shift on Resolve's rendered output (After − Reference) */
+  residualLab?: {
+    deltaL: number;
+    deltaA: number;
+    deltaB: number;
+    contrastDeltaL: number;
+  };
+}
+
+export interface ClosedLoopRefinementDelta {
+  needsRefinement: boolean;
+  exposureDelta: number;
+  contrastDelta: number;
+  tempDelta: number;
+  tintDelta: number;
+  summary: string;
+}
+
+function clampVal(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+/**
+ * Computes a damped, strictly bounded primary correction delta from the measured
+ * residual error on DaVinci Resolve's live rendered output so the colorist can
+ * refine ΔE2000 in 1 click and re-send as a new non-destructive version.
+ */
+export function computeClosedLoopRefinementDelta(
+  report: ResolveClosedLoopReport
+): ClosedLoopRefinementDelta {
+  const res = report.residualLab;
+  if (!res || report.afterDeltaE2000 <= 2.0) {
+    return {
+      needsRefinement: false,
+      exposureDelta: 0,
+      contrastDelta: 0,
+      tempDelta: 0,
+      tintDelta: 0,
+      summary: 'Precisión broadcast alcanzada (ΔE₂₀₀₀ ≤ 2.0): no requiere refinamiento.',
+    };
+  }
+
+  // After − Reference > 0 means Resolve output is brighter / warmer / more magenta than target -> subtract damped delta
+  const damp = 0.55;
+  const exposureDelta = +clampVal((-res.deltaL / 28) * damp, -0.35, 0.35).toFixed(3);
+  const contrastDelta = +clampVal((-res.contrastDeltaL / 55) * damp, -0.12, 0.12).toFixed(3);
+  const tempDelta = +clampVal((-res.deltaB / 24) * damp, -0.22, 0.22).toFixed(3);
+  const tintDelta = +clampVal((-res.deltaA / 22) * damp, -0.18, 0.18).toFixed(3);
+
+  const meaningful =
+    Math.abs(exposureDelta) >= 0.015 ||
+    Math.abs(contrastDelta) >= 0.01 ||
+    Math.abs(tempDelta) >= 0.015 ||
+    Math.abs(tintDelta) >= 0.015;
+
+  if (!meaningful) {
+    return {
+      needsRefinement: false,
+      exposureDelta: 0,
+      contrastDelta: 0,
+      tempDelta: 0,
+      tintDelta: 0,
+      summary: 'Error residual global mínimo; usa curvas selectivas o zona local para afinar.',
+    };
+  }
+
+  const parts: string[] = [];
+  if (Math.abs(exposureDelta) >= 0.015) parts.push(`Exp ${exposureDelta > 0 ? '+' : ''}${exposureDelta.toFixed(2)}`);
+  if (Math.abs(tempDelta) >= 0.015) parts.push(`Temp ${tempDelta > 0 ? '+' : ''}${tempDelta.toFixed(2)}`);
+  if (Math.abs(tintDelta) >= 0.015) parts.push(`Tint ${tintDelta > 0 ? '+' : ''}${tintDelta.toFixed(2)}`);
+  if (Math.abs(contrastDelta) >= 0.01) parts.push(`Con ${contrastDelta > 0 ? '+' : ''}${contrastDelta.toFixed(2)}`);
+
+  return {
+    needsRefinement: true,
+    exposureDelta,
+    contrastDelta,
+    tempDelta,
+    tintDelta,
+    summary: `Ajuste residual sugerido: ${parts.join(' · ')}`,
+  };
 }
 
 export function buildClosedLoopVerifyReport(params: {
@@ -113,5 +193,11 @@ export function buildClosedLoopVerifyReport(params: {
     improved,
     verdict,
     afterThumbUrl: afterResolveStill.thumbUrl || null,
+    residualLab: {
+      deltaL: aSci?.chromaticDifference.meanDeltaL ?? afterReport.exposureDeltaL,
+      deltaA: aSci?.chromaticDifference.meanDeltaA ?? 0,
+      deltaB: aSci?.chromaticDifference.meanDeltaB ?? 0,
+      contrastDeltaL: aSci?.tonalSimilarity.contrastDeltaL ?? afterReport.contrastDelta,
+    },
   };
 }
