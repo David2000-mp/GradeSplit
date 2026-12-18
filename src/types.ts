@@ -100,6 +100,8 @@ export interface LoadedStill {
   format: string;
   bitDepth?: number;
   fileSize?: number;
+  iccProfileLabel?: string;
+  iccGamutWarning?: string | null;
   source: HTMLCanvasElement | HTMLImageElement;
   thumbUrl: string;
   // Stage 5: Native LibRaw 16-bit RAW fields (present only on RAW files)
@@ -566,6 +568,21 @@ export interface ElectronAPI {
     clipName?: string;
     previousVersion?: string | null;
     activeVersion?: string;
+    error?: string | null;
+  }>;
+  applyLutToTimelineItem?: (options: {
+    itemId: string;
+    lutName: string;
+    cubeText: string;
+    versionName: string;
+    nodeLabel?: string;
+  }) => Promise<{
+    ok: boolean;
+    connected: boolean;
+    clipName?: string;
+    previousVersion?: string | null;
+    activeVersion?: string;
+    lutRelPath?: string;
     error?: string | null;
   }>;
   getPremiereStatus?: () => Promise<{

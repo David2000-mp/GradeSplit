@@ -1013,3 +1013,174 @@ export function buildCommercialClientReportHtml(params: {
 </body>
 </html>`;
 }
+
+export interface TimelineClientReportRow {
+  clipName: string;
+  refName: string;
+  clipThumbUrl?: string | null;
+  refThumbUrl?: string | null;
+  overallScore: number;
+  tonalScore: number;
+  meanDeltaE2000: number;
+  verdict: string;
+  excluded: boolean;
+  createdVersion?: string | null;
+  previousVersion?: string | null;
+  nodeCount?: number | null;
+}
+
+/**
+ * Generates a print-to-PDF ready executive Timeline Client Report (.html) covering
+ * every clip in a DaVinci Resolve timeline with per-clip CIEDE2000, tonal/visual scores,
+ * exclusions, and newly created non-destructive Resolve versions.
+ */
+export function buildTimelineClientReportHtml(params: {
+  softwareVersion?: string;
+  projectName?: string;
+  timelineName?: string;
+  avgMatchPct: number;
+  readyCount: number;
+  refineCount: number;
+  priorityCount: number;
+  excludedCount: number;
+  consistencyScore?: number | null;
+  rows: TimelineClientReportRow[];
+}): string {
+  const {
+    softwareVersion = '4.2.0',
+    projectName = 'Proyecto INTENZA Color',
+    timelineName = 'Timeline Activa',
+    avgMatchPct,
+    readyCount,
+    refineCount,
+    priorityCount,
+    excludedCount,
+    consistencyScore = null,
+    rows,
+  } = params;
+
+  const generatedIso = new Date().toISOString();
+  const generatedHuman = new Date().toLocaleString('es-ES');
+  const activeRows = rows.filter((r) => !r.excluded);
+  const avgDe =
+    activeRows.length > 0
+      ? +(activeRows.reduce((acc, r) => acc + r.meanDeltaE2000, 0) / activeRows.length).toFixed(2)
+      : 0;
+
+  const bodyRows = rows
+    .map((r, i) => {
+      const scoreCls = r.overallScore >= 80 ? 'ok' : r.overallScore >= 65 ? 'warn' : 'high';
+      const statusBadge = r.excluded
+        ? `<span class="pill pill-muted">Excluido</span>`
+        : r.createdVersion
+          ? `<span class="pill pill-ok">${escapeHtml(r.createdVersion)}</span>`
+          : `<span class="pill pill-warn">Evaluado</span>`;
+      return `<tr class="${r.excluded ? 'row-excluded' : ''}">
+        <td class="mono">${String(i + 1).padStart(2, '0')}</td>
+        <td>
+          <div class="thumbs">
+            ${r.clipThumbUrl ? `<img src="${r.clipThumbUrl}" alt="Clip" />` : ''}
+            ${r.refThumbUrl ? `<img src="${r.refThumbUrl}" alt="Ref" />` : ''}
+          </div>
+        </td>
+        <td>
+          <strong>${escapeHtml(r.clipName)}</strong>
+          <div class="sub">Ref: ${escapeHtml(r.refName)}${r.nodeCount != null ? ` · ${r.nodeCount} nodos` : ''}</div>
+        </td>
+        <td class="mono">${r.meanDeltaE2000.toFixed(2)}</td>
+        <td class="mono">${r.tonalScore}%</td>
+        <td class="mono ${scoreCls}"><strong>${r.overallScore}%</strong></td>
+        <td>${escapeHtml(r.verdict)}</td>
+        <td>${statusBadge}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>INTENZA Color — Reporte de Timeline · ${escapeHtml(projectName)}</title>
+<style>
+  :root { --bg:#171717; --panel:#202020; --border:#2f2f2f; --text:#f3f3f3; --muted:#a3a3a3; --yellow:#FFC400; --orange:#F04424; --ok:#7DBB91; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:28px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif; line-height:1.4; }
+  .page { max-width:1180px; margin:0 auto; }
+  .header { display:flex; justify-content:space-between; align-items:flex-end; border-bottom:2px solid var(--yellow); padding-bottom:14px; margin-bottom:20px; }
+  .brand { font-size:21px; font-weight:800; letter-spacing:0.08em; }
+  .brand span { color:var(--yellow); }
+  .tagline { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em; margin-top:3px; }
+  .meta { text-align:right; font-size:12px; color:var(--muted); }
+  .meta strong { color:var(--text); }
+  .kpis { display:grid; grid-template-columns:repeat(5, 1fr); gap:12px; margin-bottom:20px; }
+  .kpi { background:var(--panel); border:1px solid var(--border); border-radius:9px; padding:12px 14px; }
+  .kpi-l { font-size:10px; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em; }
+  .kpi-v { font-size:24px; font-weight:800; font-family:ui-monospace,Consolas,monospace; margin-top:4px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); vertical-align:middle; }
+  th { color:var(--yellow); font-size:10.5px; text-transform:uppercase; letter-spacing:0.05em; }
+  .mono { font-family:ui-monospace,Consolas,monospace; }
+  .sub { font-size:10.5px; color:var(--muted); margin-top:2px; }
+  .ok { color:var(--ok); }
+  .warn { color:var(--yellow); }
+  .high { color:var(--orange); }
+  .row-excluded { opacity:0.5; }
+  .thumbs { display:flex; gap:4px; }
+  .thumbs img { width:56px; height:32px; object-fit:cover; border-radius:4px; border:1px solid var(--border); background:#0d0d0d; }
+  .pill { display:inline-block; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:600; }
+  .pill-ok { background:rgba(125,187,145,0.18); color:var(--ok); border:1px solid rgba(125,187,145,0.35); }
+  .pill-warn { background:rgba(255,196,0,0.14); color:var(--yellow); border:1px solid rgba(255,196,0,0.3); }
+  .pill-muted { background:rgba(255,255,255,0.06); color:var(--muted); border:1px solid var(--border); }
+  .footer { margin-top:20px; padding-top:10px; border-top:1px solid var(--border); display:flex; justify-content:space-between; font-size:11px; color:var(--muted); }
+  @media print { body { background:#171717 !important; -webkit-print-color-adjust:exact; print-color-adjust:exact; padding:12px; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="header">
+    <div>
+      <div class="brand">INTENZA <span>COLOR</span></div>
+      <div class="tagline">INTENZA — Independent Creative Software · Timeline Executive Report</div>
+    </div>
+    <div class="meta">
+      <div><strong>Proyecto:</strong> ${escapeHtml(projectName)} · <strong>Timeline:</strong> ${escapeHtml(timelineName)}</div>
+      <div><strong>Fecha:</strong> ${escapeHtml(generatedHuman)} · <strong>v${escapeHtml(softwareVersion)}</strong></div>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi"><div class="kpi-l">Clips Totales</div><div class="kpi-v">${rows.length}</div></div>
+    <div class="kpi"><div class="kpi-l">ΔE₂₀₀₀ Medio</div><div class="kpi-v" style="color:${avgDe <= 2.5 ? 'var(--ok)' : avgDe <= 6 ? 'var(--yellow)' : 'var(--orange)'}">${avgDe.toFixed(2)}</div></div>
+    <div class="kpi"><div class="kpi-l">Match Promedio</div><div class="kpi-v" style="color:var(--yellow)">${avgMatchPct}%</div></div>
+    <div class="kpi"><div class="kpi-l">Listos / Afinar / Prio</div><div class="kpi-v" style="font-size:18px"><span class="ok">${readyCount}</span> / <span class="warn">${refineCount}</span> / <span class="high">${priorityCount}</span></div></div>
+    <div class="kpi"><div class="kpi-l">Excluidos / Consist.</div><div class="kpi-v" style="font-size:18px">${excludedCount}${consistencyScore !== null ? ` · ${consistencyScore}%` : ''}</div></div>
+  </section>
+
+  <section class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Clip / Ref</th>
+          <th>Plano</th>
+          <th>ΔE₂₀₀₀</th>
+          <th>Tonal</th>
+          <th>Visual</th>
+          <th>Veredicto</th>
+          <th>Versión Resolve</th>
+        </tr>
+      </thead>
+      <tbody>${bodyRows}</tbody>
+    </table>
+  </section>
+
+  <footer class="footer">
+    <span>INTENZA Color v${escapeHtml(softwareVersion)} · Flujo no destructivo (las versiones originales de Resolve nunca se sobrescriben)</span>
+    <span class="mono">${escapeHtml(generatedIso)}</span>
+  </footer>
+</div>
+</body>
+</html>`;
+}

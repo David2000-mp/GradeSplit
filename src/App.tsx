@@ -80,8 +80,18 @@ import {
   buildCommercialClientReportHtml,
   buildMatchReportJson,
   buildMatchReportText,
+  buildTimelineClientReportHtml,
   renderMatchReportPngBytes,
 } from './engine/reportExporter';
+import { auditTimelineNodeConsistency } from './engine/nodeStructureAudit';
+import { buildSupportDiagnosticsBundle } from './engine/diagnosticsBundle';
+import {
+  BRAND_VIDEO_URLS,
+  BrandIntroPreset,
+  IntenzaBrandLoader,
+  IntenzaSplashOverlay,
+  isSplashDisabled,
+} from './components/IntenzaBrandOverlays';
 import {
   analyzeReferenceStill,
   compareReferenceProfiles,
@@ -207,7 +217,9 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('4.1.0');
+  const [appVersion, setAppVersion] = useState<string>('4.2.0');
+  const [showSplash, setShowSplash] = useState<boolean>(() => !isSplashDisabled());
+  const [videoBrandIntro, setVideoBrandIntro] = useState<BrandIntroPreset>('none');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [followPremiere, setFollowPremiere] = useState<boolean>(true);
   const lastFollowedPremiereKeyRef = useRef<string>('');
@@ -1198,7 +1210,7 @@ export default function App() {
           .trim()
           .replace(/\.cube$/i, '')
           .replace(/[<>:"/\\|?*]+/g, '_')
-          .replace(/^_+|_+$/g, '') || 'GradeSplit_LUT';
+          .replace(/^_+|_+$/g, '') || 'INTENZA_LUT';
       const syncedContent = cubeContent.replace(/^TITLE\s+".*"$/m, `TITLE "${cleanTitle}"`);
 
       if (window.electronAPI) {
@@ -1794,10 +1806,12 @@ export default function App() {
     async (resumeOnly = false) => {
       if (isApplyingTimeline) return;
       const api = window.electronAPI;
-      if (!api?.applyPowerGradeToItem) {
+      if (!api?.applyPowerGradeToItem && !api?.applyLutToTimelineItem) {
         showToast({ message: 'Conecta DaVinci Resolve Studio para aplicar correcciones a la línea de tiempo.', type: 'info' });
         return;
       }
+
+      const matchByClipId = new Map(batchSummary.items.map((it) => [it.clip.id, it]));
 
       let run: TimelineOperationRun;
       if (resumeOnly && timelineRun) {
@@ -1835,28 +1849,52 @@ export default function App() {
             saveTimelineOperationRun(run);
             continue;
           }
-          const pg = pgSuggestions[entry.clipId];
-          if (!entry.resolveItemId || !pg?.drxPath) {
+          if (!entry.resolveItemId) {
             run = updateTimelineEntry(run, entry.clipId, {
               status: 'failed',
-              error: !entry.resolveItemId
-                ? 'Clip no proviene de lectura de timeline de Resolve'
-                : 'Sin PowerGrade (.drx) sugerido — usa "Todas LUTs → IGUALAR" para este clip',
+              error: 'Clip no proviene de lectura de timeline de Resolve',
             });
             setTimelineRun(run);
             saveTimelineOperationRun(run);
             continue;
           }
-          const versionName = `INTENZA_${pg.label.replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 24)}`;
-          const res = await api.applyPowerGradeToItem({
-            itemId: entry.resolveItemId,
-            drxPath: pg.drxPath,
-            versionName,
-          });
+          const pg = pgSuggestions[entry.clipId];
+          const matchItem = matchByClipId.get(entry.clipId);
+          let res: {
+            ok: boolean;
+            previousVersion?: string | null;
+            activeVersion?: string;
+            error?: string | null;
+          };
+          let targetVersion = 'INTENZA_Match';
+
+          if (pg?.drxPath && api.applyPowerGradeToItem) {
+            targetVersion = `INTENZA_${pg.label.replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 20)}`;
+            res = await api.applyPowerGradeToItem({
+              itemId: entry.resolveItemId,
+              drxPath: pg.drxPath,
+              versionName: targetVersion,
+            });
+          } else if (matchItem && api.applyLutToTimelineItem) {
+            const safeClip = entry.clipName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 24);
+            const lutName = `INTENZA_${safeClip}_${lutSettings.cubeSize}c`;
+            targetVersion = `INTENZA_LUT_${safeClip.slice(0, 12)}`;
+            const cubeText = generateMatchCubeLut(matchItem.clip, [matchItem.bestRef], lutName, lutSettings);
+            res = await api.applyLutToTimelineItem({
+              itemId: entry.resolveItemId,
+              lutName,
+              cubeText,
+              versionName: targetVersion,
+              nodeLabel: 'INTENZA_MATCH',
+            });
+          } else {
+            res = { ok: false, error: 'Sin clip emparejado o API de timeline no disponible.' };
+          }
+
           run = updateTimelineEntry(run, entry.clipId, {
             status: res.ok ? 'applied' : 'failed',
             previousVersion: res.previousVersion ?? null,
-            createdVersion: res.activeVersion ?? versionName,
+            createdVersion: res.activeVersion ?? targetVersion,
             error: res.ok ? null : res.error ?? 'Error al aplicar en Resolve',
           });
           setTimelineRun(run);
@@ -1889,9 +1927,92 @@ export default function App() {
       timelineInfo,
       excludedClipIds,
       pgSuggestions,
+      lutSettings,
       showToast,
     ]
   );
+
+  const handleExportTimelineHtmlReport = useCallback(async () => {
+    if (batchSummary.items.length === 0) return;
+    const tlList = Object.values(timelineInfo);
+    const tlAudit = tlList.length > 0 ? auditTimelineNodeConsistency(tlList) : null;
+    const runMap = new Map((timelineRun?.entries ?? []).map((e) => [e.clipId, e]));
+    const excludedCount = batchSummary.items.filter((i) => Boolean(excludedClipIds[i.clip.id])).length;
+
+    const html = buildTimelineClientReportHtml({
+      softwareVersion: appVersion,
+      projectName: config.metaProject.trim() || resolveStatus?.projectName || 'Proyecto INTENZA Color',
+      timelineName: resolveStatus?.timelineName || 'Timeline Activa',
+      avgMatchPct: batchSummary.avgBestMatch,
+      readyCount: batchSummary.readyCount,
+      refineCount: batchSummary.refineCount,
+      priorityCount: batchSummary.priorityCount,
+      excludedCount,
+      consistencyScore: tlAudit ? tlAudit.consistencyScore : null,
+      rows: batchSummary.items.map((it) => {
+        const entry = runMap.get(it.clip.id);
+        const tl = timelineInfo[it.clip.id];
+        return {
+          clipName: it.clip.name,
+          refName: it.bestRef.name,
+          clipThumbUrl: it.clip.thumbUrl,
+          refThumbUrl: it.bestRef.thumbUrl,
+          overallScore: it.bestReport.overall,
+          tonalScore: it.bestReport.scientificMetrics?.tonalSimilarity.score ?? it.bestReport.toneCurveScore,
+          meanDeltaE2000: it.bestReport.scientificMetrics?.chromaticDifference.meanDeltaE2000 ?? it.bestReport.meanDeltaE,
+          verdict: it.bestReport.verdict,
+          excluded: Boolean(excludedClipIds[it.clip.id]),
+          createdVersion: entry?.createdVersion ?? null,
+          previousVersion: entry?.previousVersion ?? tl?.version ?? null,
+          nodeCount: tl?.numNodes ?? null,
+        };
+      }),
+    });
+
+    const bytes = new TextEncoder().encode(html);
+    const baseName = `${(config.metaProject.trim() || 'INTENZA').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_TimelineReport`;
+    if (window.electronAPI?.saveBinaryDialog) {
+      const res = await window.electronAPI.saveBinaryDialog({
+        title: 'Exportar Reporte Ejecutivo de Timeline (.html / PDF)',
+        defaultName: baseName,
+        ext: 'html',
+        filterName: 'Reporte HTML / PDF (*.html)',
+        bytes,
+      });
+      if (!res.canceled && res.filePath) {
+        showToast({ message: 'Reporte Ejecutivo de Timeline (.html) exportado.', type: 'success', filePath: res.filePath }, 6000);
+      }
+    }
+  }, [batchSummary, timelineInfo, timelineRun, excludedClipIds, appVersion, config.metaProject, resolveStatus, showToast]);
+
+  const handleExportSupportDiagnostics = useCallback(async () => {
+    const bundle = buildSupportDiagnosticsBundle({
+      softwareVersion: appVersion,
+      activeView: workspaceView,
+      hasReference: Boolean(refStill),
+      hasFinalClip: Boolean(finalStill),
+      batchRefCount: batchRefs.length,
+      batchClipCount: batchClips.length,
+      excludedClipCount: Object.keys(excludedClipIds).length,
+      resolveStatus,
+      premiereInstalled: Boolean(premiereStatus?.premiereInstalled),
+      premiereCepConnected: Boolean(premiereStatus?.cepConnected),
+      timelineRun,
+    });
+    const bytes = new TextEncoder().encode(JSON.stringify(bundle, null, 2));
+    if (window.electronAPI?.saveBinaryDialog) {
+      const res = await window.electronAPI.saveBinaryDialog({
+        title: 'Exportar Diagnóstico de Soporte INTENZA (.json)',
+        defaultName: `INTENZA_Diagnostics_v${appVersion}`,
+        ext: 'json',
+        filterName: 'JSON (*.json)',
+        bytes,
+      });
+      if (!res.canceled && res.filePath) {
+        showToast({ message: 'Diagnóstico sanitizado exportado (sin rutas privadas).', type: 'success', filePath: res.filePath }, 5000);
+      }
+    }
+  }, [appVersion, workspaceView, refStill, finalStill, batchRefs.length, batchClips.length, excludedClipIds, resolveStatus, premiereStatus, timelineRun, showToast]);
 
   const handleExportReferenceJson = useCallback(async () => {
     if (!refIntelligence) return;
@@ -2002,7 +2123,7 @@ export default function App() {
       [config.metaProject.trim(), 'MasterLook', `${lutSettings.cubeSize}cube`]
         .filter(Boolean)
         .join('_')
-        .replace(/[^a-zA-Z0-9_\-]+/g, '_') || 'GradeSplit_Master_LUT';
+        .replace(/[^a-zA-Z0-9_\-]+/g, '_') || 'INTENZA_Master_LUT';
     const cubeContent = generateProjectMasterCubeLut(batchClips, batchRefs, lutSettings, cleanTitle);
     await saveCubeLutSmart(cleanTitle, cubeContent, Boolean(davinciLutDir), 'LUT Maestra');
   }, [batchClips, batchRefs, lutSettings, config.metaProject, davinciLutDir, saveCubeLutSmart]);
@@ -2016,7 +2137,7 @@ export default function App() {
         clientRefs: batchRefs,
         summary: batchSummary,
       });
-      const defaultName = `${(config.metaProject.trim() || 'GradeSplit').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Lookbook`;
+      const defaultName = `${(config.metaProject.trim() || 'INTENZA').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Lookbook`;
       if (window.electronAPI?.saveBinaryDialog) {
         const res = await window.electronAPI.saveBinaryDialog({
           title: 'Guardar Lookbook / Contact Sheet (.png)',
@@ -2192,7 +2313,7 @@ export default function App() {
           .filter(Boolean)
           .join('_')
           .replace(/[^a-zA-Z0-9_\-]+/g, '_')
-          .replace(/^_+|_+$/g, '') || 'GradeSplit_Match';
+          .replace(/^_+|_+$/g, '') || 'INTENZA_Match';
 
       const cubeContent = generateMatchCubeLut(finalStill, lutTargetStills, cleanTitle, lutSettings, roi);
       await saveCubeLutSmart(cleanTitle, cubeContent, directToDaVinci, `LUT ${lutSettings.cubeSize}³`);
@@ -2310,9 +2431,10 @@ export default function App() {
         config,
         similarityPct: postLutScore ?? similarityReport?.overall ?? null,
         durationSec: 4,
+        brandIntroUrl: videoBrandIntro !== 'none' ? BRAND_VIDEO_URLS[videoBrandIntro] : null,
         onProgress: setVideoProgress,
       });
-      const defaultName = `${(config.metaProject.trim() || 'GradeSplit').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Wipe`;
+      const defaultName = `${(config.metaProject.trim() || 'INTENZA').replace(/[^a-zA-Z0-9_\-]+/g, '_')}_Wipe`;
       if (window.electronAPI?.saveBinaryDialog) {
         const saved = await window.electronAPI.saveBinaryDialog({
           title: 'Guardar Video Wipe Animado (.webm)',
@@ -2330,7 +2452,7 @@ export default function App() {
     } finally {
       setVideoProgress(null);
     }
-  }, [displayedRefStill, displayedFinalStill, watermark, config, postLutScore, similarityReport, showToast]);
+  }, [displayedRefStill, displayedFinalStill, watermark, config, postLutScore, similarityReport, videoBrandIntro, showToast]);
 
   // Presets
   const handleSavePreset = useCallback(
@@ -2655,6 +2777,8 @@ export default function App() {
         items: [
           { id: 'h-shortcuts', label: 'Atajos de teclado…', shortcut: '?', onSelect: () => setShowShortcutsModal(true) },
           { id: 'h-demo', label: 'Cargar imágenes de demostración', onSelect: () => handleLoadDemo() },
+          { id: 'h-splash', label: 'Reproducir intro animada INTENZA', onSelect: () => setShowSplash(true) },
+          { id: 'h-diag', label: 'Exportar Diagnóstico de Soporte (.json)', onSelect: () => void handleExportSupportDiagnostics() },
           { type: 'separator', id: 'sep-h1' },
           { id: 'h-update', label: `Buscar actualizaciones (v${appVersion})…`, onSelect: () => void handleCheckUpdatesClick() },
         ],
@@ -2678,6 +2802,7 @@ export default function App() {
       handleCheckUpdatesClick,
       handleCopyClipboard,
       handleExport,
+      handleExportSupportDiagnostics,
       handleExportVideoWipe,
       handleLaunchOfxClick,
       handleLoadDemo,
@@ -2999,6 +3124,71 @@ export default function App() {
         </div>
       </header>
 
+      {/* Commercial 5-Step Guided Workflow Strip (hidden in Zen/Photo mode for minimal focus) */}
+      {!zenMode && (workspaceView === 'viewer' || workspaceView === 'batch') && (
+        <nav
+          aria-label="Flujo de trabajo INTENZA Color"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 14,
+            height: 26,
+            padding: '0 14px',
+            background: '#171717',
+            borderBottom: '1px solid var(--border)',
+            fontSize: 10.5,
+            color: 'var(--text-muted)',
+            flexShrink: 0,
+          }}
+        >
+          {[
+            { n: '1', label: 'Referencia', done: Boolean(refStill || batchRefs.length > 0), onClick: () => handleBrowseSlot('ref') },
+            { n: '2', label: 'Resolve', done: Boolean(resolveStatus?.connected), onClick: () => setWorkspaceView('batch') },
+            { n: '3', label: 'Grade', done: Boolean(previewLutActive || externalLut), onClick: () => setWorkspaceView('powergrade') },
+            { n: '4', label: 'Timeline', done: Boolean(Object.keys(timelineInfo).length > 0 || (timelineRun && summarizeTimelineRun(timelineRun).applied > 0)), onClick: () => setWorkspaceView('batch') },
+            { n: '5', label: 'Métricas ΔE₀₀', done: Boolean(similarityReport?.scientificMetrics), onClick: () => { setWorkspaceView('viewer'); setShowRightPanel(true); setInspectorTab('match'); } },
+          ].map((step, idx) => (
+            <React.Fragment key={step.n}>
+              {idx > 0 && <span style={{ opacity: 0.35 }}>→</span>}
+              <button
+                type="button"
+                onClick={step.onClick}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: step.done ? '#f3f3f3' : 'var(--text-muted)',
+                  fontSize: 10.5,
+                }}
+              >
+                <span
+                  style={{
+                    width: 15,
+                    height: 15,
+                    borderRadius: '50%',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 9,
+                    fontWeight: 700,
+                    background: step.done ? '#FFC400' : 'rgba(255,255,255,0.08)',
+                    color: step.done ? '#171717' : 'var(--text-muted)',
+                  }}
+                >
+                  {step.n}
+                </span>
+                <span>{step.label}</span>
+              </button>
+            </React.Fragment>
+          ))}
+        </nav>
+      )}
+
       {/* Main Workspace */}
       <main className="workspace">
         {workspaceView === 'photo' ? (
@@ -3114,6 +3304,7 @@ export default function App() {
                   onExportAllLutsToDaVinci={handleExportAllLutsToDaVinci}
                   onExportMasterLut={handleExportMasterProjectLut}
                   onExportBatchReport={handleExportBatchReport}
+                  onExportTimelineHtmlReport={handleExportTimelineHtmlReport}
                   onExportContactSheet={handleExportContactSheet}
                   onExportBatchComparisons={handleExportBatchComparisons}
                   timelineInfo={timelineInfo}
@@ -3222,6 +3413,8 @@ export default function App() {
                 canExport={canExport}
                 isExporting={isExporting}
                 videoProgress={videoProgress}
+                videoBrandIntro={videoBrandIntro}
+                onVideoBrandIntroChange={setVideoBrandIntro}
                 onChange={updateConfig}
                 onSurroundChange={setSurroundColor}
                 onLutSettingsChange={(patch) => setLutSettings((prev) => ({ ...prev, ...patch }))}
@@ -3250,6 +3443,32 @@ export default function App() {
           </>
         )}
       </main>
+
+      {/* INTENZA Brand Startup Splash (98 KB DarkFire reveal, skippable) */}
+      {showSplash && <IntenzaSplashOverlay onFinish={() => setShowSplash(false)} />}
+
+      {/* INTENZA Branded Progress Loader (49 KB Isotipo loop) for heavy async tasks */}
+      {(timelineProgress || isApplyingTimeline || isBatchExporting || videoProgress !== null) && (
+        <IntenzaBrandLoader
+          label={
+            isApplyingTimeline
+              ? 'Aplicando correcciones a Timeline (nuevas versiones)…'
+              : timelineProgress
+                ? `Leyendo Timeline de Resolve (${timelineProgress.done}/${timelineProgress.total || '…'})`
+                : videoProgress !== null
+                  ? `Grabando Video Wipe (${videoProgress}%)`
+                  : 'Procesando exportación de lote…'
+          }
+          sublabel="INTENZA Color · Flujo no destructivo"
+          onCancel={
+            isApplyingTimeline
+              ? () => {
+                  cancelTimelineApplyRef.current = true;
+                }
+              : undefined
+          }
+        />
+      )}
 
       {/* Quick Name Modal for saving LUT directly into DaVinci IGUALAR */}
       {pendingLutSave && (

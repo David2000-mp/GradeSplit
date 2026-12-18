@@ -1,7 +1,8 @@
 import { LoadedStill } from '../types';
 import { Rect } from './renderComparison';
+import { deltaE2000, srgb8ToCieLab } from './colorMetrics';
 
-export type QCViewMode = 'normal' | 'false-color' | 'mono' | 'sat-map' | 'difference';
+export type QCViewMode = 'normal' | 'false-color' | 'mono' | 'sat-map' | 'difference' | 'deltae-heatmap';
 export type GuideOverlay = 'none' | 'thirds' | 'safe-areas' | 'scope-239';
 
 export interface PixelProbeSample {
@@ -24,24 +25,17 @@ export interface DualProbeResult {
   deltaE: number | null;
 }
 
-function srgbToLinear(c: number): number {
-  const v = c / 255;
-  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+function rgbToLab(r: number, g: number, b: number): [number, number, number] {
+  return srgb8ToCieLab(r, g, b);
 }
 
-function rgbToLab(r: number, g: number, b: number): [number, number, number] {
-  const rl = srgbToLinear(r);
-  const gl = srgbToLinear(g);
-  const bl = srgbToLinear(b);
-  let x = (rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375) / 0.95047;
-  let y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.072175;
-  let z = (rl * 0.0193339 + gl * 0.119192 + bl * 0.9503041) / 1.08883;
-  const eps = 216 / 24389;
-  const k = 903.3;
-  x = x > eps ? Math.cbrt(x) : (k * x + 16) / 116;
-  y = y > eps ? Math.cbrt(y) : (k * y + 16) / 116;
-  z = z > eps ? Math.cbrt(z) : (k * z + 16) / 116;
-  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+/** Maps an objective CIEDE2000 ΔE value to a broadcast QC heatmap RGB color. */
+export function deltaE2000ToHeatmapRgb(de: number): [number, number, number] {
+  if (de < 1.0) return [29, 122, 70]; // Imperceptible (<1.0) - deep green
+  if (de < 2.0) return [37, 168, 196]; // Broadcast JND (1-2) - cyan
+  if (de < 3.5) return [255, 196, 0]; // Subtle (2-3.5) - INTENZA yellow
+  if (de < 6.0) return [240, 100, 36]; // Noticeable (3.5-6) - INTENZA orange
+  return [224, 36, 36]; // High deviation (>6.0) - red
 }
 
 function toHex(r: number, g: number, b: number): string {
@@ -103,6 +97,53 @@ export function applyQCViewEffect(
       od[i + 3] = 255;
     }
     ctx.putImageData(out, rx, ry);
+    return;
+  }
+
+  // Special mode: Real-time CIEDE2000 Spatial Error Heatmap (Ref vs Final)
+  if (viewMode === 'deltae-heatmap' && refStill && finalStill) {
+    // Evaluate CIEDE2000 on an aspect-preserving grid capped at 320px long edge for smooth interactive FPS
+    const scale = Math.min(1, 320 / Math.max(1, rw, rh));
+    const gw = Math.max(24, Math.round(rw * scale));
+    const gh = Math.max(24, Math.round(rh * scale));
+
+    const tmpA = document.createElement('canvas');
+    tmpA.width = gw;
+    tmpA.height = gh;
+    const ctxA = tmpA.getContext('2d', { willReadFrequently: true })!;
+    ctxA.drawImage(refStill.source, 0, 0, gw, gh);
+    const dA = ctxA.getImageData(0, 0, gw, gh).data;
+
+    const tmpB = document.createElement('canvas');
+    tmpB.width = gw;
+    tmpB.height = gh;
+    const ctxB = tmpB.getContext('2d', { willReadFrequently: true })!;
+    ctxB.drawImage(finalStill.source, 0, 0, gw, gh);
+    const dB = ctxB.getImageData(0, 0, gw, gh).data;
+
+    const heatImg = ctxA.createImageData(gw, gh);
+    const hd = heatImg.data;
+    for (let i = 0; i < hd.length; i += 4) {
+      const labA = srgb8ToCieLab(dA[i], dA[i + 1], dA[i + 2]);
+      const labB = srgb8ToCieLab(dB[i], dB[i + 1], dB[i + 2]);
+      const de = deltaE2000(labA, labB);
+      const [hr, hg, hb] = deltaE2000ToHeatmapRgb(de);
+      // Subtle luminance shading from Final image so scene structure stays legible under the heatmap
+      const lumaShade = 0.72 + 0.28 * ((0.2126 * dB[i] + 0.7152 * dB[i + 1] + 0.0722 * dB[i + 2]) / 255);
+      hd[i] = Math.min(255, Math.round(hr * lumaShade));
+      hd[i + 1] = Math.min(255, Math.round(hg * lumaShade));
+      hd[i + 2] = Math.min(255, Math.round(hb * lumaShade));
+      hd[i + 3] = 255;
+    }
+    ctxA.putImageData(heatImg, 0, 0);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(tmpA, rx, ry, rw, rh);
+    ctx.restore();
+    tmpA.width = 0;
+    tmpA.height = 0;
+    tmpB.width = 0;
+    tmpB.height = 0;
     return;
   }
 
@@ -270,7 +311,7 @@ export function sampleDualProbe(
   const fin = sampleSingleStillAtUV(finalStill, u, v);
   let deltaE: number | null = null;
   if (ref && fin) {
-    deltaE = +Math.hypot(fin.L - ref.L, fin.a - ref.a, fin.bLab - ref.bLab).toFixed(1);
+    deltaE = +deltaE2000([ref.L, ref.a, ref.bLab], [fin.L, fin.a, fin.bLab]).toFixed(2);
   }
   return { ref, final: fin, deltaE };
 }

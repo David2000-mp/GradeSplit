@@ -689,6 +689,20 @@ export const SimilarityPanel: React.FC<SimilarityPanelProps> = ({
                 <div>
                   <strong>Perfil ICC / Espacio:</strong> {refIntelligence.iccProfileLabel}
                 </div>
+                {refIntelligence.iccGamutWarning && (
+                  <div
+                    style={{
+                      marginTop: 4,
+                      padding: '4px 6px',
+                      borderRadius: 4,
+                      background: 'rgba(240, 68, 36, 0.12)',
+                      border: '1px solid rgba(240, 68, 36, 0.35)',
+                      color: '#ffb4a2',
+                    }}
+                  >
+                    {refIntelligence.iccGamutWarning}
+                  </div>
+                )}
               </div>
 
               {refComparison && (

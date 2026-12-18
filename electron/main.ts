@@ -14,6 +14,7 @@ import {
   readTimelineFrames,
   listDaVinciPowerGrades,
   applyPowerGradeToItem,
+  applyLutToTimelineItem,
   getDaVinciBridgeStatus,
   readSyncHistory,
   restoreDaVinciVersion,
@@ -2891,6 +2892,13 @@ ipcMain.handle('davinci:timelineFrames', async (_event, start: number, count: nu
 ipcMain.handle('davinci:listPowerGrades', async () => listDaVinciPowerGrades());
 ipcMain.handle('davinci:applyPowerGradeToItem', async (_event, options: { itemId: string; drxPath: string; versionName: string }) =>
   applyPowerGradeToItem(options)
+);
+ipcMain.handle(
+  'davinci:applyLutToItem',
+  async (
+    _event,
+    options: { itemId: string; lutName: string; cubeText: string; versionName: string; nodeLabel?: string }
+  ) => applyLutToTimelineItem(options)
 );
 
 ipcMain.handle('davinci:bridgeHistory', async () => {

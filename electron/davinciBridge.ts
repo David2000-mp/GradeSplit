@@ -652,3 +652,48 @@ export async function applyPowerGradeToItem(options: { itemId: string; drxPath: 
   }
   return runBridgeCli('apply_drx_item', { itemId: options.itemId, drxPath: drx, versionName: options.versionName }, 30000);
 }
+
+/** Writes a 3D .cube LUT into Resolve's LUT root and applies it to a single timeline clip inside a new version. */
+export async function applyLutToTimelineItem(options: {
+  itemId: string;
+  lutName: string;
+  cubeText: string;
+  versionName: string;
+  nodeLabel?: string;
+}) {
+  const lutRoot = detectDaVinciLutRoot();
+  if (!lutRoot) {
+    return {
+      ok: false,
+      connected: true,
+      error: 'No se encontró la carpeta de LUTs de DaVinci Resolve en este equipo.',
+    };
+  }
+  const text = String(options.cubeText || '');
+  if (!text || text.length > 8 * 1024 * 1024 || !text.includes('LUT_3D_SIZE')) {
+    return { ok: false, connected: true, error: 'Contenido de LUT .cube inválido o demasiado grande.' };
+  }
+  const safeBase =
+    String(options.lutName || 'INTENZA_Match')
+      .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+      .slice(0, 48) || 'INTENZA_Match';
+  const subDir = path.join(lutRoot, 'INTENZA_Timeline');
+  fs.mkdirSync(subDir, { recursive: true });
+  const fileName = `${safeBase}.cube`;
+  const absPath = path.resolve(subDir, fileName);
+  if (!absPath.startsWith(path.resolve(subDir) + path.sep)) {
+    return { ok: false, connected: true, error: 'Nombre de LUT bloqueado por seguridad.' };
+  }
+  fs.writeFileSync(absPath, text, 'utf8');
+  const lutRelPath = `INTENZA_Timeline/${fileName}`;
+  return runBridgeCli(
+    'apply_lut_item',
+    {
+      itemId: options.itemId,
+      lutRelPath,
+      versionName: options.versionName,
+      nodeLabel: options.nodeLabel || 'INTENZA_MATCH',
+    },
+    30000
+  );
+}

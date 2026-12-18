@@ -27,6 +27,7 @@ import {
   ReferenceComparisonSummary,
   ReferenceIntelligenceProfile,
 } from '../engine/referenceIntelligence';
+import type { BrandIntroPreset } from './IntenzaBrandOverlays';
 import { SimilarityPanel } from './SimilarityPanel';
 
 export type InspectorTab = 'match' | 'design' | 'export';
@@ -54,6 +55,8 @@ interface RightInspectorProps {
   canExport: boolean;
   isExporting: boolean;
   videoProgress: number | null;
+  videoBrandIntro?: BrandIntroPreset;
+  onVideoBrandIntroChange?: (preset: BrandIntroPreset) => void;
   onChange: (patch: Partial<ComparisonConfig>) => void;
   onSurroundChange: (color: string) => void;
   onLutSettingsChange: (patch: Partial<LutMatchSettings>) => void;
@@ -127,6 +130,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   canExport,
   isExporting,
   videoProgress,
+  videoBrandIntro = 'none',
+  onVideoBrandIntroChange,
   onChange,
   onSurroundChange,
   onLutSettingsChange,
@@ -751,6 +756,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <Download size={14} />
                 {isExporting ? 'Exportando...' : 'Exportar comparativa'}
               </button>
+
+              {onVideoBrandIntroChange && (
+                <div className="field-row">
+                  <div className="field-label-row">
+                    <span>Intro marca (Video Wipe)</span>
+                  </div>
+                  <select
+                    className="select-input"
+                    value={videoBrandIntro}
+                    onChange={(e) => onVideoBrandIntroChange(e.target.value as BrandIntroPreset)}
+                  >
+                    <option value="none">Sin intro (directo al Wipe)</option>
+                    <option value="darkfire">INTENZA Reveal · DarkFire</option>
+                    <option value="darkmono">INTENZA Reveal · DarkMono</option>
+                    <option value="yellow">INTENZA Reveal · Yellow</option>
+                    <option value="stinger">INTENZA Stinger · Transición</option>
+                  </select>
+                </div>
+              )}
 
               <div className="field-grid-2">
                 <button

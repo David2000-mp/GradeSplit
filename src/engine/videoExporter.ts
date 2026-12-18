@@ -16,6 +16,7 @@ export async function exportAnimatedWipeWebm(params: {
   config: ComparisonConfig;
   similarityPct?: number | null;
   durationSec?: number;
+  brandIntroUrl?: string | null;
   onProgress?: (pct: number) => void;
 }): Promise<Uint8Array> {
   const {
@@ -25,6 +26,7 @@ export async function exportAnimatedWipeWebm(params: {
     config,
     similarityPct,
     durationSec = 4,
+    brandIntroUrl = null,
     onProgress,
   } = params;
 
@@ -82,8 +84,62 @@ export async function exportAnimatedWipeWebm(params: {
   recorder.start();
 
   const fps = 30;
-  const totalFrames = Math.round(durationSec * fps);
   const frameDelayMs = Math.round(1000 / fps);
+
+  // Optional INTENZA branded intro/stinger drawn directly onto the recording canvas
+  if (brandIntroUrl) {
+    try {
+      const vid = document.createElement('video');
+      vid.src = brandIntroUrl;
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = 'auto';
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => resolve(), 2500);
+        vid.onloadeddata = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+        vid.onerror = () => {
+          window.clearTimeout(timer);
+          reject(new Error('intro load failed'));
+        };
+      });
+      const ctx = canvas.getContext('2d');
+      if (ctx && vid.videoWidth > 0 && vid.videoHeight > 0) {
+        const introDur = Math.min(2.6, Math.max(0.8, Number.isFinite(vid.duration) ? vid.duration : 1.6));
+        const introFrames = Math.round(introDur * fps);
+        vid.currentTime = 0;
+        await vid.play().catch(() => {});
+        const vw = vid.videoWidth;
+        const vh = vid.videoHeight;
+        const cw = canvas.width;
+        const ch = canvas.height;
+        const scale = Math.min(cw / vw, ch / vh);
+        const dw = vw * scale;
+        const dh = vh * scale;
+        const dx = (cw - dw) * 0.5;
+        const dy = (ch - dh) * 0.5;
+        for (let f = 0; f < introFrames; f++) {
+          ctx.fillStyle = '#171717';
+          ctx.fillRect(0, 0, cw, ch);
+          ctx.drawImage(vid, dx, dy, dw, dh);
+          if (onProgress) onProgress(Math.round((f / Math.max(1, introFrames)) * 22));
+          if (vid.ended) break;
+          await new Promise((r) => setTimeout(r, frameDelayMs));
+        }
+        vid.pause();
+      }
+      vid.removeAttribute('src');
+      vid.load();
+    } catch {
+      // Fallback cleanly to direct wipe recording
+    }
+  }
+
+  const totalFrames = Math.round(durationSec * fps);
+  const basePct = brandIntroUrl ? 22 : 0;
+  const spanPct = 100 - basePct;
 
   for (let frame = 0; frame <= totalFrames; frame++) {
     const u = frame / totalFrames;
@@ -113,7 +169,7 @@ export async function exportAnimatedWipeWebm(params: {
       similarityPct,
     });
 
-    if (onProgress) onProgress(Math.round(u * 100));
+    if (onProgress) onProgress(Math.round(basePct + u * spanPct));
     await new Promise((r) => setTimeout(r, frameDelayMs));
   }
 

@@ -46,6 +46,7 @@ export interface ReferenceIntelligenceProfile {
   dimensions: { width: number; height: number };
   format: string;
   iccProfileLabel: string;
+  iccGamutWarning?: string | null;
   rgb: { r: ChannelStats; g: ChannelStats; b: ChannelStats };
   histograms: {
     luma64: number[];
@@ -283,8 +284,17 @@ export function analyzeReferenceBuffer(params: {
   name: string;
   format?: string;
   iccProfileLabel?: string;
+  iccGamutWarning?: string | null;
 }): ReferenceIntelligenceProfile {
-  const { rgba, width, height, name, format = 'IMG', iccProfileLabel = 'sRGB IEC61966-2.1 (Rec.709 D65)' } = params;
+  const {
+    rgba,
+    width,
+    height,
+    name,
+    format = 'IMG',
+    iccProfileLabel = 'sRGB IEC61966-2.1 (Rec.709 D65)',
+    iccGamutWarning = null,
+  } = params;
   const n = Math.min(width * height, Math.floor(rgba.length / 4));
   const rArr = new Uint8Array(n);
   const gArr = new Uint8Array(n);
@@ -381,6 +391,7 @@ export function analyzeReferenceBuffer(params: {
     dimensions: { width, height },
     format,
     iccProfileLabel,
+    iccGamutWarning,
     rgb: {
       r: computeChannelStats(rArr),
       g: computeChannelStats(gArr),
@@ -455,7 +466,8 @@ export function analyzeReferenceStill(
     format: still.format,
     iccProfileLabel: still.isRaw
       ? `${still.rawMeta?.cameraMake || 'RAW'} ${still.rawMeta?.cameraModel || '16-bit'} → sRGB/Rec.709 D65`
-      : 'sRGB IEC61966-2.1 (Rec.709 D65)',
+      : still.iccProfileLabel || 'Sin perfil embebido (asumido sRGB / Rec.709 D65)',
+    iccGamutWarning: still.iccGamutWarning ?? null,
   });
 }
 

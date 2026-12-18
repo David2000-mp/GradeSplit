@@ -61,6 +61,7 @@ import {
 import { analyzeReferenceStill } from '../engine/referenceIntelligence';
 import {
   analyzePowerGrade,
+  comparePowerGrades,
   rankPowerGradesForReference,
 } from '../engine/powerGradeIntelligence';
 import {
@@ -1067,6 +1068,17 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     }
   });
   const [showSavedPgs, setShowSavedPgs] = useState(false);
+  const [comparePgAId, setComparePgAId] = useState<string>('');
+  const [comparePgBId, setComparePgBId] = useState<string>('');
+  const [showPgCompare, setShowPgCompare] = useState(false);
+
+  const pgPairComparison = useMemo(() => {
+    if (!showPgCompare || savedPgs.length < 2) return null;
+    const a = savedPgs.find((p) => p.id === comparePgAId) ?? savedPgs[0];
+    const b = savedPgs.find((p) => p.id === comparePgBId && p.id !== a.id) ?? savedPgs.find((p) => p.id !== a.id);
+    if (!a || !b) return null;
+    return comparePowerGrades(a, b);
+  }, [showPgCompare, savedPgs, comparePgAId, comparePgBId]);
 
   // Commercial Pillar F: PowerGrade Intelligence — fingerprint & rank saved presets against active Reference
   const pgIntelligence = useMemo(() => {
@@ -3706,7 +3718,78 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
                 >
                   <Download size={11} />
                 </button>
+                {savedPgs.length >= 2 && (
+                  <button
+                    className={`btn btn-sm ${showPgCompare ? 'btn-active' : ''}`}
+                    style={{ padding: '2px 6px', fontSize: 10 }}
+                    onClick={() => setShowPgCompare((v) => !v)}
+                    title="Comparar 2 PowerGrades guardados lado a lado"
+                  >
+                    Comparar
+                  </button>
+                )}
               </div>
+              {showPgCompare && savedPgs.length >= 2 && (
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    marginBottom: 6,
+                    borderRadius: 6,
+                    border: '1px solid rgba(255, 196, 0, 0.28)',
+                    background: 'rgba(255, 196, 0, 0.05)',
+                    fontSize: 10,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    <select
+                      className="select-input"
+                      style={{ fontSize: 10, padding: '2px 4px' }}
+                      value={comparePgAId || savedPgs[0]?.id || ''}
+                      onChange={(e) => setComparePgAId(e.target.value)}
+                    >
+                      {savedPgs.map((pg) => (
+                        <option key={pg.id} value={pg.id}>
+                          {pg.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="select-input"
+                      style={{ fontSize: 10, padding: '2px 4px' }}
+                      value={comparePgBId || savedPgs[1]?.id || ''}
+                      onChange={(e) => setComparePgBId(e.target.value)}
+                    >
+                      {savedPgs.map((pg) => (
+                        <option key={pg.id} value={pg.id}>
+                          {pg.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {pgPairComparison && (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ color: 'var(--text-muted)' }}>Similitud PowerGrade:</span>
+                        <strong style={{ color: '#FFC400', fontFamily: 'var(--font-mono)' }}>
+                          {pgPairComparison.similarityScore}%
+                        </strong>
+                      </div>
+                      <div style={{ color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)', fontSize: 9.5 }}>
+                        ΔTemp {pgPairComparison.warmthDelta >= 0 ? '+' : ''}{pgPairComparison.warmthDelta} ·
+                        ΔCon {pgPairComparison.contrastDelta >= 0 ? '+' : ''}{pgPairComparison.contrastDelta} ·
+                        ΔSat {pgPairComparison.saturationDelta >= 0 ? '+' : ''}{pgPairComparison.saturationDelta} ·
+                        ΔEV {pgPairComparison.exposureDelta >= 0 ? '+' : ''}{pgPairComparison.exposureDelta}
+                      </div>
+                      <div style={{ color: 'var(--text-muted)', lineHeight: 1.35 }}>
+                        {pgPairComparison.differences[0]}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
               {pgIntelligence.ordered.map((p) => {
                 const intel = pgIntelligence.byId.get(p.id);
                 return (

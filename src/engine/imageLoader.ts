@@ -1,5 +1,6 @@
 import * as UTIF from 'utif2';
 import { LoadedStill, LoadedWatermark } from '../types';
+import { detectIccProfileFromBytes } from './iccProfileReader';
 import {
   bytesToRgb16,
   DEFAULT_RAW_DEVELOP_PARAMS,
@@ -235,11 +236,17 @@ export async function loadStillFromBytes(params: {
       format: 'TIFF',
       bitDepth: decoded.bitDepth,
       fileSize: size ?? bytes.byteLength,
+      iccProfileLabel: (() => {
+        const icc = detectIccProfileFromBytes(bytes);
+        return icc.embedded ? `${icc.gamut} (${icc.profileName})` : icc.profileName;
+      })(),
+      iccGamutWarning: detectIccProfileFromBytes(bytes).wideGamutWarning,
       source: decoded.canvas,
       thumbUrl: createThumb(decoded.canvas, decoded.width, decoded.height),
     };
   }
 
+  const iccInfo = detectIccProfileFromBytes(bytes);
   const mimeMap: Record<string, string> = {
     PNG: 'image/png',
     JPG: 'image/jpeg',
@@ -261,6 +268,8 @@ export async function loadStillFromBytes(params: {
     format,
     bitDepth: 8,
     fileSize: size ?? bytes.byteLength,
+    iccProfileLabel: iccInfo.embedded ? `${iccInfo.gamut} (${iccInfo.profileName})` : iccInfo.profileName,
+    iccGamutWarning: iccInfo.wideGamutWarning,
     source: img,
     thumbUrl: createThumb(img, width, height),
   };

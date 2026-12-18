@@ -1413,6 +1413,89 @@ def cmd_apply_drx_item(payload):
             "error": None if ok else f"Resolve no aplicó el .drx; se restauró '{previous}' y se descartó la versión nueva."}
 
 
+def cmd_apply_lut_item(payload):
+    """Applies a 3D .cube LUT directly to one timeline clip inside a BRAND-NEW local version (never overwrites original)."""
+    resolve_app, err = connect_resolve()
+    if not resolve_app:
+        return {"ok": False, "connected": False, "error": err}
+    pm = resolve_app.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    timeline = project.GetCurrentTimeline() if project else None
+    if not timeline:
+        return {"ok": False, "connected": True, "error": "No hay timeline activa en DaVinci Resolve."}
+    item_id = str(payload.get("itemId") or "")
+    lut_rel = str(payload.get("lutRelPath") or "").strip()
+    node_label = str(payload.get("nodeLabel") or "INTENZA_MATCH")[:28]
+    if not lut_rel:
+        return {"ok": False, "connected": True, "error": "Falta la ruta relativa de la LUT (.cube)."}
+    item = next((it for _, it in _timeline_video_items(timeline) if it.GetUniqueId() == item_id), None)
+    if not item:
+        return {"ok": False, "connected": True, "error": "El clip ya no está en la timeline."}
+
+    previous = None
+    try:
+        cv = item.GetCurrentVersion()
+        previous = cv.get("versionName") if isinstance(cv, dict) else None
+    except Exception:
+        pass
+
+    base = "".join(c if c.isalnum() or c in "_-" else "_" for c in str(payload.get("versionName") or "INTENZA_LUT"))[:24] or "INTENZA_LUT"
+    existing = item.GetVersionNameList(0) or []
+    cand, n = base, 2
+    while cand in existing:
+        cand = f"{base}_{n}"
+        n += 1
+
+    if not item.AddVersion(cand, 0):
+        return {"ok": False, "connected": True, "error": f"No se pudo crear una versión nueva; no se tocó '{previous}'."}
+    try:
+        item.LoadVersionByName(cand, 0)
+    except Exception:
+        pass
+    cv = item.GetCurrentVersion()
+    if not (isinstance(cv, dict) and cv.get("versionName") == cand):
+        _abandon_new_version(item, previous, cand)
+        return {"ok": False, "connected": True, "error": f"No se pudo activar la versión nueva '{cand}'; se canceló y no se tocó '{previous}'."}
+
+    try:
+        project.RefreshLUTList()
+    except Exception:
+        pass
+
+    graph = item.GetNodeGraph()
+    ok = False
+    if graph:
+        try:
+            graph.ResetAllGrades()
+        except Exception:
+            pass
+        ok = bool(graph.SetLUT(1, lut_rel))
+        try:
+            graph.SetNodeLabel(1, node_label)
+            graph.SetNodeColor(1, "Yellow")
+            graph.SetNodeEnabled(1, True)
+        except Exception:
+            pass
+        try:
+            rb = graph.GetLUT(1) or ""
+            if not rb:
+                ok = False
+        except Exception:
+            pass
+
+    if not ok:
+        _abandon_new_version(item, previous, cand)
+    return {
+        "ok": ok,
+        "connected": True,
+        "clipName": item.GetName(),
+        "previousVersion": previous,
+        "activeVersion": cand if ok else previous,
+        "lutRelPath": lut_rel,
+        "error": None if ok else f"Resolve no aplicó la LUT '{lut_rel}'; se restauró '{previous}' sin modificar originales.",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cmd", required=True)
@@ -1441,6 +1524,8 @@ def main():
             res = cmd_list_powergrades(payload)
         elif args.cmd == "apply_drx_item":
             res = cmd_apply_drx_item(payload)
+        elif args.cmd == "apply_lut_item":
+            res = cmd_apply_lut_item(payload)
         else:
             res = {"ok": False, "error": f"Comando desconocido: {args.cmd}"}
         emit(res)

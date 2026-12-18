@@ -126,6 +126,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listDaVinciPowerGrades: () => ipcRenderer.invoke('davinci:listPowerGrades'),
   applyPowerGradeToItem: (options: { itemId: string; drxPath: string; versionName: string }) =>
     ipcRenderer.invoke('davinci:applyPowerGradeToItem', options),
+  applyLutToTimelineItem: (options: {
+    itemId: string;
+    lutName: string;
+    cubeText: string;
+    versionName: string;
+    nodeLabel?: string;
+  }) => ipcRenderer.invoke('davinci:applyLutToItem', options),
   getPremiereStatus: () => ipcRenderer.invoke('premiere:getStatus'),
   getPremiereProjectClips: () => ipcRenderer.invoke('premiere:getProjectClips'),
   readPremierePrprojClips: (prprojPath: string) => ipcRenderer.invoke('premiere:readPrprojClips', prprojPath),

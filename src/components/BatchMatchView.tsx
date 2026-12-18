@@ -51,6 +51,7 @@ interface BatchMatchViewProps {
   onExportAllLutsToDaVinci: (onlyPriority: boolean) => void;
   onExportMasterLut: () => void;
   onExportBatchReport: () => void;
+  onExportTimelineHtmlReport?: () => void;
   onExportContactSheet: () => void;
   onExportBatchComparisons: () => void;
   timelineInfo?: Record<string, TimelineFrameItem>;
@@ -110,6 +111,7 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onExportAllLutsToDaVinci,
   onExportMasterLut,
   onExportBatchReport,
+  onExportTimelineHtmlReport,
   onExportContactSheet,
   onExportBatchComparisons,
   timelineInfo = {},
@@ -468,6 +470,17 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                 <FileText size={13} />
                 .txt
               </button>
+
+              {onExportTimelineHtmlReport && (
+                <button
+                  className="btn btn-sm"
+                  onClick={onExportTimelineHtmlReport}
+                  title="Exportar Reporte Ejecutivo de Cliente de toda la timeline (.html imprimible a PDF)"
+                >
+                  <FileText size={13} style={{ color: '#FFC400' }} />
+                  Reporte Cliente
+                </button>
+              )}
 
               <button
                 className="btn btn-sm"

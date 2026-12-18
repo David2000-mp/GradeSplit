@@ -71,6 +71,7 @@ const QC_MODES: Array<{ mode: QCViewMode; label: string }> = [
   { mode: 'mono', label: 'Mono' },
   { mode: 'sat-map', label: 'Saturación' },
   { mode: 'difference', label: 'Diferencia' },
+  { mode: 'deltae-heatmap', label: 'Mapa ΔE00' },
 ];
 
 export const CanvasStage: React.FC<CanvasStageProps> = ({
@@ -490,6 +491,7 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
               quickPeek === 'none' &&
               wipeGeom &&
               qcViewMode !== 'difference' &&
+              qcViewMode !== 'deltae-heatmap' &&
               !roiDrawMode && (
                 <div className="wipe-handle-overlay">
                   <div
@@ -582,6 +584,16 @@ export const CanvasStage: React.FC<CanvasStageProps> = ({
             <span><i style={{ background: '#eb87a5' }} />55% Piel</span>
             <span><i style={{ background: '#f2d430' }} />85%</span>
             <span><i style={{ background: '#eb2323' }} />Clip</span>
+          </div>
+        )}
+
+        {qcViewMode === 'deltae-heatmap' && hasAnyStill && (
+          <div className="false-color-legend">
+            <span><i style={{ background: '#1d7a46' }} />&lt;1.0</span>
+            <span><i style={{ background: '#25a8c4' }} />1–2 JND</span>
+            <span><i style={{ background: '#FFC400' }} />2–3.5</span>
+            <span><i style={{ background: '#F06424' }} />3.5–6</span>
+            <span><i style={{ background: '#E02424' }} />&gt;6.0 ΔE₀₀</span>
           </div>
         )}
 
