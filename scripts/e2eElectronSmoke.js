@@ -323,6 +323,17 @@ app.whenReady().then(async () => {
       await new Promise((r) => setTimeout(r, 350));
 
       const wizardOpen = Boolean(document.querySelector('[data-testid="onboarding-wizard"]'));
+
+      // i18n: explicit EN switch re-renders the wizard + document language, ES restores the default
+      const wizTitle = () => document.querySelector('.intz-wizard-title')?.textContent || '';
+      const esBefore = wizTitle() === 'Adapta el estudio a tu flujo de trabajo';
+      document.querySelector('[data-testid="language-en"]')?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const enSwitched = wizTitle() === 'Adapt the studio to your workflow' && document.documentElement.lang === 'en';
+      document.querySelector('[data-testid="language-es"]')?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const esRestored = wizTitle() === 'Adapta el estudio a tu flujo de trabajo' && document.documentElement.lang === 'es';
+      const i18nOk = esBefore && enSwitched && esRestored;
       const envProbeText = document.querySelector('[data-testid="onboarding-env-probe"]')?.textContent || '';
       const envProbeOk = envProbeText.includes('DaVinci Resolve Studio Bridge') && envProbeText.includes('LibRaw');
 
@@ -369,9 +380,10 @@ app.whenReady().then(async () => {
       const revertedOpenAccess = !document.querySelector('[data-testid="license-modal-active-details"]');
 
       return {
-        ok: wasHiddenForExisting && wizardOpen && envProbeOk && openAccessVisible && verifiedRendered && closedAfterFinish && modalShowsFounder && revertedOpenAccess,
+        ok: wasHiddenForExisting && wizardOpen && i18nOk && envProbeOk && openAccessVisible && verifiedRendered && closedAfterFinish && modalShowsFounder && revertedOpenAccess,
         wasHiddenForExisting,
         wizardOpen,
+        i18nOk,
         envProbeOk,
         openAccessVisible,
         verifiedRendered,
