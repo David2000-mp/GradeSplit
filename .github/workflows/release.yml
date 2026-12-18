@@ -135,8 +135,9 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
+          shopt -s nullglob
           ASSETS=()
-          for f in "release/latest-linux.yml" "release/INTENZA-Color-${VER}-linux-x64.AppImage" "release/INTENZA-Color-${VER}-linux-x64.deb"; do
+          for f in release/latest-linux.yml release/*.AppImage release/*.deb; do
             [ -f "$f" ] && ASSETS+=("$f")
           done
           for attempt in 1 2 3; do
