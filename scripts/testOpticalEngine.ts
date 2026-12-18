@@ -367,10 +367,12 @@ function main(): void {
   section('7. Real-Photo Visual Comparison Grid');
   const root = path.resolve(__dirname, '..');
   const refsDir = path.join(root, 'session_stills', 'referencias');
-  const refs = fs
-    .readdirSync(refsDir)
-    .filter((f) => /\.(jpe?g|png)$/i.test(f))
-    .sort();
+  const refs = fs.existsSync(refsDir)
+    ? fs
+        .readdirSync(refsDir)
+        .filter((f) => /\.(jpe?g|png)$/i.test(f))
+        .sort()
+    : [];
   if (refs.length > 0) {
     const src = decodeImage(path.join(refsDir, refs[0]), 384, 216);
     const tHal = runCpuOpticalPipeline(src, {

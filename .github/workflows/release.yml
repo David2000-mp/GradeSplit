@@ -31,7 +31,8 @@ jobs:
       - run: npm run test:commercial
       - run: npm run test:v42
       - run: npm run test:v43
-      - run: npm run dist:win
+      - run: npm run build
+      - run: npx electron-builder --win --publish never
       - name: Upload Release Assets (idempotent)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
