@@ -1,4 +1,5 @@
 import { LoadedStill } from '../types';
+import type { BatchClosedLoopReport } from './batchClosedLoop';
 import {
   ColorSimilarityReport,
   ImageStats,
@@ -145,7 +146,8 @@ export function runBatchAutoMatch(clientRefs: LoadedStill[], clips: LoadedStill[
 export function buildBatchReportText(
   clientRefs: LoadedStill[],
   summary: BatchMatchSummary,
-  projectTitle = ''
+  projectTitle = '',
+  verify: BatchClosedLoopReport | null = null
 ): string {
   const now = new Date().toLocaleString('es-ES');
   const lines: string[] = [
@@ -166,6 +168,13 @@ export function buildBatchReportText(
     '------------------------------------------------------------------------',
     ''
   );
+  if (verify && verify.measured > 0) {
+    lines.splice(
+      lines.length - 1,
+      0,
+      `  CLOSED-LOOP RESOLVE:  ΔE₂₀₀₀ medio ${verify.avgBeforeDeltaE2000} → ${verify.avgAfterDeltaE2000}  |  mejoran ${verify.improved} · empeoran ${verify.regressed} · sin cambio ${verify.unchanged} · sin medir ${verify.unmeasured}`
+    );
+  }
 
   const sorted = [...summary.items].sort(
     (a, b) => a.bestReport.overall - b.bestReport.overall
@@ -177,9 +186,17 @@ export function buildBatchReportText(
       `[ ${String(r.overall).padStart(3)}% ] ${item.clip.name}`,
       `         Mejor Referencia: ${item.bestRef.name} (${r.verdict} · ADN ${r.gradingDnaScore}% · ΔE ${r.meanDeltaE})`,
       `         Desglose: Split ${r.splitToneScore}% | Curva ${r.toneCurveScore}% | Balance ${r.colorBalanceScore}% | Sat ${r.saturationScore}%`,
-      `         Ajuste clave DaVinci: ${r.suggestions[0] || 'Muy bien igualado.'}`,
-      ''
+      `         Ajuste clave DaVinci: ${r.suggestions[0] || 'Muy bien igualado.'}`
     );
+    const v = verify?.rows.find((x) => x.clipId === item.clip.id);
+    if (v) {
+      lines.push(
+        v.afterDeltaE2000 === null
+          ? '         Closed-Loop Resolve: sin medir (el cuadro del clip no volvió de Resolve)'
+          : `         Closed-Loop Resolve: ΔE₂₀₀₀ ${v.beforeDeltaE2000.toFixed(2)} → ${v.afterDeltaE2000.toFixed(2)} (${v.status === 'improved' ? 'mejora' : v.status === 'regressed' ? 'EMPEORA' : 'sin cambio'})`
+      );
+    }
+    lines.push('');
   }
 
   return lines.join('\r\n');

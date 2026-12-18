@@ -354,6 +354,67 @@ async function main() {
     assert.ok(diff.lumaCorrelation < 0.5 && diff.verdict === 'MISMATCH_INVESTIGATE' && /mismo cuadro/i.test(diff.summary));
   });
 
+
+  await test('Batch Closed-Loop: Before→After ΔE2000 per clip, honest about unmeasured/excluded/regressed', async () => {
+    const { buildBatchClosedLoopReport } = await import('../src/engine/batchClosedLoop');
+    const items = clips.map((c) => matchBatchClip(refs, c));
+    const first = items[0];
+    // "after" = the reference itself (ΔE 0) → must improve; clip 2 = a worse frame; clip 3 missing; clip 4 excluded
+    const afterByClipId = new Map<string, LoadedStill>([
+      [items[0].clip.id, items[0].bestRef],
+      [items[1].clip.id, fakeStill('worse', 999, 0.5, 40)],
+      [items[3].clip.id, items[3].bestRef],
+    ]);
+    const rep = buildBatchClosedLoopReport({ items, afterByClipId, excludedClipIds: { [items[3].clip.id]: true } });
+    assert.equal(rep.rows.length, items.length);
+    const r0 = rep.rows[0];
+    assert.equal(r0.afterDeltaE2000, 0, 'frame identical to its reference must measure ΔE 0');
+    assert.equal(r0.status, 'improved');
+    assert.equal(r0.improvement, +(r0.beforeDeltaE2000 - 0).toFixed(2));
+    assert.equal(rep.rows[2].status, 'unmeasured', 'missing Resolve frame is never guessed');
+    assert.equal(rep.rows[3].status, 'unmeasured', 'excluded clip is never measured');
+    assert.ok(rep.rows[1].afterDeltaE2000 !== null && rep.rows[1].afterDeltaE2000! > 2, 'a clearly different frame must measure far from the reference');
+    assert.equal(rep.measured, 2);
+    assert.equal(rep.unmeasured, 2);
+    assert.equal(rep.improved + rep.regressed + rep.unchanged, rep.measured);
+    // averages only over clips with both numbers
+    const both = rep.rows.filter((r) => r.afterDeltaE2000 !== null);
+    assert.ok(Math.abs(rep.avgBeforeDeltaE2000! - both.reduce((a, r) => a + r.beforeDeltaE2000, 0) / both.length) <= 0.005 + 1e-9);
+    // ΔE parity with the single-clip Closed-Loop path (same function, same inputs)
+    const direct = computeColorSimilarity(first.bestRef, first.bestRef).scientificMetrics!.chromaticDifference.meanDeltaE2000;
+    assert.equal(direct, 0);
+    const empty = buildBatchClosedLoopReport({ items, afterByClipId: new Map() });
+    assert.equal(empty.measured, 0);
+    assert.equal(empty.avgAfterDeltaE2000, null);
+    assert.equal(empty.pctBelowJnd2After, null);
+  });
+
+  await test('Batch Closed-Loop: HTML + TXT reports carry the Antes→Después column; wiring is read-only on Resolve', async () => {
+    const { buildTimelineClientReportHtml } = await import('../src/engine/reportExporter');
+    const { buildBatchReportText, summarizeBatch } = await import('../src/engine/batchMatcher');
+    const { buildBatchClosedLoopReport } = await import('../src/engine/batchClosedLoop');
+    const items = clips.map((c) => matchBatchClip(refs, c));
+    const rep = buildBatchClosedLoopReport({ items, afterByClipId: new Map([[items[0].clip.id, items[0].bestRef]]) });
+    const row = (i: number, after: number | null) => ({
+      clipName: `clip${i}`, refName: 'r', overallScore: 80, tonalScore: 80, meanDeltaE2000: 4.5, verdict: 'ok', excluded: false, afterDeltaE2000: after,
+    });
+    const common = { avgMatchPct: 80, readyCount: 1, refineCount: 0, priorityCount: 0, excludedCount: 0 };
+    const withAfter = buildTimelineClientReportHtml({ ...common, rows: [row(1, 1.25), row(2, null)] });
+    assert.ok(withAfter.includes('ΔE₂₀₀₀ Antes → Después') && withAfter.includes('4.50 → <strong') && withAfter.includes('1.25') && withAfter.includes('sin medir'));
+    const without = buildTimelineClientReportHtml({ ...common, rows: [row(1, null)] });
+    assert.ok(!without.includes('Antes → Después'), 'no verification → legacy single-ΔE column, unchanged');
+    const txt = buildBatchReportText(refs, summarizeBatch(items), 'P', rep);
+    assert.ok(txt.includes('CLOSED-LOOP RESOLVE') && txt.includes('Closed-Loop Resolve: ΔE₂₀₀₀') && txt.includes('sin medir'));
+    assert.ok(!buildBatchReportText(refs, summarizeBatch(items), 'P').includes('CLOSED-LOOP'), 'text report unchanged without verification');
+    // wiring: the verify path only READS frames (never applies / creates versions) and invalidates on a new timeline read
+    const hook = read('src', 'hooks', 'useTimelineIntelligence.ts');
+    const body = hook.slice(hook.indexOf('handleVerifyBatchClosedLoop = useCallback'), hook.indexOf('const resetTimelineInfo'));
+    assert.ok(body.includes('readTimelineFrames') && !/apply(Lut|PowerGrade|Modular)/.test(body), 'verify must not write to Resolve');
+    assert.ok(hook.includes('setBatchVerify(null)'));
+    assert.ok(read('src', 'components', 'BatchMatchView.tsx').includes('Verificar lote'));
+    assert.ok(read('src', 'App.tsx').includes('afterDeltaE2000: batchVerify'));
+  });
+
   console.log(`\n✓ v4.6.0 Batch Worker + Modular Refactor: ${passed} / ${passed} pruebas aprobadas.\n`);
 }
 
