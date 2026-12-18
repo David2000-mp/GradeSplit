@@ -137,6 +137,13 @@ async function main() {
     assert.ok(main.split('\n').length < 1800, 'main.ts should stay decomposed');
   });
 
+  await test('PowerGrade: non-playable Resolve clips (.braw) fall back to the Resolve frame; "Quitar clip" is wired', () => {
+    const pg = read('src', 'components', 'PowerGradeStudio.tsx');
+    assert.ok(pg.includes('showResolveFrameInstead(') && pg.includes('exportDaVinciCurrentFrame?.()'));
+    assert.ok(!/if \(!isVideo\) return;/.test(pg), 'unsupported clips must not be dropped silently');
+    assert.ok(pg.includes('dismissedClipId') && pg.includes('onClearClip='));
+    assert.ok(read('src', 'components', 'DaVinciBridgeBar.tsx').includes('onClearClip'));
+  });
 
   await test('Video Export Pro: DNxHR HQX wired through types, preload, UI and allowlist; orphan cleanup present', () => {
     const ipc = read('electron', 'ipc', 'videoFfmpegIpc.ts');
@@ -244,6 +251,25 @@ async function main() {
     assert.ok(eng.includes('SKIN_LINE_DEG') && !eng.includes('(-123 * Math.PI)'));
     const dock = read('src', 'components', 'ScopesDock.tsx');
     assert.ok(dock.includes('skinMetrics') && dock.includes('Piel ΔE₂₀₀₀'));
+  });
+
+  await test('Parity: different shots are flagged (luma correlation), same shot with a grade is not', async () => {
+    const { compareGradeSplitVsResolveFrames } = await import('../src/engine/resolveValidationEngine');
+    const mk = (f: (x: number, y: number) => number) => {
+      const w = 32, h = 32, data = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const v = Math.max(0, Math.min(255, f(x, y)));
+        data.set([v, v, v, 255], (y * w + x) * 4);
+      }
+      return { width: w, height: h, data } as any;
+    };
+    const a = mk((x, y) => x * 8 + y);
+    const graded = mk((x, y) => (x * 8 + y) * 0.8 + 20);
+    const other = mk((x, y) => 255 - y * 8 - (x % 3) * 40);
+    const same = compareGradeSplitVsResolveFrames(a, graded);
+    const diff = compareGradeSplitVsResolveFrames(a, other);
+    assert.ok(same.lumaCorrelation > 0.9 && !/no se comparan el mismo cuadro/i.test(same.summary));
+    assert.ok(diff.lumaCorrelation < 0.5 && diff.verdict === 'MISMATCH_INVESTIGATE' && /mismo cuadro/i.test(diff.summary));
   });
 
   console.log(`\n✓ v4.6.0 Batch Worker + Modular Refactor: ${passed} / ${passed} pruebas aprobadas.\n`);
