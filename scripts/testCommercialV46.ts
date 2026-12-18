@@ -133,6 +133,14 @@ async function main() {
     assert.ok(main.split('\n').length < 1800, 'main.ts should stay decomposed');
   });
 
+  await test('PowerGrade: non-playable Resolve clips (.braw) fall back to the Resolve frame; "Quitar clip" is wired', () => {
+    const pg = read('src', 'components', 'PowerGradeStudio.tsx');
+    assert.ok(pg.includes('showResolveFrameInstead(') && pg.includes('exportDaVinciCurrentFrame?.()'));
+    assert.ok(!/if \(!isVideo\) return;/.test(pg), 'unsupported clips must not be dropped silently');
+    assert.ok(pg.includes('dismissedClipId') && pg.includes('onClearClip='));
+    assert.ok(read('src', 'components', 'DaVinciBridgeBar.tsx').includes('onClearClip'));
+  });
+
   console.log(`\n✓ v4.6.0 Batch Worker + Modular Refactor: ${passed} / ${passed} pruebas aprobadas.\n`);
 }
 

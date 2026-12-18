@@ -572,11 +572,16 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     }
   }, [initialRefStill]);
 
+  // id of the still the user cleared with "Quitar clip": it stays hidden until something else takes its place
+  const [dismissedClipId, setDismissedClipId] = useState<string | null>(null);
   const clipStill = useMemo(() => {
     if (videoFrameStill) return videoFrameStill;
-    if (initialClipStill && initialClipStill.id === clipId) return initialClipStill;
-    return gallery.find((g) => g.id === clipId) ?? initialClipStill ?? gallery[0] ?? null;
-  }, [videoFrameStill, gallery, clipId, initialClipStill]);
+    const s =
+      initialClipStill && initialClipStill.id === clipId
+        ? initialClipStill
+        : gallery.find((g) => g.id === clipId) ?? initialClipStill ?? gallery[0] ?? null;
+    return s && s.id === dismissedClipId ? null : s;
+  }, [videoFrameStill, gallery, clipId, initialClipStill, dismissedClipId]);
 
   const refStill = useMemo(() => {
     if (!refId) return null;
@@ -1410,11 +1415,37 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const loadDaVinciClipByPath = useCallback(
     async (filePath: string, playheadSec?: number | null) => {
       if (!filePath || !window.electronAPI?.openVideoByPath) return;
-      const isVideo = /\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i.test(filePath);
-      if (!isVideo) return;
+      // .braw/.r3d/.ari etc. cannot be decoded here: show Resolve's own rendered frame instead of leaving a stale photo
+      const showResolveFrameInstead = async (why: string) => {
+        const cap = await window.electronAPI?.exportDaVinciCurrentFrame?.();
+        if (!cap?.ok || !cap.bytes) {
+          onNotify?.(`${why} y no se pudo traer el cuadro de Resolve${cap?.error ? `: ${cap.error}` : '.'}`, 'error');
+          return;
+        }
+        const still = await loadStillFromBytes({
+          bytes: cap.bytes,
+          name: `${(cap.clipName ?? 'Resolve').replace(/\.[^.]+$/, '')} @ ${cap.timecode ?? 'cuadro'}.png`,
+        });
+        setVideoState((prev) => {
+          if (prev?.isBlobUrl) URL.revokeObjectURL(prev.src);
+          return null;
+        });
+        setTrimInSec(null);
+        setTrimOutSec(null);
+        setVideoFrameStill(still);
+        onNotify?.(`${why}: se cargó el cuadro actual de Resolve.`, 'info');
+      };
+      const ext = (filePath.match(/\.([^.\\/]+)$/)?.[1] ?? 'desconocido').toLowerCase();
+      if (!/\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i.test(filePath)) {
+        await showResolveFrameInstead(`El clip activo (.${ext}) no se puede reproducir aquí`);
+        return;
+      }
 
       const picked = await window.electronAPI.openVideoByPath(filePath);
-      if (!picked) return;
+      if (!picked) {
+        await showResolveFrameInstead('No se pudo abrir el archivo del clip activo');
+        return;
+      }
       setVideoFrameStill(null);
       setTrimInSec(null);
       setTrimOutSec(null);
@@ -1457,7 +1488,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         }
       }
     },
-    [extractFfmpegFrame]
+    [extractFfmpegFrame, onNotify]
   );
 
   const refreshBridgeStatus = useCallback(
@@ -1507,6 +1538,18 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     lastFollowedClipKeyRef.current = `${bridgeStatus.clipUniqueId || bridgeStatus.clipName || ''}::${bridgeStatus.clipFilePath}`;
     await loadDaVinciClipByPath(bridgeStatus.clipFilePath, bridgeStatus.clipPlayheadSec);
   }, [bridgeStatus, loadDaVinciClipByPath, refreshBridgeStatus]);
+
+  const handleClearClip = useCallback(() => {
+    setDismissedClipId(clipStill?.id ?? null);
+    setVideoFrameStill(null);
+    setTrimInSec(null);
+    setTrimOutSec(null);
+    manualClipRef.current = false; // follow-Resolve may load the next clip again
+    setVideoState((prev) => {
+      if (prev?.isBlobUrl) URL.revokeObjectURL(prev.src);
+      return null;
+    });
+  }, [clipStill]);
 
   const handleCloseVideo = useCallback(() => {
     manualClipRef.current = false;
@@ -4208,6 +4251,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           history={bridgeHistory}
           albumName={pgAlbumName}
           onPullActiveClip={handlePullActiveDaVinciClip}
+          onClearClip={clipStill || videoState ? handleClearClip : undefined}
           onRefreshStatus={() => refreshBridgeStatus(false)}
           onSend={handleSendToDaVinci}
           onRestorePrevious={handleRestorePreviousInDaVinci}
