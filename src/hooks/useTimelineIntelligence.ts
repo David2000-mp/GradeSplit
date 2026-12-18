@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoadedStill, TimelineFrameItem } from '../types';
 import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
 import { computeColorSimilarity } from '../engine/colorSimilarity';
+import { BatchClosedLoopReport, buildBatchClosedLoopReport } from '../engine/batchClosedLoop';
 import { loadStillFromBytes } from '../engine/imageLoader';
 import {
   LutMatchSettings,
@@ -115,6 +116,8 @@ export function useTimelineIntelligence({
   const [isApplyingTimeline, setIsApplyingTimeline] = useState(false);
   const [timelineApplyMode, setTimelineApplyMode] = useState<TimelineApplyMode>('lut');
   const cancelTimelineApplyRef = useRef(false);
+  const [batchVerify, setBatchVerify] = useState<BatchClosedLoopReport | null>(null);
+  const [isVerifyingBatch, setIsVerifyingBatch] = useState(false);
 
   const [powerGrades, setPowerGrades] = useState<
     Array<{ still: LoadedStill; label: string; album: string; drxPath: string | null }>
@@ -173,6 +176,7 @@ export function useTimelineIntelligence({
       }
       if (loaded.length) {
         setTimelineInfo(info);
+        setBatchVerify(null);
         setBatchClips(loaded);
         showToast(
           {
@@ -510,8 +514,59 @@ export function useTimelineIntelligence({
     setTimelineRun(null);
   }, []);
 
+  /** Closed-Loop por lote: re-lee de Resolve el cuadro YA gradeado de cada clip y mide ΔE₂₀₀₀ real contra su referencia. */
+  const handleVerifyBatchClosedLoop = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.readTimelineFrames || isVerifyingBatch || timelineProgress) return;
+    const idByUnique = new Map<string, string>();
+    for (const it of batchSummary.items) {
+      const uid = timelineInfo[it.clip.id]?.uniqueId;
+      if (uid) idByUnique.set(uid, it.clip.id);
+    }
+    if (idByUnique.size === 0) {
+      showToast({ message: 'Primero pulsa "Leer timeline": sin los clips de Resolve no hay con qué verificar.', type: 'info' });
+      return;
+    }
+    setIsVerifyingBatch(true);
+    timelineReadingRef.current = true; // the playhead jumps clip to clip: "Seguir" must not capture these frames
+    const afterByClipId = new Map<string, LoadedStill>();
+    try {
+      let total = Infinity;
+      for (let start = 0; start < total; start += 6) {
+        const res = await api.readTimelineFrames(start, 6);
+        if (!res.ok) {
+          showToast({ message: res.error ?? 'Resolve no devolvió la línea de tiempo.', type: 'error' });
+          return;
+        }
+        total = res.total ?? 0;
+        for (const it of res.items ?? []) {
+          const clipId = it.uniqueId ? idByUnique.get(it.uniqueId) : undefined;
+          if (!clipId || !it.bytes) continue;
+          afterByClipId.set(clipId, await loadStillFromBytes({ bytes: it.bytes, name: `${it.name ?? 'Clip'}_after.png` }));
+        }
+      }
+      const report = buildBatchClosedLoopReport({ items: batchSummary.items, afterByClipId, excludedClipIds });
+      setBatchVerify(report);
+      showToast(
+        {
+          message: report.measured
+            ? `Lote verificado: ΔE₂₀₀₀ ${report.avgBeforeDeltaE2000} → ${report.avgAfterDeltaE2000} (${report.improved} mejoran, ${report.regressed} empeoran, ${report.unmeasured} sin medir)`
+            : 'Resolve no devolvió ningún cuadro de los clips leídos: nada que medir.',
+          type: report.measured && report.regressed === 0 ? 'success' : 'info',
+        },
+        7000
+      );
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'No se pudo verificar el lote.', type: 'error' });
+    } finally {
+      timelineReadingRef.current = false;
+      setIsVerifyingBatch(false);
+    }
+  }, [isVerifyingBatch, timelineProgress, batchSummary.items, timelineInfo, excludedClipIds, timelineReadingRef, showToast]);
+
   const resetTimelineInfo = useCallback(() => {
     setTimelineInfo({});
+    setBatchVerify(null); // a new timeline read invalidates the old Before→After numbers
   }, []);
 
   return {
@@ -534,5 +589,8 @@ export function useTimelineIntelligence({
     handleCancelTimelineApply,
     clearTimelineRun,
     resetTimelineInfo,
+    batchVerify,
+    isVerifyingBatch,
+    handleVerifyBatchClosedLoop,
   };
 }

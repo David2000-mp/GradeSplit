@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { LoadedStill, TimelineFrameItem } from '../types';
 import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
+import type { BatchClosedLoopReport } from '../engine/batchClosedLoop';
 import type { GradeAdjustmentPacket } from '../engine/gradeClipboard';
 import { auditTimelineNodeConsistency } from '../engine/nodeStructureAudit';
 import {
@@ -85,6 +86,9 @@ interface BatchMatchViewProps {
   onApplyTimelineSafe?: (resumeOnly?: boolean) => void;
   onCancelTimelineApply?: () => void;
   onClearTimelineRun?: () => void;
+  batchVerify?: BatchClosedLoopReport | null;
+  isVerifyingBatch?: boolean;
+  onVerifyBatch?: () => void;
   convertBatchWideGamut?: boolean;
   onToggleConvertBatchWideGamut?: (enabled: boolean) => void;
 }
@@ -147,6 +151,9 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onApplyTimelineSafe,
   onCancelTimelineApply,
   onClearTimelineRun,
+  batchVerify = null,
+  isVerifyingBatch = false,
+  onVerifyBatch,
   convertBatchWideGamut = false,
   onToggleConvertBatchWideGamut,
 }) => {
@@ -337,6 +344,17 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
               <span className="badge-format">{clips.length}</span>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
+              {onVerifyBatch && Object.keys(timelineInfo).length > 0 && (
+                <button
+                  className="btn btn-sm"
+                  onClick={onVerifyBatch}
+                  disabled={isVerifyingBatch || Boolean(timelineProgress)}
+                  title="Closed-Loop: vuelve a leer de Resolve cada clip ya gradeado y mide el ΔE₂₀₀₀ real contra su referencia (Antes → Después). Mueve el cabezal y lo devuelve."
+                >
+                  <Film size={12} />
+                  {isVerifyingBatch ? 'Verificando…' : 'Verificar lote'}
+                </button>
+              )}
               {onReadTimeline && (
                 <button
                   className="btn btn-sm btn-primary"
@@ -759,6 +777,15 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                       ADN Look: {item.bestReport.gradingDnaScore}% · Split {item.bestReport.splitToneScore}% · Balance{' '}
                       {item.bestReport.colorBalanceScore}% · Sat {item.bestReport.saturationScore}% · ΔE{' '}
                       {item.bestReport.meanDeltaE}
+                      {(() => {
+                        const v = batchVerify?.rows.find((r) => r.clipId === item.clip.id);
+                        return v && v.afterDeltaE2000 !== null ? (
+                          <strong style={{ color: v.status === 'regressed' ? 'var(--orange)' : '#7DBB91' }}>
+                            {' '}
+                            · Resolve: ΔE {v.beforeDeltaE2000.toFixed(2)} → {v.afterDeltaE2000.toFixed(2)}
+                          </strong>
+                        ) : null;
+                      })()}
                     </div>
                     {showPg ? (
                       <div className="batch-row-tip">

@@ -964,6 +964,9 @@ export default function App() {
     handleCancelTimelineApply,
     clearTimelineRun,
     resetTimelineInfo,
+    batchVerify,
+    isVerifyingBatch,
+    handleVerifyBatchClosedLoop,
   } = useTimelineIntelligence({
     batchRefs,
     batchSummary,
@@ -1910,6 +1913,7 @@ export default function App() {
           createdVersion: entry?.createdVersion ?? null,
           previousVersion: entry?.previousVersion ?? tl?.version ?? null,
           nodeCount: tl?.numNodes ?? null,
+          afterDeltaE2000: batchVerify?.rows.find((r) => r.clipId === it.clip.id)?.afterDeltaE2000 ?? null,
         };
       }),
     });
@@ -1928,7 +1932,7 @@ export default function App() {
         showToast({ message: 'Reporte Ejecutivo de Timeline (.html) exportado.', type: 'success', filePath: res.filePath }, 6000);
       }
     }
-  }, [batchSummary, timelineInfo, timelineRun, excludedClipIds, appVersion, config.metaProject, resolveStatus, showToast]);
+  }, [batchSummary, timelineInfo, timelineRun, batchVerify, excludedClipIds, appVersion, config.metaProject, resolveStatus, showToast]);
 
   const handleExportSupportDiagnostics = useCallback(async () => {
     const bundle = buildSupportDiagnosticsBundle({
@@ -2202,7 +2206,7 @@ export default function App() {
 
   const handleExportBatchReport = useCallback(() => {
     if (batchSummary.items.length === 0) return;
-    const txt = buildBatchReportText(batchRefs, batchSummary, config.metaProject);
+    const txt = buildBatchReportText(batchRefs, batchSummary, config.metaProject, batchVerify);
     const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2211,7 +2215,7 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
     showToast({ message: 'Reporte del lote (.txt) descargado.', type: 'success' }, 3000);
-  }, [batchRefs, batchSummary, config.metaProject, showToast]);
+  }, [batchRefs, batchSummary, config.metaProject, batchVerify, showToast]);
 
   // PowerGrade Builder exporter (.cdl + modular node .cube LUTs + Master LUT + Resolve .py script + visual node map PNG)
   const handleExportPowerGrade = useCallback(
@@ -3407,6 +3411,9 @@ export default function App() {
                   onApplyTimelineSafe={handleApplyTimelineSafe}
                   onCancelTimelineApply={handleCancelTimelineApply}
                   onClearTimelineRun={clearTimelineRun}
+                  batchVerify={batchVerify}
+                  isVerifyingBatch={isVerifyingBatch}
+                  onVerifyBatch={window.electronAPI?.readTimelineFrames ? handleVerifyBatchClosedLoop : undefined}
                 />
               </Suspense>
             ) : (

@@ -1089,6 +1089,8 @@ export interface TimelineClientReportRow {
   createdVersion?: string | null;
   previousVersion?: string | null;
   nodeCount?: number | null;
+  /** Closed-Loop: ΔE₂₀₀₀ measured on the frame Resolve rendered after the grade (null/undefined = not measured) */
+  afterDeltaE2000?: number | null;
 }
 
 /**
@@ -1129,6 +1131,14 @@ export function buildTimelineClientReportHtml(params: {
       ? +(activeRows.reduce((acc, r) => acc + r.meanDeltaE2000, 0) / activeRows.length).toFixed(2)
       : 0;
 
+  const hasAfter = rows.some((r) => r.afterDeltaE2000 != null);
+  const deCell = (r: TimelineClientReportRow) => {
+    if (!hasAfter) return r.meanDeltaE2000.toFixed(2);
+    if (r.afterDeltaE2000 == null) return `${r.meanDeltaE2000.toFixed(2)} → <span class="sub">sin medir</span>`;
+    const better = r.afterDeltaE2000 <= r.meanDeltaE2000;
+    return `${r.meanDeltaE2000.toFixed(2)} → <strong style="color:${better ? 'var(--ok)' : 'var(--orange)'}">${r.afterDeltaE2000.toFixed(2)}</strong>`;
+  };
+
   const bodyRows = rows
     .map((r, i) => {
       const scoreCls = r.overallScore >= 80 ? 'ok' : r.overallScore >= 65 ? 'warn' : 'high';
@@ -1149,7 +1159,7 @@ export function buildTimelineClientReportHtml(params: {
           <strong>${escapeHtml(r.clipName)}</strong>
           <div class="sub">Ref: ${escapeHtml(r.refName)}${r.nodeCount != null ? ` · ${r.nodeCount} nodos` : ''}</div>
         </td>
-        <td class="mono">${r.meanDeltaE2000.toFixed(2)}</td>
+        <td class="mono">${deCell(r)}</td>
         <td class="mono">${r.tonalScore}%</td>
         <td class="mono ${scoreCls}"><strong>${r.overallScore}%</strong></td>
         <td>${escapeHtml(r.verdict)}</td>
@@ -1227,7 +1237,7 @@ export function buildTimelineClientReportHtml(params: {
           <th>#</th>
           <th>Clip / Ref</th>
           <th>Plano</th>
-          <th>ΔE₂₀₀₀</th>
+          <th>${hasAfter ? 'ΔE₂₀₀₀ Antes → Después' : 'ΔE₂₀₀₀'}</th>
           <th>Tonal</th>
           <th>Visual</th>
           <th>Veredicto</th>
