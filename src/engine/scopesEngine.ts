@@ -1,4 +1,5 @@
 import { LoadedStill } from '../types';
+import { isHumanSkinRgb8 } from './colorMetrics';
 
 export type ScopeType = 'parade' | 'waveform' | 'vectorscope' | 'histogram';
 export type ScopeTarget = 'split' | 'ref' | 'final';
@@ -226,6 +227,68 @@ function renderSingleWaveform(
   ctx.putImageData(out, ox, oy);
 }
 
+/** Rec.709 skin-tone indicator (I-line) angle on the Cb (x) / Cr (y) vectorscope, degrees counter-clockwise from +Cb. */
+export const SKIN_LINE_DEG = 123;
+
+/**
+ * Cheap Cb/Cr gate that provably contains every pixel the Lab skin classifier accepts
+ * (measured over the full 8-bit RGB cube: angle 99.9°–148.4°, radius 0.036–0.205), so the Lab test runs on few pixels.
+ */
+export function isSkinCandidateCbCr(cb: number, cr: number): boolean {
+  const m = Math.hypot(cb, cr);
+  if (m < 0.03 || m > 0.22) return false;
+  let a = (Math.atan2(cr, cb) * 180) / Math.PI;
+  if (a < 0) a += 360;
+  return a >= 95 && a <= 155;
+}
+
+export interface VectorscopeSkinStats {
+  skinPixels: number;
+  totalPixels: number;
+  skinPct: number;
+  /** Direction of the mean skin chroma vector (degrees, vectorscope convention) or null without skin. */
+  centroidDeg: number | null;
+  /** centroidDeg − 123° (I-line); 0 means the skin cloud sits exactly on the indicator line. */
+  offsetDeg: number | null;
+}
+
+/** Same pixel set as the highlighted cloud and the Skin ΔE2000 metric (single skin definition). */
+export function analyzeVectorscopeSkin(
+  data: Uint8ClampedArray | Uint8Array,
+  isSkin?: Uint8Array
+): VectorscopeSkinStats {
+  const total = Math.floor(data.length / 4);
+  let count = 0;
+  let sumCb = 0;
+  let sumCr = 0;
+  for (let i = 0; i < total; i++) {
+    const r8 = data[i * 4];
+    const g8 = data[i * 4 + 1];
+    const b8 = data[i * 4 + 2];
+    const r = r8 / 255;
+    const g = g8 / 255;
+    const b = b8 / 255;
+    const cb = -0.1146 * r - 0.3854 * g + 0.5 * b;
+    const cr = 0.5 * r - 0.4542 * g - 0.0458 * b;
+    if (isSkinCandidateCbCr(cb, cr) && isHumanSkinRgb8(r8, g8, b8)) {
+      count++;
+      sumCb += cb;
+      sumCr += cr;
+      if (isSkin) isSkin[i] = 1;
+    }
+  }
+  if (count === 0) return { skinPixels: 0, totalPixels: total, skinPct: 0, centroidDeg: null, offsetDeg: null };
+  let deg = (Math.atan2(sumCr / count, sumCb / count) * 180) / Math.PI;
+  if (deg < 0) deg += 360;
+  return {
+    skinPixels: count,
+    totalPixels: total,
+    skinPct: +((count / Math.max(1, total)) * 100).toFixed(1),
+    centroidDeg: +deg.toFixed(1),
+    offsetDeg: +(deg - SKIN_LINE_DEG).toFixed(1),
+  };
+}
+
 function renderSingleVectorscope(
   ctx: CanvasRenderingContext2D,
   img: ImageData,
@@ -258,7 +321,7 @@ function renderSingleVectorscope(
   // In standard vectorscope: +Cb (Blue) is right/down-right, +Cr (Red) is up-left.
   // Using standard Rec.709 Cb (x = +Cb), Cr (y = -Cr):
   // Skin tone sits around angle -123° in canvas coordinates (up-left quadrant ~10:30 clock position)
-  const skinAngleRad = (-123 * Math.PI) / 180;
+  const skinAngleRad = (-SKIN_LINE_DEG * Math.PI) / 180;
   ctx.strokeStyle = 'rgba(240, 178, 122, 0.62)';
   ctx.setLineDash([4, 3]);
   ctx.beginPath();
@@ -266,6 +329,10 @@ function renderSingleVectorscope(
   ctx.lineTo(cx + Math.cos(skinAngleRad) * radius, cy + Math.sin(skinAngleRad) * radius);
   ctx.stroke();
   ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(240, 178, 122, 0.85)';
+  ctx.font = 'bold 9px "JetBrains Mono", Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`I-LINE ${SKIN_LINE_DEG}°`, cx + Math.cos(skinAngleRad) * radius + 3, cy + Math.sin(skinAngleRad) * radius + 8);
 
   // Calibrated unified Rec.709 Cb/Cr scale (75% SMPTE color-bar targets match exact plotted pixel coordinates!)
   const vecScale = 1.72 * radius;
@@ -297,6 +364,8 @@ function renderSingleVectorscope(
   const { width, height, data } = img;
   const out = ctx.getImageData(ox, oy, w, h);
   const outData = out.data;
+  const skinMask = new Uint8Array(width * height);
+  const skinStats = analyzeVectorscopeSkin(data, skinMask);
 
   for (let i = 0; i < width * height; i++) {
     const idx = i * 4;
@@ -312,6 +381,14 @@ function renderSingleVectorscope(
     if (px < 0 || px >= w || py < 0 || py >= h) continue;
 
     const pIdx = (py * w + px) * 4;
+    if (skinMask[i]) {
+      // detected skin pixels: saturated amber so the cloud reads against the I-line at a glance
+      outData[pIdx] = 255;
+      outData[pIdx + 1] = 190;
+      outData[pIdx + 2] = 70;
+      outData[pIdx + 3] = 255;
+      continue;
+    }
     outData[pIdx] = Math.min(255, outData[pIdx] + Math.max(18, Math.round(data[idx] * 0.32)));
     outData[pIdx + 1] = Math.min(255, outData[pIdx + 1] + Math.max(18, Math.round(data[idx + 1] * 0.32)));
     outData[pIdx + 2] = Math.min(255, outData[pIdx + 2] + Math.max(18, Math.round(data[idx + 2] * 0.32)));
@@ -319,6 +396,21 @@ function renderSingleVectorscope(
   }
 
   ctx.putImageData(out, ox, oy);
+
+  ctx.save();
+  ctx.font = 'bold 9px "JetBrains Mono", Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = skinStats.skinPixels > 0 ? 'rgba(255, 190, 70, 0.95)' : 'rgba(160,160,160,0.8)';
+  const off = skinStats.offsetDeg;
+  ctx.fillText(
+    skinStats.skinPixels > 0
+      ? `PIEL ${skinStats.skinPct}% · ${skinStats.centroidDeg}° (${off! >= 0 ? '+' : ''}${off}° vs I-line)`
+      : 'PIEL: no detectada',
+    ox + 8,
+    oy + h - 8
+  );
+  ctx.restore();
 }
 
 function renderSingleHistogram(

@@ -227,7 +227,7 @@ function percentileSorted(sorted: Float32Array, p: number): number {
   return sorted[idx];
 }
 
-function isHumanSkinLab(lab: CieLab): boolean {
+export function isHumanSkinLab(lab: CieLab): boolean {
   const [L, a, b] = lab;
   if (L < 22 || L > 85) return false;
   if (a < 4.0 || a > 30.0) return false;
@@ -438,4 +438,9 @@ export function computeScientificMetricsFromBuffers(params: {
     regionalGrid3x3,
     errorHistogram,
   };
+}
+
+/** Same skin-tone classifier as the Skin ΔE2000 metric, for 8-bit sRGB pixels. */
+export function isHumanSkinRgb8(r8: number, g8: number, b8: number): boolean {
+  return isHumanSkinLab(srgb8ToCieLab(r8, g8, b8));
 }
