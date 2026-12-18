@@ -1,0 +1,859 @@
+/* ============================================================================
+   STAGE 4: DEDICATED PHOTO STUDIO WORKSPACE (LIGHTROOM / PHOTOSHOP FLOW)
+   ============================================================================ */
+
+.photo-studio {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.ps-left {
+  width: 268px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+  min-height: 0;
+}
+
+.ps-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.ps-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ps-preset-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ps-active-preset-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(255, 196, 0, 0.07);
+  border-bottom: 1px solid rgba(255, 196, 0, 0.22);
+}
+
+.ps-active-preset-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ps-mod-badge {
+  font-style: normal;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 196, 0, 0.18);
+  color: var(--intenza-yellow);
+  font-weight: 700;
+}
+
+.ps-active-preset-sub {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.ps-preset-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ps-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.ps-preset-card:hover {
+  border-color: rgba(255, 196, 0, 0.42);
+  background: var(--bg-elevated);
+}
+
+.ps-preset-card.active {
+  border-color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.07);
+}
+
+.ps-preset-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ps-preset-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-preset-cat {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ps-preset-desc {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.ps-preset-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ps-meta-card {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ps-meta-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-meta-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 10px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--text-muted);
+}
+
+.ps-center {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #09090a;
+}
+
+.ps-stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.ps-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 14px;
+  user-select: none;
+}
+
+.ps-canvas-wrap.zoomed {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.ps-canvas-wrap.drag-over {
+  outline: 2px dashed var(--intenza-yellow);
+  outline-offset: -8px;
+  background: rgba(255, 196, 0, 0.04);
+}
+
+.ps-preview-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+}
+
+.ps-empty-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  max-width: 360px;
+  padding: 28px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ps-empty-stage strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+/* Bottom Lightroom-Style Filmstrip */
+.ps-filmstrip {
+  height: 92px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.ps-filmstrip-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 78px;
+  flex-shrink: 0;
+}
+
+.ps-filmstrip-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.ps-filmstrip-scroll {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.ps-thumb-item {
+  position: relative;
+  width: 96px;
+  height: 74px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid var(--border);
+  background: #111;
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.ps-thumb-item:hover {
+  border-color: rgba(255, 196, 0, 0.5);
+  transform: translateY(-1px);
+}
+
+.ps-thumb-item.active {
+  border-color: var(--intenza-yellow);
+  box-shadow: 0 0 0 1px var(--intenza-yellow);
+}
+
+.ps-thumb-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ps-thumb-edited-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--intenza-yellow);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+}
+
+.ps-thumb-check {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(12, 12, 14, 0.72);
+  color: #111;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ps-thumb-check.on {
+  background: var(--intenza-yellow);
+  border-color: var(--intenza-yellow);
+}
+
+.ps-thumb-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 5px;
+  font-size: 9px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+  color: #f0f0f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Collapsible Develop Accordions */
+.ps-right {
+  width: 320px;
+}
+
+.ps-accordion {
+  border-bottom: 1px solid var(--border);
+}
+
+.ps-accordion-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.015);
+  transition: background 140ms var(--ease);
+}
+
+.ps-accordion-head::-webkit-details-marker {
+  display: none;
+}
+
+.ps-accordion-head:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ps-acc-chev {
+  transition: transform 160ms var(--ease);
+  color: var(--text-muted);
+}
+
+.ps-accordion[open] .ps-acc-chev {
+  transform: rotate(180deg);
+}
+
+.ps-accordion-body {
+  padding: 4px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Stage 5: Native LibRaw 16-bit RAW Badges & Indicators */
+.ps-raw-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 4px;
+  background: rgba(255, 196, 0, 0.16);
+  border: 1px solid rgba(255, 196, 0, 0.42);
+  color: var(--intenza-yellow);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
+}
+
+.ps-raw-accordion > .ps-accordion-head {
+  background: rgba(255, 196, 0, 0.05);
+}
+
+.ps-raw-exif-summary {
+  font-size: 10px;
+  color: var(--intenza-yellow);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ps-raw-lens {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-raw-busy-pill {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(14, 14, 16, 0.88);
+  border: 1px solid rgba(255, 196, 0, 0.45);
+  color: var(--intenza-yellow);
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  z-index: 6;
+  pointer-events: none;
+}
+
+.ps-raw-telemetry-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.ps-raw-telemetry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-raw-telemetry-note {
+  font-size: 9.5px;
+  line-height: 1.3;
+  color: #ffb8bd;
+}
+
+/* Pack A — Fotografía Pro (Zoom/Pan, WB Eyedropper, Hover Preview, Crop Presets, Sidecar) */
+.ps-canvas-wrap.pan-ready {
+  cursor: grab;
+}
+
+.ps-canvas-wrap.panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.ps-canvas-wrap.wb-cursor {
+  cursor: crosshair;
+}
+
+.ps-preview-canvas {
+  will-change: transform;
+  transition: none;
+}
+
+.ps-hover-preview-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(14, 14, 16, 0.88);
+  border: 1px solid rgba(255, 196, 0, 0.45);
+  color: var(--text-primary);
+  font-size: 11px;
+  backdrop-filter: blur(8px);
+  z-index: 7;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.ps-hover-preview-pill strong {
+  color: var(--intenza-yellow);
+}
+
+.ps-hover-preview-pill.wb {
+  border-color: rgba(126, 242, 166, 0.55);
+  color: #b8ffd2;
+}
+
+.ps-crop-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ps-sidecar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(95, 184, 120, 0.14);
+  border: 1px solid rgba(95, 184, 120, 0.36);
+  color: #8ce3a7;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+/* Stage D: Photographic Look Layer (.cube LUT + Film Engine 14) */
+.ps-look-active-name {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ps-look-active-name strong {
+  color: var(--intenza-yellow);
+}
+
+.ps-look-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(255, 180, 30, 0.12);
+  border: 1px solid rgba(255, 180, 30, 0.42);
+  color: #ffd57e;
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+/* Stage E: Live Look Thumbnails, 3-Way Color Grading Wheels, Local Masks & Canvas Handles */
+.ps-look-thumb-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  max-height: 215px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ps-look-thumb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.ps-look-thumb-card:hover {
+  border-color: rgba(255, 200, 40, 0.5);
+  background: rgba(255, 200, 40, 0.06);
+  color: var(--text-primary);
+}
+
+.ps-look-thumb-card.active {
+  border-color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.12);
+  color: var(--text-primary);
+}
+
+.ps-look-thumb-card img,
+.ps-look-thumb-ph {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+  border-radius: 3px;
+  background: #101216;
+  display: block;
+}
+
+.ps-look-thumb-card span {
+  font-size: 9.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-cg-wheels-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ps-cg-wheel-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 4px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ps-cg-wheel-head {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  color: var(--text-primary);
+}
+
+.ps-cg-wheel-val {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.ps-cg-wheel-ring {
+  position: relative;
+  border-radius: 50%;
+  padding: 2px;
+  background: conic-gradient(from 90deg, #ff4d4d, #ffd84d, #4dff88, #4de8ff, #5c7cff, #ff4de8, #ff4d4d);
+}
+
+.ps-cg-wheel-ring svg {
+  border-radius: 50%;
+  width: 100%;
+  height: 100%;
+}
+
+.ps-mask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.ps-mask-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  cursor: pointer;
+}
+
+.ps-mask-row.active {
+  border-color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.1);
+}
+
+.ps-mask-row-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ps-canvas-stage-inner {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.ps-mask-canvas-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+
+/* Stage F: Interactive Crop Box Overlay & Filmstrip Culling Badges */
+.ps-crop-overlay-root {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  user-select: none;
+  touch-action: none;
+}
+
+.ps-crop-veil {
+  position: absolute;
+  background: rgba(6, 8, 12, 0.62);
+  pointer-events: none;
+}
+
+.ps-crop-box {
+  position: absolute;
+  border: 1.5px solid var(--intenza-yellow);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  cursor: move;
+}
+
+.ps-crop-grid-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.32);
+  pointer-events: none;
+}
+
+.ps-crop-grid-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.32);
+  pointer-events: none;
+}
+
+.ps-crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--intenza-yellow);
+  border: 1.5px solid #0e1015;
+  border-radius: 2px;
+}
+
+.ps-crop-handle.nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.ps-crop-handle.ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.ps-crop-handle.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.ps-crop-handle.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+.ps-crop-floating-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(14, 16, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+}
+
+.ps-cull-filters {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: 6px;
+}
+
+.ps-cull-pill {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ps-cull-pill.active {
+  border-color: var(--intenza-yellow);
+  color: var(--intenza-yellow);
+  background: rgba(255, 196, 0, 0.12);
+}
+
+.ps-thumb-item.rejected img {
+  opacity: 0.35;
+  filter: grayscale(0.75);
+}
+
+.ps-thumb-flag {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  background: rgba(10, 12, 16, 0.8);
+}
+
+.ps-thumb-flag.pick { color: #7ef2a6; }
+.ps-thumb-flag.reject { color: #ff6b6b; }
+
+.ps-thumb-stars {
+  position: absolute;
+  right: 4px;
+  bottom: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(10, 12, 16, 0.82);
+  color: var(--intenza-yellow);
+  font-size: 8.5px;
+  font-weight: 700;
+}

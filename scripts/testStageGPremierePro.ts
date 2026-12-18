@@ -64,7 +64,7 @@ test('Stage G2: buildPremiereLumetriPresetXml emits standards-compliant Premiere
 
 test('Stage G3: Electron IPC, Preload, Adobe LUT discovery & PremiereExportModal UI wired cleanly', () => {
   const rootDir = path.resolve(__dirname, '..');
-  const mainTs = fs.readFileSync(path.join(rootDir, 'electron', 'main.ts'), 'utf-8');
+  const mainTs = ['main.ts', 'ipc/premiereCepIpc.ts', 'ipc/videoFfmpegIpc.ts', 'ipc/lutScannerIpc.ts'].map((n) => fs.readFileSync(path.join(rootDir, 'electron', n), 'utf-8')).join('\n'); // main + extracted IPC modules
   for (const sym of [
     'premiere:getStatus',
     'premiere:installLutToLumetri',

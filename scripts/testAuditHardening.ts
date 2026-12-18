@@ -173,7 +173,8 @@ console.log('\n=== INTENZA Color — Audit Hardening & Performance Suite (v3.8.0
 // 5. Static security & lifecycle verification of Electron main, davinciBridge, WebGL2 & UI
 {
   const root = path.resolve(__dirname, '..');
-  const mainTs = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf-8');
+  const mainTs = ['main.ts', 'ipc/premiereCepIpc.ts', 'ipc/videoFfmpegIpc.ts', 'ipc/lutScannerIpc.ts'].map((n) => fs.readFileSync(path.join(root, 'electron', n), 'utf-8')).join('\n'); // main + extracted IPC modules
+  const lutIpcTs = fs.readFileSync(path.join(root, 'electron', 'ipc', 'lutScannerIpc.ts'), 'utf-8');
   const bridgeTs = fs.readFileSync(path.join(root, 'electron', 'davinciBridge.ts'), 'utf-8');
   const webglTs = fs.readFileSync(path.join(root, 'src', 'engine', 'photoWebglRenderer.ts'), 'utf-8');
   const loaderTs = fs.readFileSync(path.join(root, 'src', 'engine', 'imageLoader.ts'), 'utf-8');
@@ -221,7 +222,9 @@ console.log('\n=== INTENZA Color — Audit Hardening & Performance Suite (v3.8.0
   );
   check(
     'SEC-3: lut:readText enforces .cube allowlist & size limit; openExternal enforces repo URL allowlist',
-    mainTs.includes('CUBE_FILE_RE.test(filePath)') &&
+    lutIpcTs.includes('CUBE_FILE_RE.test(filePath)') &&
+      lutIpcTs.includes('MAX_LUT_BYTES') &&
+      mainTs.includes('registerLutScannerIpc(') &&
       mainTs.includes('MAX_LUT_BYTES') &&
       mainTs.includes('isAllowedExternalUrl(updaterState.releaseUrl)')
   );

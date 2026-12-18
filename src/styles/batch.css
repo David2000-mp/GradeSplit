@@ -1,0 +1,361 @@
+/* Batch Auto-Match View — Minimal */
+.batch-stage {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-root);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 18px 20px;
+  gap: 14px;
+}
+
+.batch-loaders-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  flex-shrink: 0;
+}
+
+.batch-bucket {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-bucket.drag-over {
+  border-color: var(--accent);
+}
+
+.batch-bucket-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.batch-bucket-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.still-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.still-dot.ref { background: #999; }
+.still-dot.final { background: var(--accent); }
+
+.batch-bucket-empty {
+  height: 68px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.batch-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.batch-mini-card {
+  position: relative;
+  width: 96px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #0a0a0a;
+}
+
+.batch-mini-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.batch-mini-label {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 2px 4px;
+  font-size: 8.5px;
+  font-family: var(--font-mono);
+  color: #eee;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.85));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-mini-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.batch-kpi-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.batch-kpis {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.batch-kpi {
+  display: flex;
+  flex-direction: column;
+}
+
+.batch-kpi-label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+}
+
+.batch-kpi-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.batch-results-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-match-row {
+  background: var(--bg-panel);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.batch-match-row:hover {
+  background: var(--bg-elevated);
+}
+
+.batch-match-row.selected {
+  border-color: rgba(255, 196, 0, 0.45);
+}
+
+.batch-pair-thumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.batch-pair-item {
+  position: relative;
+  width: 92px;
+  height: 54px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #0a0a0a;
+}
+
+.batch-pair-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.batch-pair-tag {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  font-size: 7.5px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.batch-pair-tag.fin { background: var(--accent); color: #111; }
+.batch-pair-tag.ref { background: rgba(235, 235, 235, 0.88); color: #111; }
+
+.batch-row-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.batch-row-titles {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch-clip-name {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.batch-ref-link {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.batch-row-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.batch-row-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.batch-row-score {
+  text-align: right;
+  min-width: 64px;
+}
+
+.batch-score-num {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.batch-score-verdict {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.batch-row-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.batch-empty-hint {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  color: var(--text-muted);
+  max-width: 440px;
+  margin: 0 auto;
+}
+
+/* Modals (LUT Name & PowerGrade) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 120;
+  padding: 20px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 430px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-header {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-footer {
+  padding: 11px 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lut-name-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lut-ext-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+}
+
