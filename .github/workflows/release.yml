@@ -1,4 +1,4 @@
-name: Release Windows
+name: Release Cross-Platform (Windows, macOS, Linux)
 
 on:
   push:
@@ -33,7 +33,7 @@ jobs:
       - run: npm run test:v43
       - run: npm run build
       - run: npx electron-builder --win --publish never
-      - name: Upload Release Assets (idempotent)
+      - name: Upload Windows Release Assets (idempotent)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -52,3 +52,74 @@ jobs:
           } else {
             gh release create $tag @assets --title "INTENZA Color $tag" --generate-notes --latest
           }
+
+  release-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build native LibRaw decoder (macOS)
+        run: |
+          brew install libraw pkg-config cmake
+          cmake -S raw -B raw/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build raw/build --config Release
+      - run: npm run sync:check
+      - run: npx tsc --noEmit
+      - run: npx tsc -p tsconfig.electron.json --noEmit
+      - run: npm run test:v43
+      - run: npm run dist:mac
+      - name: Upload macOS Release Assets (idempotent)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          ASSETS=()
+          for f in "release/latest-mac.yml" "release/INTENZA-Color-${VER}-mac-arm64.dmg" "release/INTENZA-Color-${VER}-mac-arm64.zip" "release/INTENZA-Color-${VER}-mac-x64.dmg" "release/INTENZA-Color-${VER}-mac-x64.zip"; do
+            [ -f "$f" ] && ASSETS+=("$f")
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "INTENZA Color $TAG" --generate-notes --latest
+          fi
+
+  release-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build native LibRaw decoder (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libraw-dev pkg-config cmake build-essential
+          cmake -S raw -B raw/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build raw/build --config Release
+      - run: npm run sync:check
+      - run: npx tsc --noEmit
+      - run: npx tsc -p tsconfig.electron.json --noEmit
+      - run: npm run test:v43
+      - run: npm run dist:linux
+      - name: Upload Linux Release Assets (idempotent)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          ASSETS=()
+          for f in "release/latest-linux.yml" "release/INTENZA-Color-${VER}-linux-x64.AppImage" "release/INTENZA-Color-${VER}-linux-x64.deb"; do
+            [ -f "$f" ] && ASSETS+=("$f")
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --title "INTENZA Color $TAG" --generate-notes --latest
+          fi

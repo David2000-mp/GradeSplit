@@ -2,6 +2,7 @@ import { app } from 'electron';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { getPlatformResolveConfig } from './platformPaths';
 
 export type DaVinciSendMode =
   | 'send_modular'
@@ -201,14 +202,17 @@ function appendSyncHistory(rec: DaVinciSyncRecord): void {
 }
 
 function findResolvePython(): string | null {
-  const candidates = [
-    'C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\ResolvePython\\ResolvePython.exe',
-    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Blackmagic Design', 'DaVinci Resolve', 'ResolvePython', 'ResolvePython.exe'),
-  ];
-  for (const c of candidates) {
-    if (c && fs.existsSync(c)) return c;
+  const cfg = getPlatformResolveConfig(process.platform);
+  for (const c of cfg.pythonCandidates) {
+    if (!c) continue;
+    // Absolute path candidates must exist on disk; bare binary names ('python', 'python3') fall back via PATH
+    if (path.isAbsolute(c)) {
+      if (fs.existsSync(c)) return c;
+    } else {
+      return c;
+    }
   }
-  return 'python';
+  return process.platform === 'win32' ? 'python' : 'python3';
 }
 
 function findBridgeScriptPath(): string {
@@ -227,25 +231,27 @@ function findBridgeScriptPath(): string {
 }
 
 function isResolveProcessRunning(): Promise<boolean> {
+  const { bin, args, matchRe } = getPlatformResolveConfig(process.platform).processCheck;
   return new Promise((resolve) => {
     execFile(
-      'tasklist',
-      ['/FI', 'IMAGENAME eq Resolve.exe', '/FO', 'CSV', '/NH'],
+      bin,
+      args,
       { timeout: 3000, windowsHide: true },
       (err, stdout) => {
         if (err || !stdout) {
           resolve(false);
           return;
         }
-        resolve(/resolve\.exe/i.test(stdout));
+        resolve(matchRe.test(stdout));
       }
     );
   });
 }
 
 function detectDaVinciLutRoot(): string | null {
+  const cfg = getPlatformResolveConfig(process.platform);
   const candidates = [
-    path.join(process.env.ProgramData || 'C:\\ProgramData', 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
+    ...cfg.lutDirCandidates,
     path.join(app.getPath('appData'), 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
   ];
   for (const dir of candidates) {
@@ -278,15 +284,12 @@ function runBridgeCli(cmd: string, payload: Record<string, unknown>, timeoutMs =
       return;
     }
 
+    const platformResolve = getPlatformResolveConfig(process.platform);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       PYTHONIOENCODING: 'utf-8',
-      RESOLVE_SCRIPT_API:
-        process.env.RESOLVE_SCRIPT_API ||
-        'C:\\ProgramData\\Blackmagic Design\\DaVinci Resolve\\Support\\Developer\\Scripting',
-      RESOLVE_SCRIPT_LIB:
-        process.env.RESOLVE_SCRIPT_LIB ||
-        'C:\\Program Files\\Blackmagic Design\\DaVinci Resolve\\fusionscript.dll',
+      RESOLVE_SCRIPT_API: process.env.RESOLVE_SCRIPT_API || platformResolve.scriptApiDir,
+      RESOLVE_SCRIPT_LIB: process.env.RESOLVE_SCRIPT_LIB || platformResolve.scriptLibPath,
     };
 
     execFile(

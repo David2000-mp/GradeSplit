@@ -50,21 +50,43 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def _default_resolve_script_api():
+    if sys.platform == "darwin":
+        return "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting"
+    if sys.platform.startswith("linux"):
+        return "/opt/resolve/Developer/Scripting"
+    return os.path.join(
+        os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
+        "Blackmagic Design",
+        "DaVinci Resolve",
+        "Support",
+        "Developer",
+        "Scripting",
+    )
+
+
+def _default_resolve_script_lib():
+    if sys.platform == "darwin":
+        return "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
+    if sys.platform.startswith("linux"):
+        return "/opt/resolve/libs/Fusion/fusionscript.so"
+    return os.path.join(
+        os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+        "Blackmagic Design",
+        "DaVinci Resolve",
+        "fusionscript.dll",
+    )
+
+
 def connect_resolve():
+    if not os.environ.get("RESOLVE_SCRIPT_LIB"):
+        default_lib = _default_resolve_script_lib()
+        if os.path.isfile(default_lib):
+            os.environ["RESOLVE_SCRIPT_LIB"] = default_lib
     try:
         import DaVinciResolveScript as dvr
     except Exception:
-        api_dir = os.environ.get(
-            "RESOLVE_SCRIPT_API",
-            os.path.join(
-                os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
-                "Blackmagic Design",
-                "DaVinci Resolve",
-                "Support",
-                "Developer",
-                "Scripting",
-            ),
-        )
+        api_dir = os.environ.get("RESOLVE_SCRIPT_API") or _default_resolve_script_api()
         mod_dir = os.path.join(api_dir, "Modules")
         if mod_dir not in sys.path and os.path.isdir(mod_dir):
             sys.path.insert(0, mod_dir)

@@ -47,6 +47,13 @@ import {
 } from '../electron/userDataMigration';
 import { DEFAULT_LUT_SETTINGS } from '../src/engine/lutGenerator';
 import { isLutMetadataCompatibleWithSlot } from '../src/engine/lutInspector';
+import {
+  getPlatformFfmpegCandidates,
+  getPlatformOfxConfig,
+  getPlatformPremiereConfig,
+  getPlatformRawBinaryName,
+  getPlatformResolveConfig,
+} from '../electron/platformPaths';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -439,6 +446,43 @@ test('7. Look LUT sidebar filters out incompatible Log/HDR/Blackmagic technical 
   assert.ok(relYml.includes('INTENZA-Color-Setup-$ver.exe'));
   const mainTs = fs.readFileSync(path.join(process.cwd(), 'electron/main.ts'), 'utf8');
   assert.ok(mainTs.includes("app.setAppUserModelId('com.intenza.color')"));
+});
+
+// 8. Cross-Platform OS Paths (Windows, macOS, Linux) & Multi-OS Packaging Config
+test('8. Cross-platform paths (win32, darwin, linux) and macOS/Linux packaging targets are valid', () => {
+  // Windows
+  const winResolve = getPlatformResolveConfig('win32', { PROGRAMFILES: 'C:\\Program Files', ProgramData: 'C:\\ProgramData', APPDATA: 'C:\\Users\\Demo\\AppData\\Roaming' }, 'C:\\Users\\Demo');
+  assert.ok(winResolve.scriptLibPath.endsWith('fusionscript.dll'));
+  assert.equal(winResolve.processCheck.bin, 'tasklist');
+  assert.equal(getPlatformRawBinaryName('win32'), 'intenza_raw_decoder.exe');
+  assert.equal(getPlatformOfxConfig('win32').binaryRelPath, 'Contents/Win64/GradeSplitFilm.ofx');
+  assert.equal(getPlatformPremiereConfig('win32').supportedOnOs, true);
+
+  // macOS
+  const macResolve = getPlatformResolveConfig('darwin', {}, '/Users/colorist');
+  assert.ok(macResolve.scriptLibPath.endsWith('fusionscript.so'));
+  assert.ok(macResolve.scriptApiDir.includes('/Library/Application Support/Blackmagic Design/DaVinci Resolve'));
+  assert.equal(macResolve.processCheck.bin, 'pgrep');
+  assert.equal(getPlatformRawBinaryName('darwin'), 'intenza_raw_decoder');
+  assert.equal(getPlatformOfxConfig('darwin').binaryRelPath, 'Contents/MacOS/GradeSplitFilm.ofx');
+  assert.ok(getPlatformFfmpegCandidates('ffmpeg', 'darwin').includes('/opt/homebrew/bin/ffmpeg'));
+  const macPr = getPlatformPremiereConfig('darwin', {}, '/Users/colorist');
+  assert.equal(macPr.supportedOnOs, true);
+  assert.ok(macPr.cepExtensionsDir.includes('/Users/colorist/Library/Application Support/Adobe/CEP/extensions'));
+
+  // Linux
+  const linResolve = getPlatformResolveConfig('linux', {}, '/home/colorist');
+  assert.equal(linResolve.scriptLibPath, '/opt/resolve/libs/Fusion/fusionscript.so');
+  assert.equal(linResolve.processCheck.bin, 'pgrep');
+  assert.equal(getPlatformRawBinaryName('linux'), 'intenza_raw_decoder');
+  assert.equal(getPlatformOfxConfig('linux').binaryRelPath, 'Contents/Linux-x86-64/GradeSplitFilm.ofx');
+  assert.equal(getPlatformPremiereConfig('linux').supportedOnOs, false);
+
+  // Packaging targets in package.json
+  const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+  assert.ok(pkg.build.mac && Array.isArray(pkg.build.mac.target), 'package.json must define mac targets');
+  assert.ok(pkg.build.linux && Array.isArray(pkg.build.linux.target), 'package.json must define linux targets');
+  assert.ok(fs.existsSync(path.join(process.cwd(), 'build/icon-512.png')), '512x512 PNG icon required for mac/linux');
 });
 
 console.log(`\nALL V4.3 ARCHITECTURE, COLOR SCIENCE, TIMELINE & MIGRATION CHECKS PASSED: ${passed}/${passed}`);

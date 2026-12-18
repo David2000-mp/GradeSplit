@@ -8,7 +8,11 @@ on:
 
 jobs:
   verify:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,6 +20,24 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Build native LibRaw decoder (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libraw pkg-config cmake
+          cmake -S raw -B raw/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build raw/build --config Release
+          ./raw/build/intenza_raw_decoder version
+      - name: Build native LibRaw decoder (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libraw-dev pkg-config cmake build-essential
+          cmake -S raw -B raw/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build raw/build --config Release
+          ./raw/build/intenza_raw_decoder version
+      - name: Verify resolve_bridge.py syntax
+        shell: bash
+        run: python3 -m py_compile electron/resolve_bridge.py || python -m py_compile electron/resolve_bridge.py
       - run: npm run sync:check
       - run: npx tsc --noEmit
       - run: npx tsc -p tsconfig.electron.json --noEmit

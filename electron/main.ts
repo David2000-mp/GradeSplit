@@ -22,6 +22,13 @@ import {
   sendGradeToDaVinci,
 } from './davinciBridge';
 import { migrateLegacyUserData, UserDataMigrationResult } from './userDataMigration';
+import {
+  getPlatformFfmpegCandidates,
+  getPlatformOfxConfig,
+  getPlatformPremiereConfig,
+  getPlatformRawBinaryName,
+  getPlatformResolveConfig,
+} from './platformPaths';
 
 // Register streaming-capable local media protocol for direct MP4/MOV video preview & frame scrubbing
 protocol.registerSchemesAsPrivileged([
@@ -54,7 +61,8 @@ const GITHUB_OWNER = 'David2000-mp';
 const GITHUB_REPO = 'GradeSplit';
 const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
 const BUNDLED_OFX_VERSION = '1.1.0';
-const OFX_BUNDLE_DIR = 'C:\\Program Files\\Common Files\\OFX\\Plugins\\GradeSplitFilm.ofx.bundle';
+const PLATFORM_OFX = getPlatformOfxConfig(process.platform);
+const OFX_BUNDLE_DIR = PLATFORM_OFX.bundleDir;
 
 // OWASP Hardening: strict allowlists, size bounds, and path/JSON sanitizers
 const VIDEO_MEDIA_RE = /\.(mp4|mov|mxf|mkv|webm|m4v|avi|mts)$/i;
@@ -199,7 +207,7 @@ function getInstalledOfxPluginInfo(): {
   needsUpdate: boolean;
   hashMismatch: boolean;
 } {
-  const ofxBin = path.join(OFX_BUNDLE_DIR, 'Contents', 'Win64', 'GradeSplitFilm.ofx');
+  const ofxBin = path.join(OFX_BUNDLE_DIR, ...PLATFORM_OFX.binaryRelPath.split('/'));
   const plistPath = path.join(OFX_BUNDLE_DIR, 'Contents', 'Info.plist');
   const installed = fs.existsSync(ofxBin);
   let installedVersion: string | null = null;
@@ -445,8 +453,9 @@ let lastExportDir: string | undefined;
 let lastLutDir: string | undefined;
 
 function detectDaVinciLutDir(): string | null {
+  const platformResolve = getPlatformResolveConfig(process.platform);
   const candidates = [
-    path.join(process.env.ProgramData || 'C:\\ProgramData', 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
+    ...platformResolve.lutDirCandidates,
     path.join(app.getPath('appData'), 'Blackmagic Design', 'DaVinci Resolve', 'Support', 'LUT'),
     path.join(app.getPath('documents'), 'Blackmagic Design', 'DaVinci Resolve', 'LUT'),
   ];
@@ -1130,33 +1139,45 @@ ipcMain.handle('ofx:launchInstaller', async () => {
 // Stage G: Adobe Premiere Pro Bridge (Nivel 1 Lumetri LUT/.prfpset + Nivel 2 .aex MediaCore)
 // ---------------------------------------------------------------------------
 function getPremierePaths() {
-  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
-  const appData = app.getPath('appData');
-  const sysLutBase = path.join(progFiles, 'Adobe', 'Common', 'LUTs');
-  const usrLutBase = path.join(appData, 'Adobe', 'Common', 'LUTs');
-  const mediaCoreDir = path.join(progFiles, 'Adobe', 'Common', 'Plug-ins', '7.0', 'MediaCore');
-  const nativeAexCandidates = [
-    path.join(mediaCoreDir, 'IntenzaColor.aex'),
-    path.join(mediaCoreDir, 'GradeSplitFilm.aex'),
-  ];
-  const nativeAexPath = nativeAexCandidates.find((p) => fs.existsSync(p)) ?? nativeAexCandidates[0];
-  const installerCandidates = [
-    path.join(process.resourcesPath || '', 'premiere_installer', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
-    path.join(APP_ROOT_DIR, 'premiere', 'build', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
-  ];
+  const cfg = getPlatformPremiereConfig(process.platform);
+  const sysCreative = cfg.commonCreativeLutDir;
+  const sysTechnical = cfg.commonTechnicalLutDir;
+  const usrCreative = cfg.userCreativeLutDir;
+  const usrTechnical = cfg.userTechnicalLutDir;
+  const usrInput = usrTechnical ? path.join(path.dirname(usrTechnical), 'Input') : '';
+  const mediaCoreDir = cfg.mediaCorePluginDir;
+  const nativeExt = process.platform === 'darwin' ? '.plugin' : '.aex';
+  const nativeAexCandidates = mediaCoreDir
+    ? [
+        path.join(mediaCoreDir, `IntenzaColor${nativeExt}`),
+        path.join(mediaCoreDir, `GradeSplitFilm${nativeExt}`),
+      ]
+    : [];
+  const nativeAexPath = nativeAexCandidates.find((p) => p && fs.existsSync(p)) ?? nativeAexCandidates[0] ?? '';
+  const installerCandidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.resourcesPath || '', 'premiere_installer', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
+          path.join(APP_ROOT_DIR, 'premiere', 'build', 'INTENZA-Color-Premiere-1.1.0-Setup.exe'),
+        ]
+      : [];
   const bundledInstaller = installerCandidates.find((p) => p && fs.existsSync(p)) ?? null;
-  const cepInstallDir = path.join(appData, 'Adobe', 'CEP', 'extensions', 'com.intenza.color.bridge');
+  const cepInstallDir = cfg.cepExtensionsDir
+    ? path.join(cfg.cepExtensionsDir, 'com.intenza.color.bridge')
+    : '';
   const cepSourceCandidates = [
     path.join(process.resourcesPath || '', 'premiere-cep', 'com.intenza.color.bridge'),
     path.join(APP_ROOT_DIR, 'premiere-cep', 'com.intenza.color.bridge'),
   ];
   const cepSourceDir = cepSourceCandidates.find((p) => p && fs.existsSync(p)) ?? null;
   return {
-    sysCreative: path.join(sysLutBase, 'Creative'),
-    sysTechnical: path.join(sysLutBase, 'Technical'),
-    usrCreative: path.join(usrLutBase, 'Creative'),
-    usrTechnical: path.join(usrLutBase, 'Technical'),
-    usrInput: path.join(usrLutBase, 'Input'),
+    supportedOnOs: cfg.supportedOnOs,
+    adobeRootDir: cfg.adobeRootDir,
+    sysCreative,
+    sysTechnical,
+    usrCreative,
+    usrTechnical,
+    usrInput,
     mediaCoreDir,
     nativeAexPath,
     bundledInstaller,
@@ -1286,6 +1307,17 @@ function getRunningPremiereInfoAsync(): Promise<{
   projectName: string | null;
   projectPath: string | null;
 }> {
+  if (process.platform === 'darwin') {
+    if (premierePollInFlight) return premierePollInFlight;
+    premierePollInFlight = new Promise((resolve) => {
+      execFile('pgrep', ['-fi', 'Adobe Premiere Pro'], { timeout: 3000 }, (err, stdout) => {
+        premierePollInFlight = null;
+        const running = !err && Boolean(stdout && stdout.trim());
+        resolve({ running, projectName: null, projectPath: null });
+      });
+    });
+    return premierePollInFlight;
+  }
   if (process.platform !== 'win32') {
     return Promise.resolve({ running: false, projectName: null, projectPath: null });
   }
@@ -1329,14 +1361,37 @@ function getRunningPremiereInfoAsync(): Promise<{
 
 ipcMain.handle('premiere:getStatus', async () => {
   const p = getPremierePaths();
+  if (!p.supportedOnOs) {
+    return {
+      premiereInstalled: false,
+      premiereRunning: false,
+      activeProjectName: null,
+      activeProjectPath: null,
+      creativeLutDir: null,
+      technicalLutDir: null,
+      userCreativeLutDir: '',
+      userTechnicalLutDir: '',
+      mediaCorePluginDir: '',
+      mediaCoreExists: false,
+      nativePluginInstalled: false,
+      nativePluginPath: null,
+      nativeInstallerAvailable: false,
+      cepInstalled: false,
+      cepConnected: false,
+      liveSequenceName: null,
+      liveClipName: null,
+      liveClipFilePath: null,
+      livePlayheadSec: null,
+    };
+  }
   const proc = await getRunningPremiereInfoAsync();
-  const mediaCoreExists = fs.existsSync(p.mediaCoreDir);
-  const sysCreativeExists = fs.existsSync(p.sysCreative);
-  const sysTechnicalExists = fs.existsSync(p.sysTechnical);
-  const usrCreativeExists = fs.existsSync(p.usrCreative);
-  const usrTechnicalExists = fs.existsSync(p.usrTechnical);
-  const adobeBaseExists = fs.existsSync(path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Adobe'));
-  const cepInstalled = fs.existsSync(path.join(p.cepInstallDir, 'CSXS', 'manifest.xml'));
+  const mediaCoreExists = Boolean(p.mediaCoreDir) && fs.existsSync(p.mediaCoreDir);
+  const sysCreativeExists = Boolean(p.sysCreative) && fs.existsSync(p.sysCreative);
+  const sysTechnicalExists = Boolean(p.sysTechnical) && fs.existsSync(p.sysTechnical);
+  const usrCreativeExists = Boolean(p.usrCreative) && fs.existsSync(p.usrCreative);
+  const usrTechnicalExists = Boolean(p.usrTechnical) && fs.existsSync(p.usrTechnical);
+  const adobeBaseExists = Boolean(p.adobeRootDir) && fs.existsSync(p.adobeRootDir);
+  const cepInstalled = Boolean(p.cepInstallDir) && fs.existsSync(path.join(p.cepInstallDir, 'CSXS', 'manifest.xml'));
   const cepConnected = Date.now() - premiereLiveState.lastSeenMs < 6000;
   return {
     premiereInstalled: proc.running || mediaCoreExists || sysCreativeExists || usrCreativeExists || adobeBaseExists,
@@ -1444,9 +1499,9 @@ ipcMain.handle('premiere:installCepExtension', async () => {
     fs.mkdirSync(path.dirname(p.cepInstallDir), { recursive: true });
     fs.cpSync(p.cepSourceDir, p.cepInstallDir, { recursive: true, force: true });
 
-    // Enable Adobe CSXS PlayerDebugMode in HKCU (user-level, zero UAC) so Premiere loads the panel cleanly
+    // Enable Adobe CSXS PlayerDebugMode so Premiere loads the unsigned CEP panel cleanly
+    const csxsVersions = ['CSXS.10', 'CSXS.11', 'CSXS.12', 'CSXS.13', 'CSXS.14', 'CSXS.15', 'CSXS.16'];
     if (process.platform === 'win32') {
-      const csxsVersions = ['CSXS.10', 'CSXS.11', 'CSXS.12', 'CSXS.13', 'CSXS.14', 'CSXS.15', 'CSXS.16'];
       await Promise.all(
         csxsVersions.map(
           (ver) =>
@@ -1455,6 +1510,20 @@ ipcMain.handle('premiere:installCepExtension', async () => {
                 'reg.exe',
                 ['add', `HKCU\\Software\\Adobe\\${ver}`, '/v', 'PlayerDebugMode', '/t', 'REG_SZ', '/d', '1', '/f'],
                 { windowsHide: true, timeout: 4000 },
+                () => resolve()
+              );
+            })
+        )
+      );
+    } else if (process.platform === 'darwin') {
+      await Promise.all(
+        csxsVersions.map(
+          (ver) =>
+            new Promise<void>((resolve) => {
+              execFile(
+                'defaults',
+                ['write', `com.adobe.${ver}`, 'PlayerDebugMode', '1'],
+                { timeout: 4000 },
                 () => resolve()
               );
             })
@@ -2313,14 +2382,10 @@ const ffmpegBinCache: Partial<Record<'ffmpeg' | 'ffprobe', string>> = {};
 
 function resolveFfmpegBinary(tool: 'ffmpeg' | 'ffprobe'): string {
   if (ffmpegBinCache[tool]) return ffmpegBinCache[tool]!;
+  const candidates: string[] = [...getPlatformFfmpegCandidates(tool, process.platform)];
   if (process.platform === 'win32') {
     const exeName = `${tool}.exe`;
     const localAppData = process.env.LOCALAPPDATA || '';
-    const candidates: string[] = [
-      path.join(localAppData, 'Microsoft', 'WinGet', 'Links', exeName),
-      `C:\\ffmpeg\\bin\\${exeName}`,
-      `C:\\ProgramData\\chocolatey\\bin\\${exeName}`,
-    ];
     // Scan WinGet Gyan.FFmpeg package dir if Links isn't present
     const wingetPkgs = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
     if (localAppData && fs.existsSync(wingetPkgs)) {
@@ -2339,11 +2404,11 @@ function resolveFfmpegBinary(tool: 'ffmpeg' | 'ffprobe'): string {
         // ignore scan errors
       }
     }
-    const found = candidates.find((c) => c && fs.existsSync(c));
-    if (found) {
-      ffmpegBinCache[tool] = found;
-      return found;
-    }
+  }
+  const found = candidates.find((c) => c && path.isAbsolute(c) && fs.existsSync(c));
+  if (found) {
+    ffmpegBinCache[tool] = found;
+    return found;
   }
   ffmpegBinCache[tool] = tool;
   return tool;
@@ -2913,15 +2978,18 @@ ipcMain.handle(
   'davinci:installScript',
   async (_event, options: { fileName: string; scriptContent: string }) => {
     try {
-      const scriptsDir = path.join(
-        app.getPath('appData'),
-        'Blackmagic Design',
-        'DaVinci Resolve',
-        'Support',
-        'Fusion',
-        'Scripts',
-        'Utility'
-      );
+      const utilCandidates = getPlatformResolveConfig(process.platform).utilityScriptsDirCandidates;
+      const scriptsDir =
+        utilCandidates[utilCandidates.length - 1] ||
+        path.join(
+          app.getPath('appData'),
+          'Blackmagic Design',
+          'DaVinci Resolve',
+          'Support',
+          'Fusion',
+          'Scripts',
+          'Utility'
+        );
       if (!fs.existsSync(scriptsDir)) {
         fs.mkdirSync(scriptsDir, { recursive: true });
       }
@@ -3003,10 +3071,11 @@ ipcMain.handle('davinci:bridgeHistory', async () => {
 // ============================================================================
 
 function findRawDecoderExe(): string | null {
+  const binName = getPlatformRawBinaryName(process.platform);
   const candidates = [
-    path.join(process.resourcesPath || '', 'raw', 'intenza_raw_decoder.exe'),
-    path.join(app.getAppPath(), 'raw', 'build', 'intenza_raw_decoder.exe'),
-    path.resolve(__dirname, '..', 'raw', 'build', 'intenza_raw_decoder.exe'),
+    path.join(process.resourcesPath || '', 'raw', binName),
+    path.join(app.getAppPath(), 'raw', 'build', binName),
+    path.resolve(__dirname, '..', 'raw', 'build', binName),
   ];
   for (const p of candidates) {
     if (p && fs.existsSync(p)) return p;
@@ -3060,7 +3129,11 @@ function execRawDecoderJson(exePath: string, args: string[], timeoutMs = 45000):
 ipcMain.handle('raw:info', async () => {
   const exe = findRawDecoderExe();
   if (!exe) {
-    return { ok: false, available: false, error: 'Binario intenza_raw_decoder.exe no encontrado.' };
+    return {
+      ok: false,
+      available: false,
+      error: `Binario ${getPlatformRawBinaryName(process.platform)} no encontrado.`,
+    };
   }
   const res = await execRawDecoderJson(exe, ['version'], 6000);
   return {

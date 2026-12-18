@@ -7,9 +7,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(GSF_ENABLE_CUDA "Build native NVIDIA CUDA GPU kernels (Blackwell sm_120 + Ada/Ampere)" ON)
 
-# Locate DaVinci Resolve's OpenFX 1.4 Developer SDK
+# Locate DaVinci Resolve's OpenFX 1.4 Developer SDK per OS
+if(APPLE)
+  set(DEFAULT_OFX_SDK_ROOT "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/OpenFX")
+elseif(UNIX)
+  set(DEFAULT_OFX_SDK_ROOT "/opt/resolve/Developer/OpenFX")
+else()
+  set(DEFAULT_OFX_SDK_ROOT "C:/ProgramData/Blackmagic Design/DaVinci Resolve/Support/Developer/OpenFX")
+endif()
 set(OFX_SDK_ROOT
-    "C:/ProgramData/Blackmagic Design/DaVinci Resolve/Support/Developer/OpenFX"
+    "${DEFAULT_OFX_SDK_ROOT}"
     CACHE PATH "Path to DaVinci Resolve OpenFX Developer SDK")
 
 set(OFX_INCLUDE_DIR "${OFX_SDK_ROOT}/OpenFX-1.4/include")
@@ -96,9 +103,18 @@ if(MSVC)
   )
 endif()
 
-# Output directly into standard OpenFX bundle hierarchy:
-#   build/GradeSplitFilm.ofx.bundle/Contents/Win64/GradeSplitFilm.ofx
-set(BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/GradeSplitFilm.ofx.bundle/Contents/Win64")
+# Output directly into standard OpenFX bundle hierarchy per OS:
+#   Windows: build/GradeSplitFilm.ofx.bundle/Contents/Win64/GradeSplitFilm.ofx
+#   macOS:   build/GradeSplitFilm.ofx.bundle/Contents/MacOS/GradeSplitFilm.ofx
+#   Linux:   build/GradeSplitFilm.ofx.bundle/Contents/Linux-x86-64/GradeSplitFilm.ofx
+if(APPLE)
+  set(OFX_ARCH_SUBDIR "MacOS")
+elseif(UNIX)
+  set(OFX_ARCH_SUBDIR "Linux-x86-64")
+else()
+  set(OFX_ARCH_SUBDIR "Win64")
+endif()
+set(BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/GradeSplitFilm.ofx.bundle/Contents/${OFX_ARCH_SUBDIR}")
 set_target_properties(GradeSplitFilm PROPERTIES
     PREFIX ""
     SUFFIX ".ofx"

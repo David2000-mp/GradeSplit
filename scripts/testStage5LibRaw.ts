@@ -63,7 +63,12 @@ function test(name: string, fn: () => void) {
 }
 
 const rootDir = path.resolve(__dirname, '..');
-const decoderExe = path.join(rootDir, 'raw', 'build', 'intenza_raw_decoder.exe');
+const decoderExe = path.join(
+  rootDir,
+  'raw',
+  'build',
+  process.platform === 'win32' ? 'intenza_raw_decoder.exe' : 'intenza_raw_decoder'
+);
 
 function runDecoder(args: string[]): Record<string, unknown> {
   const out = execFileSync(decoderExe, args, { encoding: 'utf-8', maxBuffer: 8 * 1024 * 1024 });
