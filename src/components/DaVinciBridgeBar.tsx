@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Send,
   Sparkles,
+  Trash2,
   AlertTriangle,
 } from 'lucide-react';
 import {
@@ -30,6 +31,8 @@ interface DaVinciBridgeBarProps {
   history: DaVinciSyncRecord[];
   albumName: string;
   onPullActiveClip: () => void;
+  /** Clears the clip/photo shown in the studio (undefined = nothing to clear) */
+  onClearClip?: () => void;
   onRefreshStatus: () => void;
   onSend: (mode: DaVinciSendMode) => void;
   onRestorePrevious: () => void;
@@ -59,6 +62,7 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
   history,
   albumName,
   onPullActiveClip,
+  onClearClip,
   onRefreshStatus,
   onSend,
   onRestorePrevious,
@@ -188,6 +192,17 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
               title={`Cargar ahora el cuadro exacto del clip activo en DaVinci (${status.timecode || ''})`}
             >
               <Download size={11} />
+            </button>
+          )}
+
+          {onClearClip && (
+            <button
+              className="btn btn-ghost btn-sm dvr-icon-btn"
+              onClick={onClearClip}
+              disabled={isSending}
+              title="Quitar el clip o la foto cargada (con Seguir activo se vuelve a cargar el clip de DaVinci)"
+            >
+              <Trash2 size={11} />
             </button>
           )}
 

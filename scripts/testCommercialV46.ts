@@ -8,9 +8,13 @@
  *  3. Worker structure: ES-module worker, no DOM access, results are structured-cloneable.
  *  4. App.tsx delegates batch maths to the worker client and still warms stats in time slices.
  *  5. Modular refactor guards: styles.css only @imports modules; main.ts delegates to the extracted IPC modules.
+ *  6. Video Export Pro: DNxHR HQX wired end-to-end (types/preload/UI/allowlist), explicit Rec.709 filters, orphan cleanup.
+ *  7. Real FFmpeg round trip (skipped honestly when ffmpeg is not installed): every codec carries bt709 tags + tv range.
  */
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { LoadedStill } from '../src/types';
 
@@ -213,6 +217,141 @@ async function main() {
     const app = read('src', 'App.tsx');
     assert.ok(app.includes("id: 'h-lang'") && app.includes("setLang(lang === 'es' ? 'en' : 'es')"));
     assert.ok(read('scripts', 'e2eElectronSmoke.js').includes('language-en'), 'E2E must cover the language switch');
+  });
+
+  await test('PowerGrade: non-playable Resolve clips (.braw) fall back to the Resolve frame; "Quitar clip" is wired', () => {
+    const pg = read('src', 'components', 'PowerGradeStudio.tsx');
+    assert.ok(pg.includes('showResolveFrameInstead(') && pg.includes('exportDaVinciCurrentFrame?.()'));
+    assert.ok(!/if \(!isVideo\) return;/.test(pg), 'unsupported clips must not be dropped silently');
+    assert.ok(pg.includes('dismissedClipId') && pg.includes('onClearClip='));
+    assert.ok(read('src', 'components', 'DaVinciBridgeBar.tsx').includes('onClearClip'));
+  });
+
+  await test('Video Export Pro: DNxHR HQX wired through types, preload, UI and allowlist; orphan cleanup present', () => {
+    const ipc = read('electron', 'ipc', 'videoFfmpegIpc.ts');
+    for (const f of [read('src', 'types.ts'), read('electron', 'preload.ts'), read('src', 'components', 'VideoExportModal.tsx'), ipc]) {
+      assert.ok(f.includes("'dnxhr_hqx'"), 'dnxhr_hqx missing from a codec union');
+    }
+    assert.ok(ipc.includes("'-profile:v', 'dnxhr_hqx'") && ipc.includes('EXPORT_CODECS.includes(options.codec)'));
+    assert.ok(ipc.includes("'-color_range', 'tv'") && ipc.includes('rec709OutputFilters(isIntra)'));
+    assert.ok(ipc.includes('activeExportCleanup') && ipc.includes('cleanup?.()'), 'quit must drop partial output');
+    assert.ok((ipc.match(/removeQuietly\(outputPath\)/g) || []).length >= 3, 'cancel, error and failed encode must delete partial output');
+  });
+
+  await test('Real FFmpeg round trip: every export codec writes bt709 primaries/trc/matrix + tv range', async () => {
+    const probe = spawnSync('ffmpeg', ['-version']);
+    if (probe.status !== 0) {
+      console.log('    (skipped: ffmpeg not installed on this machine)');
+      return;
+    }
+    const { rec709OutputFilters } = await import('../electron/videoExportFilters');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'intenza_v46_'));
+    try {
+      const cube = path.join(dir, 'id.cube');
+      const n = 5;
+      const rows = [`LUT_3D_SIZE ${n}`];
+      for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) rows.push(`${r / (n - 1)} ${g / (n - 1)} ${b / (n - 1)}`);
+      fs.writeFileSync(cube, rows.join('\n'));
+      const cases: Array<[string, string[], boolean, string]> = [
+        ['h264', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'], false, 'mp4'],
+        ['prores', ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le'], true, 'mov'],
+        ['dnxhr', ['-c:v', 'dnxhd', '-profile:v', 'dnxhr_hqx', '-pix_fmt', 'yuv422p10le'], true, 'mov'],
+      ];
+      for (const [name, codecArgs, intra, ext] of cases) {
+        const out = path.join(dir, `${name}.${ext}`);
+        const cubeEsc = cube.replace(/\\/g, '/').replace(/:/g, '\\:');
+        const vf = ['format=rgb48le', `lut3d=file='${cubeEsc}':interp=tetrahedral`, ...rec709OutputFilters(intra)].join(',');
+        const run = spawnSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0x20A060:s=512x288:d=1,format=rgb24', '-vf', vf, ...codecArgs,
+          '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv', out]);
+        assert.equal(run.status, 0, `${name}: ffmpeg failed: ${run.stderr}`);
+        const info = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=color_range,color_space,color_primaries,color_transfer', '-of', 'default=nw=1', out]).toString();
+        for (const kv of ['color_range=tv', 'color_space=bt709', 'color_primaries=bt709', 'color_transfer=bt709']) {
+          assert.ok(info.includes(kv), `${name}: expected ${kv}, got ${info.replace(/\n/g, ' ')}`);
+        }
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await test('Vectorscope: Cb/Cr candidate gate is a strict superset of the Lab skin classifier (full RGB grid)', async () => {
+    const { isSkinCandidateCbCr } = await import('../src/engine/scopesEngine');
+    const { isHumanSkinRgb8 } = await import('../src/engine/colorMetrics');
+    let skin = 0;
+    for (let r = 0; r < 256; r += 4) for (let g = 0; g < 256; g += 4) for (let b = 0; b < 256; b += 4) {
+      if (!isHumanSkinRgb8(r, g, b)) continue;
+      skin++;
+      const [R, G, B] = [r / 255, g / 255, b / 255];
+      assert.ok(isSkinCandidateCbCr(-0.1146 * R - 0.3854 * G + 0.5 * B, 0.5 * R - 0.4542 * G - 0.0458 * B), `gate rejected skin rgb(${r},${g},${b})`);
+    }
+    assert.ok(skin > 3000, `expected thousands of skin colours, got ${skin}`);
+  });
+
+  await test('Vectorscope: skin analysis finds skin near the 123° I-line, ignores sky/foliage, mask matches count', async () => {
+    const { analyzeVectorscopeSkin, SKIN_LINE_DEG } = await import('../src/engine/scopesEngine');
+    assert.equal(SKIN_LINE_DEG, 123);
+    const fill = (px: number[][], n: number) => {
+      const d = new Uint8ClampedArray(n * 4);
+      for (let i = 0; i < n; i++) { const c = px[i % px.length]; d.set([c[0], c[1], c[2], 255], i * 4); }
+      return d;
+    };
+    const skinTones = [[224, 172, 140], [198, 134, 100], [141, 85, 60], [236, 188, 158]]; // light -> deep (classifier caps L* at 85, so near-white skin highlights are excluded by design)
+    const a = analyzeVectorscopeSkin(fill(skinTones, 400));
+    assert.equal(a.skinPct, 100);
+    assert.ok(a.centroidDeg! > 105 && a.centroidDeg! < 140, `skin centroid ${a.centroidDeg}° far from I-line`);
+    assert.ok(Math.abs(a.offsetDeg!) < 18);
+    const none = analyzeVectorscopeSkin(fill([[90, 140, 230], [40, 120, 50]], 400));
+    assert.equal(none.skinPixels, 0);
+    assert.equal(none.centroidDeg, null);
+    const mixed = fill([...skinTones.slice(0, 2), [90, 140, 230], [40, 120, 50]], 400);
+    const mask = new Uint8Array(400);
+    const m = analyzeVectorscopeSkin(mixed, mask);
+    assert.equal(m.skinPct, 50);
+    assert.equal(mask.reduce((x, y) => x + y, 0), m.skinPixels);
+    // a green cast on the same skin must move the cloud away from the I-line (offset grows)
+    const greenCast = skinTones.map(([r, g, b]) => [Math.round(r * 0.88), Math.min(255, Math.round(g * 1.04)), b]);
+    const gc = analyzeVectorscopeSkin(fill(greenCast, 400));
+    if (gc.skinPixels > 0) assert.ok(Math.abs(gc.offsetDeg!) > Math.abs(a.offsetDeg!), 'green cast should drift off the I-line');
+  });
+
+  await test('Vectorscope: 256x144 live sample analysed well inside the 66 ms scope tick', async () => {
+    const { analyzeVectorscopeSkin } = await import('../src/engine/scopesEngine');
+    const d = new Uint8ClampedArray(256 * 144 * 4);
+    const r = rng(7);
+    for (let i = 0; i < 256 * 144; i++) d.set([150 + r() * 80, 100 + r() * 60, 70 + r() * 60, 255], i * 4);
+    analyzeVectorscopeSkin(d);
+    const t0 = performance.now();
+    for (let k = 0; k < 5; k++) analyzeVectorscopeSkin(d);
+    const ms = (performance.now() - t0) / 5;
+    console.log(`    (skin analysis: ${ms.toFixed(2)} ms per 256x144 frame, worst-case all-skin-like content)`);
+    assert.ok(ms < 25, `too slow for a 15 Hz live scope: ${ms.toFixed(1)} ms`);
+  });
+
+  await test('Vectorscope wiring: renderer uses the shared skin analysis; dock shows paired Skin ΔE2000', () => {
+    const eng = read('src', 'engine', 'scopesEngine.ts');
+    assert.ok(eng.includes('analyzeVectorscopeSkin(data, skinMask)') && eng.includes('I-LINE'));
+    assert.ok(eng.includes('SKIN_LINE_DEG') && !eng.includes('(-123 * Math.PI)'));
+    const dock = read('src', 'components', 'ScopesDock.tsx');
+    assert.ok(dock.includes('skinMetrics') && dock.includes('Piel ΔE₂₀₀₀'));
+  });
+
+  await test('Parity: different shots are flagged (luma correlation), same shot with a grade is not', async () => {
+    const { compareGradeSplitVsResolveFrames } = await import('../src/engine/resolveValidationEngine');
+    const mk = (f: (x: number, y: number) => number) => {
+      const w = 32, h = 32, data = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const v = Math.max(0, Math.min(255, f(x, y)));
+        data.set([v, v, v, 255], (y * w + x) * 4);
+      }
+      return { width: w, height: h, data } as any;
+    };
+    const a = mk((x, y) => x * 8 + y);
+    const graded = mk((x, y) => (x * 8 + y) * 0.8 + 20);
+    const other = mk((x, y) => 255 - y * 8 - (x % 3) * 40);
+    const same = compareGradeSplitVsResolveFrames(a, graded);
+    const diff = compareGradeSplitVsResolveFrames(a, other);
+    assert.ok(same.lumaCorrelation > 0.9 && !/no se comparan el mismo cuadro/i.test(same.summary));
+    assert.ok(diff.lumaCorrelation < 0.5 && diff.verdict === 'MISMATCH_INVESTIGATE' && /mismo cuadro/i.test(diff.summary));
   });
 
   console.log(`\n✓ v4.6.0 Batch Worker + Modular Refactor: ${passed} / ${passed} pruebas aprobadas.\n`);

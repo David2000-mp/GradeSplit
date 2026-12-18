@@ -34,6 +34,8 @@ export interface VisorVsResolveParityReport {
   gsClipWhitePct: number;
   resolveClipWhitePct: number;
   patches: PatchParityMetric[];
+  /** Pearson correlation of luma between both images; <0.5 means they are different shots */
+  lumaCorrelation: number;
 }
 
 export interface CameraLogValidationRow {
@@ -72,6 +74,7 @@ export function compareGradeSplitVsResolveFrames(
   let errR = 0, errG = 0, errB = 0, errL = 0, maxD = 0;
   let gsBlk = 0, resBlk = 0, gsWht = 0, resWht = 0;
   const des: number[] = [];
+  let sG = 0, sR = 0, sGG = 0, sRR = 0, sGR = 0; // luma sums for the same-frame check
 
   type PatchAcc = {
     cnt: number;
@@ -118,6 +121,7 @@ export function compareGradeSplitVsResolveFrames(
       const [Lr] = rgb01ToOklab(rr, rg, rb);
       const dL = Math.abs(Lg - Lr);
       errL += dL;
+      sG += Lg; sR += Lr; sGG += Lg * Lg; sRR += Lr * Lr; sGR += Lg * Lr;
 
       // Sample ΔE2000 & semantic patches every 2nd pixel for instant UI responsiveness
       if (((y * w + x) & 1) === 0) {
@@ -163,6 +167,13 @@ export function compareGradeSplitVsResolveFrames(
     };
   });
 
+  // A grade/CST keeps luma strongly correlated; a different shot does not. Below 0.5 the ΔE is meaningless.
+  const cov = sGR / n - (sG / n) * (sR / n);
+  const varG = sGG / n - (sG / n) ** 2;
+  const varR = sRR / n - (sR / n) ** 2;
+  const lumaCorr = varG > 1e-8 && varR > 1e-8 ? cov / Math.sqrt(varG * varR) : 1;
+  const differentFrame = lumaCorr < 0.5;
+
   let verdict: VisorVsResolveParityReport['verdict'] = 'MATCH_EXACT';
   let summary = `Paridad exacta GradeSplit ↔ DaVinci Resolve (ΔE2000 medio ${meanDe.toFixed(2)}, p95 ${p95De.toFixed(2)}).`;
   if (meanDe >= 3.5 || p95De >= 9.0) {
@@ -171,6 +182,11 @@ export function compareGradeSplitVsResolveFrames(
   } else if (meanDe >= 1.6) {
     verdict = 'MATCH_CLOSE';
     summary = `Paridad cercana aceptable (ΔE2000 medio ${meanDe.toFixed(2)}, p95 ${p95De.toFixed(2)}): diferencias menores por interpolación o decodificador de video.`;
+  }
+
+  if (differentFrame) {
+    verdict = 'MISMATCH_INVESTIGATE';
+    summary = `No se comparan el mismo cuadro (correlación de luminancia ${lumaCorr.toFixed(2)}): el visor y Resolve muestran imágenes distintas, así que el ΔE2000 (${meanDe.toFixed(2)}) no es válido. Carga en el visor el clip activo de Resolve y repite.`;
   }
 
   return {
@@ -187,6 +203,7 @@ export function compareGradeSplitVsResolveFrames(
     gsClipWhitePct: +((gsWht / n) * 100).toFixed(2),
     resolveClipWhitePct: +((resWht / n) * 100).toFixed(2),
     patches,
+    lumaCorrelation: +lumaCorr.toFixed(3),
   };
 }
 
