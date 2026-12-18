@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, ShieldCheck, Sparkles, X, Compass } from 'lucide-react';
 import type { LicenseStatusSnapshot } from '../types';
+import { useI18n } from '../i18n';
+import { LanguageSwitch } from './LanguageSwitch';
 
 interface LicenseModalProps {
   licenseStatus: LicenseStatusSnapshot | null;
@@ -17,6 +19,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   onReopenOnboarding,
   onClose,
 }) => {
+  const { t } = useI18n();
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -42,12 +45,12 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
         setCodeInput('');
         setFeedback({
           kind: 'ok',
-          text: `Licencia ${res.status.planLabel} activada y verificada offline con Ed25519.`,
+          text: t('licmodal.okActivated', { plan: res.status.planLabel }),
         });
       } else {
         setFeedback({
           kind: 'err',
-          text: res.error || 'No se pudo validar el código de licencia.',
+          text: res.error || t('licmodal.errInvalid'),
         });
       }
     } finally {
@@ -62,7 +65,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
       await onDeactivateLicense();
       setFeedback({
         kind: 'ok',
-        text: 'Licencia retirada. La aplicación continúa en modalidad Acceso Abierto.',
+        text: t('licmodal.removed'),
       });
     } finally {
       setBusy(false);
@@ -74,7 +77,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
       className="intz-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Licencia y activación de INTENZA Color"
+      aria-label={t('licmodal.aria')}
       data-testid="license-modal"
     >
       <div className="intz-license-card">
@@ -82,11 +85,12 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
           <div className="intz-wizard-brand">
             <KeyRound size={18} className="intz-gold-ico" />
             <div>
-              <div className="intz-wizard-kicker">INTENZA COLOR · LICENCIAMIENTO OFFLINE ED25519</div>
-              <h2 className="intz-wizard-title">Licencia y Activación</h2>
+              <div className="intz-wizard-kicker">{t('licmodal.kicker')}</div>
+              <h2 className="intz-wizard-title">{t('licmodal.title')}</h2>
             </div>
           </div>
-          <button type="button" className="intz-icon-close" onClick={onClose} aria-label="Cerrar">
+          <LanguageSwitch />
+          <button type="button" className="intz-icon-close" onClick={onClose} aria-label={t('licmodal.close')}>
             <X size={16} />
           </button>
         </div>
@@ -96,13 +100,12 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
             <Sparkles size={16} className="intz-gold-ico" />
             <div>
               <strong>
-                Estado actual:{' '}
-                {licenseStatus?.active ? `Licencia ${licenseStatus.planLabel}` : 'Acceso Abierto (Todas las funciones desbloqueadas)'}
+                {t('licmodal.status', {
+                  state: licenseStatus?.active ? t('licmodal.state.active', { plan: licenseStatus.planLabel }) : t('licmodal.state.open'),
+                })}
               </strong>
               <p>
-                {licenseStatus?.enforcementEnabled
-                  ? 'Validación comercial activa.'
-                  : 'Sin restricciones activas: todas las herramientas científicas, Resolve, Premiere, RAW y LUTs están 100% disponibles.'}
+                {licenseStatus?.enforcementEnabled ? t('licmodal.enforced') : t('licmodal.noRestrictions')}
               </p>
             </div>
           </div>
@@ -111,7 +114,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
             <div className="intz-license-active-card" data-testid="license-modal-active-details">
               <div className="intz-license-active-top">
                 <span className="intz-badge-verified">
-                  <ShieldCheck size={13} /> Firma Ed25519 auténtica ({licenseStatus.keyId})
+                  <ShieldCheck size={13} /> {t('licmodal.signature', { keyId: licenseStatus.keyId })}
                 </span>
                 <button
                   type="button"
@@ -120,27 +123,27 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   onClick={() => void handleDeactivate()}
                   data-testid="license-modal-deactivate-btn"
                 >
-                  Retirar licencia
+                  {t('licmodal.remove')}
                 </button>
               </div>
               <div className="intz-license-meta">
-                <div><span>Plan:</span> <strong>{licenseStatus.planLabel}</strong></div>
-                <div><span>Titular:</span> <strong>{licenseStatus.license.holder}</strong></div>
+                <div><span>{t('licmodal.plan')}</span> <strong>{licenseStatus.planLabel}</strong></div>
+                <div><span>{t('license.holder')}</span> <strong>{licenseStatus.license.holder}</strong></div>
                 {licenseStatus.license.email && (
-                  <div><span>Correo:</span> <strong>{licenseStatus.license.email}</strong></div>
+                  <div><span>{t('licmodal.email')}</span> <strong>{licenseStatus.license.email}</strong></div>
                 )}
-                <div><span>ID:</span> <code>{licenseStatus.license.id}</code></div>
-                <div><span>Asientos:</span> <strong>{licenseStatus.license.seats}</strong></div>
+                <div><span>{t('license.id')}</span> <code>{licenseStatus.license.id}</code></div>
+                <div><span>{t('licmodal.seats')}</span> <strong>{licenseStatus.license.seats}</strong></div>
                 <div>
-                  <span>Vigencia:</span>{' '}
-                  <strong>{licenseStatus.license.expiresAt ? licenseStatus.license.expiresAt.slice(0, 10) : 'Perpetua'}</strong>
+                  <span>{t('license.validity')}</span>{' '}
+                  <strong>{licenseStatus.license.expiresAt ? licenseStatus.license.expiresAt.slice(0, 10) : t('license.perpetual')}</strong>
                 </div>
               </div>
             </div>
           ) : (
             <div className="intz-field-group">
               <label className="intz-field-label" htmlFor="intz-license-modal-input">
-                Ingresar código de licencia firmado (Personal · Studio · Perpetua · Fundador)
+                {t('licmodal.enter')}
               </label>
               <div className="intz-license-input-row">
                 <input
@@ -160,7 +163,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   onClick={() => void handleActivate()}
                   data-testid="license-modal-activate-btn"
                 >
-                  {busy ? 'Validando…' : 'Activar'}
+                  {busy ? t('licmodal.validating') : t('licmodal.activate')}
                 </button>
               </div>
             </div>
@@ -185,10 +188,10 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
               onReopenOnboarding();
             }}
           >
-            <Compass size={13} /> Abrir asistente de configuración inicial
+            <Compass size={13} /> {t('licmodal.reopenWizard')}
           </button>
           <button type="button" className="intz-btn-secondary" onClick={onClose}>
-            Cerrar
+            {t('licmodal.close')}
           </button>
         </div>
       </div>

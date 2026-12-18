@@ -388,11 +388,12 @@ function runTests() {
       const appSrc = readText('src/App.tsx');
       assert.ok(appSrc.includes('OnboardingWizardModal'), 'App.tsx must mount OnboardingWizardModal');
       assert.ok(appSrc.includes('LicenseModal'), 'App.tsx must mount LicenseModal');
-      assert.ok(appSrc.includes('Asistente de configuración inicial'), 'Ayuda menu must allow re-opening onboarding');
-      assert.ok(appSrc.includes('Licencia y activación'), 'Ayuda menu must expose License modal');
+      const esDict = readText('src/i18n/es.ts'); // UI strings now live in the typed ES dictionary
+      assert.ok(appSrc.includes("t('help.setupWizard')") && esDict.includes('Asistente de configuración inicial'), 'Ayuda menu must allow re-opening onboarding');
+      assert.ok(appSrc.includes("t('help.license')") && esDict.includes('Licencia y activación'), 'Ayuda menu must expose License modal');
       const wizSrc = readText('src/components/OnboardingWizardModal.tsx');
-      assert.ok(wizSrc.includes('Omitir por ahora'), 'Onboarding wizard must be skippable');
-      assert.ok(wizSrc.includes('Modalidad Acceso Abierto'), 'Onboarding wizard must communicate Open Access clearly');
+      assert.ok(wizSrc.includes("t('wizard.footer.skip')") && esDict.includes("'Omitir por ahora'"), 'Onboarding wizard must be skippable');
+      assert.ok(wizSrc.includes("t('wizard.openAccess.title')") && esDict.includes('Modalidad Acceso Abierto'), 'Onboarding wizard must communicate Open Access clearly');
 
       passed++;
       console.log('  [PASS] 8. Full Electron IPC, Preload & UI wiring verified');

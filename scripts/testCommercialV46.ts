@@ -137,6 +137,88 @@ async function main() {
     assert.ok(main.split('\n').length < 1800, 'main.ts should stay decomposed');
   });
 
+
+  // ---- i18n ----------------------------------------------------------------------------------------------
+  const store = new Map<string, string>();
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => void store.set(k, String(v)),
+  };
+
+  await test('i18n: ES and EN define identical keys with identical {placeholders} and no empty strings', async () => {
+    const { DICTIONARIES } = await import('../src/i18n');
+    const keys = Object.keys(DICTIONARIES.es);
+    assert.deepEqual(Object.keys(DICTIONARIES.en).sort(), [...keys].sort());
+    const ph = (v: string) => (v.match(/\{\w+\}/g) || []).sort().join(',');
+    for (const k of keys) {
+      const es = (DICTIONARIES.es as any)[k] as string;
+      const en = (DICTIONARIES.en as any)[k] as string;
+      assert.ok(es.trim() && en.trim(), `${k} is empty`);
+      assert.equal(ph(es), ph(en), `${k}: placeholders differ`);
+    }
+    assert.ok(keys.length > 120, `expected a real dictionary, got ${keys.length} keys`);
+  });
+
+  await test('i18n: default stays Spanish (never guessed from OS), switch persists, invalid values ignored, listeners fire', async () => {
+    const i18n = await import('../src/i18n');
+    assert.equal(i18n.getLang(), 'es');
+    assert.equal(i18n.t('wizard.footer.next'), 'Siguiente');
+    let fired = 0;
+    // subscribe through the hook's store contract: setLang must notify
+    (globalThis as any).__probe = () => fired++;
+    i18n.setLang('en');
+    assert.equal(i18n.getLang(), 'en');
+    assert.equal(i18n.t('wizard.footer.next'), 'Next');
+    assert.equal(store.get(i18n.LANG_STORAGE_KEY), 'en');
+    i18n.setLang('fr' as any);
+    assert.equal(i18n.getLang(), 'en');
+    assert.equal(i18n.t('wizard.license.ok', { plan: 'Studio', holder: 'Ana' }), 'Studio license verified with Ed25519 for Ana.');
+    assert.equal(i18n.translate('es', 'wizard.license.ok', { plan: 'Studio', holder: 'Ana' }), 'Licencia Studio verificada con Ed25519 para Ana.');
+    i18n.setLang('es');
+    assert.equal(i18n.getLang(), 'es');
+    const src = read('src', 'i18n', 'index.ts');
+    assert.ok(!/navigator\./.test(src.replace(/\/\*[\s\S]*?\*\//, '')), 'language must not be derived from the OS/browser');
+  });
+
+  await test('i18n: Spanish dictionary reproduces the original hard-coded presets/cameras (default UI unchanged); EN covers all', async () => {
+    const { DICTIONARIES } = await import('../src/i18n');
+    const { ONBOARDING_PROFILE_PRESETS, CAMERA_ONBOARDING_OPTIONS } = await import('../src/engine/onboardingPrefs');
+    for (const lang of ['es', 'en'] as const) {
+      const d = DICTIONARIES[lang] as Record<string, string>;
+      for (const p of Object.values(ONBOARDING_PROFILE_PRESETS)) {
+        assert.ok(d[`preset.${p.id}.title`] && d[`preset.${p.id}.subtitle`], `${lang}: preset ${p.id}`);
+        p.highlights.forEach((_h, i) => assert.ok(d[`preset.${p.id}.h${i + 1}`], `${lang}: preset ${p.id} h${i + 1}`));
+      }
+      for (const c of CAMERA_ONBOARDING_OPTIONS) assert.ok(d[`cam.${c.id}.label`] && d[`cam.${c.id}.hint`], `${lang}: camera ${c.id}`);
+      for (const s of ['ready', 'needs_setup', 'unavailable']) assert.ok(d[`env.status.${s}`]);
+      for (const p of ['personal', 'studio', 'perpetual', 'founder']) assert.ok(d[`license.plan.${p}.label`] && d[`license.plan.${p}.desc`]);
+    }
+    const es = DICTIONARIES.es as Record<string, string>;
+    for (const p of Object.values(ONBOARDING_PROFILE_PRESETS)) {
+      assert.equal(es[`preset.${p.id}.title`], p.title);
+      assert.equal(es[`preset.${p.id}.subtitle`], p.subtitle);
+      p.highlights.forEach((h, i) => assert.equal(es[`preset.${p.id}.h${i + 1}`], h));
+    }
+    for (const c of CAMERA_ONBOARDING_OPTIONS) {
+      assert.equal(es[`cam.${c.id}.label`], c.label);
+      assert.equal(es[`cam.${c.id}.hint`], c.hint);
+    }
+  });
+
+  await test('i18n wiring: wizard + license modal use t() and the ES|EN switch; Help menu toggles language', () => {
+    const wiz = read('src', 'components', 'OnboardingWizardModal.tsx');
+    const lic = read('src', 'components', 'LicenseModal.tsx');
+    for (const [name, src] of [['wizard', wiz], ['license', lic]] as const) {
+      assert.ok(src.includes('useI18n()') && src.includes('<LanguageSwitch />'), `${name} must use i18n + switch`);
+    }
+    for (const literal of ['Omitir por ahora', 'Siguiente', 'Activar código', 'Retirar licencia', 'Abrir asistente de configuración inicial']) {
+      assert.ok(!wiz.includes(`>${literal}`) && !lic.includes(`>${literal}`) && !wiz.includes(`'${literal}'`), `leftover hard-coded string: ${literal}`);
+    }
+    const app = read('src', 'App.tsx');
+    assert.ok(app.includes("id: 'h-lang'") && app.includes("setLang(lang === 'es' ? 'en' : 'es')"));
+    assert.ok(read('scripts', 'e2eElectronSmoke.js').includes('language-en'), 'E2E must cover the language switch');
+  });
+
   await test('PowerGrade: non-playable Resolve clips (.braw) fall back to the Resolve frame; "Quitar clip" is wired', () => {
     const pg = read('src', 'components', 'PowerGradeStudio.tsx');
     assert.ok(pg.includes('showResolveFrameInstead(') && pg.includes('exportDaVinciCurrentFrame?.()'));

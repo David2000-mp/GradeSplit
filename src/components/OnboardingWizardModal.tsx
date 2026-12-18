@@ -21,6 +21,8 @@ import {
   type OnboardingProfileId,
 } from '../engine/onboardingPrefs';
 import type { InputColorSpaceId } from '../engine/colorSpaceEngine';
+import { useI18n, type I18nKey } from '../i18n';
+import { LanguageSwitch } from './LanguageSwitch';
 import type {
   EnvComponentStatus,
   LicenseStatusSnapshot,
@@ -43,23 +45,12 @@ const PROFILE_ORDER: OnboardingProfileId[] = [
   'full_studio',
 ];
 
-const PLAN_CARDS = [
-  { id: 'personal', label: 'Personal', desc: 'Colorista o fotógrafo independiente (1 estación).' },
-  { id: 'studio', label: 'Studio', desc: 'Productoras y salas de color multi-estación.' },
-  { id: 'perpetual', label: 'Perpetua', desc: 'Pago único sin suscripción recurrente.' },
-  { id: 'founder', label: 'Fundador', desc: 'Edición temprana perpetua con insignia Fundador.' },
-] as const;
+const PLAN_IDS = ['personal', 'studio', 'perpetual', 'founder'] as const;
 
 function StatusIcon({ status }: { status: EnvComponentStatus }) {
   if (status === 'ready') return <CheckCircle2 size={14} className="intz-env-ico ready" />;
   if (status === 'needs_setup') return <AlertTriangle size={14} className="intz-env-ico setup" />;
   return <MinusCircle size={14} className="intz-env-ico unavail" />;
-}
-
-function statusLabel(status: EnvComponentStatus): string {
-  if (status === 'ready') return 'Disponible';
-  if (status === 'needs_setup') return 'Requiere configuración';
-  return 'No disponible';
 }
 
 export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
@@ -70,6 +61,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
   onComplete,
   onSkip,
 }) => {
+  const { t } = useI18n();
+  const k = (key: string, params?: Record<string, string | number>) => t(key as I18nKey, params);
   const base = initialPrefs ?? createDefaultOnboardingPreferences('full_studio');
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [profile, setProfile] = useState<OnboardingProfileId>(base.profile);
@@ -155,12 +148,12 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
         setCodeInput('');
         setLicenseFeedback({
           kind: 'ok',
-          text: `Licencia ${res.status.planLabel} verificada con Ed25519 para ${res.status.license?.holder ?? 'tu estudio'}.`,
+          text: t('wizard.license.ok', { plan: res.status.planLabel, holder: res.status.license?.holder ?? t('wizard.license.okHolderFallback') }),
         });
       } else {
         setLicenseFeedback({
           kind: 'err',
-          text: res.error || 'Código de licencia inválido.',
+          text: res.error || t('wizard.license.invalid'),
         });
       }
     } finally {
@@ -173,7 +166,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
       className="intz-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Asistente de configuración inicial de INTENZA Color"
+      aria-label={t('wizard.aria')}
       data-testid="onboarding-wizard"
     >
       <div className="intz-wizard-card">
@@ -181,42 +174,43 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
           <div className="intz-wizard-brand">
             <span className="intz-brand-dot" />
             <div>
-              <div className="intz-wizard-kicker">INTENZA COLOR · CONFIGURACIÓN INICIAL</div>
-              <h2 className="intz-wizard-title">Adapta el estudio a tu flujo de trabajo</h2>
+              <div className="intz-wizard-kicker">{t('wizard.kicker')}</div>
+              <h2 className="intz-wizard-title">{t('wizard.title')}</h2>
             </div>
           </div>
+          <LanguageSwitch />
           <button
             type="button"
             className="intz-icon-close"
             onClick={handleSkipNow}
-            title="Omitir por ahora (Esc)"
-            aria-label="Omitir asistente"
+            title={t('wizard.skipTitle')}
+            aria-label={t('wizard.skipAria')}
           >
             <X size={16} />
           </button>
         </div>
 
-        <div className="intz-wizard-stepper" role="tablist" aria-label="Pasos de configuración">
+        <div className="intz-wizard-stepper" role="tablist" aria-label={t('wizard.stepperAria')}>
           <button
             type="button"
             className={`intz-step-pill ${step === 1 ? 'active' : step > 1 ? 'done' : ''}`}
             onClick={() => setStep(1)}
           >
-            <Compass size={13} /> 1. Perfil y Entorno
+            <Compass size={13} /> {t('wizard.step1')}
           </button>
           <button
             type="button"
             className={`intz-step-pill ${step === 2 ? 'active' : step > 2 ? 'done' : ''}`}
             onClick={() => setStep(2)}
           >
-            <Sliders size={13} /> 2. Cámara y Color
+            <Sliders size={13} /> {t('wizard.step2')}
           </button>
           <button
             type="button"
             className={`intz-step-pill ${step === 3 ? 'active' : ''}`}
             onClick={() => setStep(3)}
           >
-            <KeyRound size={13} /> 3. Licencia (Acceso Abierto)
+            <KeyRound size={13} /> {t('wizard.step3')}
           </button>
         </div>
 
@@ -224,7 +218,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
           {step === 1 && (
             <div className="intz-step-pane" data-testid="onboarding-step-1">
               <p className="intz-step-lead">
-                Elige cómo trabajas normalmente. Esto configura tu vista inicial, precisión de LUT y avisos de gamut — siempre podrás cambiarlo después.
+                {t('wizard.step1.lead')}
               </p>
 
               <div className="intz-profile-grid">
@@ -240,13 +234,13 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                       data-testid={`onboarding-profile-${id}`}
                     >
                       <div className="intz-profile-top">
-                        <strong>{preset.title}</strong>
-                        {selected && <span className="intz-badge-gold">Seleccionado</span>}
+                        <strong>{k(`preset.${id}.title`)}</strong>
+                        {selected && <span className="intz-badge-gold">{t('wizard.profile.selected')}</span>}
                       </div>
-                      <p className="intz-profile-sub">{preset.subtitle}</p>
+                      <p className="intz-profile-sub">{k(`preset.${id}.subtitle`)}</p>
                       <ul className="intz-profile-list">
-                        {preset.highlights.map((h) => (
-                          <li key={h}>{h}</li>
+                        {preset.highlights.map((_h, i) => (
+                          <li key={i}>{k(`preset.${id}.h${i + 1}`)}</li>
                         ))}
                       </ul>
                     </button>
@@ -256,7 +250,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
 
               <div className="intz-env-box" data-testid="onboarding-env-probe">
                 <div className="intz-env-header">
-                  <span>Componentes detectados en este equipo (comprobación real)</span>
+                  <span>{t('wizard.env.title')}</span>
                   <button
                     type="button"
                     className="intz-btn-ghost-sm"
@@ -264,13 +258,13 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                     disabled={probingEnv}
                   >
                     <RefreshCw size={12} className={probingEnv ? 'spin' : ''} />
-                    {probingEnv ? 'Comprobando…' : 'Volver a comprobar'}
+                    {probingEnv ? t('wizard.env.checking') : t('wizard.env.recheck')}
                   </button>
                 </div>
 
                 {!envProbe ? (
                   <div className="intz-env-loading">
-                    {probingEnv ? 'Detectando DaVinci Resolve, LibRaw, FFmpeg, OpenFX y Premiere…' : 'Sin puente de escritorio activo (modo navegador).'}
+                    {probingEnv ? t('wizard.env.detecting') : t('wizard.env.noBridge')}
                   </div>
                 ) : (
                   <div className="intz-env-list">
@@ -280,7 +274,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                         <div className="intz-env-info">
                           <div className="intz-env-row-top">
                             <strong>{item.label}</strong>
-                            <span className={`intz-env-tag ${item.status}`}>{statusLabel(item.status)}</span>
+                            <span className={`intz-env-tag ${item.status}`}>{k(`env.status.${item.status}`)}</span>
                           </div>
                           <div className="intz-env-detail">{item.detail}</div>
                         </div>
@@ -295,12 +289,12 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
           {step === 2 && (
             <div className="intz-step-pane" data-testid="onboarding-step-2">
               <p className="intz-step-lead">
-                Define el punto de partida para tus proyectos nuevos. Si un clip trae metadatos de cámara en su nombre, la detección automática siempre tendrá prioridad.
+                {t('wizard.step2.lead')}
               </p>
 
               <div className="intz-field-group">
                 <label className="intz-field-label" htmlFor="intz-default-camera">
-                  Cámara / espacio de color habitual
+                  {t('wizard.camera.label')}
                 </label>
                 <select
                   id="intz-default-camera"
@@ -311,14 +305,14 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                 >
                   {CAMERA_ONBOARDING_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.label} — {opt.hint}
+                      {k(`cam.${opt.id}.label`)} — {k(`cam.${opt.id}.hint`)}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div className="intz-field-group">
-                <span className="intz-field-label">Precisión de LUT 3D por defecto (.cube)</span>
+                <span className="intz-field-label">{t('wizard.lut.label')}</span>
                 <div className="intz-seg-row">
                   <button
                     type="button"
@@ -326,8 +320,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                     onClick={() => setDefaultLutSize(33)}
                     data-testid="onboarding-lut-33"
                   >
-                    <strong>33³ Rápida</strong>
-                    <span>Menor tamaño · ideal para Premiere y lotes rápidos</span>
+                    <strong>{t('wizard.lut33.title')}</strong>
+                    <span>{t('wizard.lut33.desc')}</span>
                   </button>
                   <button
                     type="button"
@@ -335,8 +329,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                     onClick={() => setDefaultLutSize(65)}
                     data-testid="onboarding-lut-65"
                   >
-                    <strong>65³ Máxima Precisión</strong>
-                    <span>2.4× menos error en sombras Log · ideal para Resolve</span>
+                    <strong>{t('wizard.lut65.title')}</strong>
+                    <span>{t('wizard.lut65.desc')}</span>
                   </button>
                 </div>
               </div>
@@ -350,8 +344,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                     data-testid="onboarding-wide-gamut"
                   />
                   <div>
-                    <strong>Normalizar referencias Wide-Gamut (Display P3 / Adobe RGB → Rec.709 D65)</strong>
-                    <p>Evita sobresaturación sistemática al importar capturas de iPhone, MacBook o cámaras en Adobe RGB.</p>
+                    <strong>{t('wizard.gamut.title')}</strong>
+                    <p>{t('wizard.gamut.desc')}</p>
                   </div>
                 </label>
 
@@ -362,8 +356,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                     onChange={(e) => setSkipSplash(e.target.checked)}
                   />
                   <div>
-                    <strong>Omitir intro animada al arrancar</strong>
-                    <p>Abre directo en el espacio de trabajo (siempre puedes reproducirla desde Ayuda).</p>
+                    <strong>{t('wizard.splash.title')}</strong>
+                    <p>{t('wizard.splash.desc')}</p>
                   </div>
                 </label>
               </div>
@@ -375,10 +369,8 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
               <div className="intz-open-access-banner">
                 <Sparkles size={18} className="intz-gold-ico" />
                 <div>
-                  <strong>Modalidad Acceso Abierto — Todas las funciones desbloqueadas</strong>
-                  <p>
-                    Actualmente INTENZA Color opera sin restricciones ni bloqueos. Si cuentas con un código firmado Ed25519 (Personal, Studio, Perpetua o Fundador), puedes activarlo ahora de forma 100% offline, o continuar libremente sin código.
-                  </p>
+                  <strong>{t('wizard.openAccess.title')}</strong>
+                  <p>{t('wizard.openAccess.desc')}</p>
                 </div>
               </div>
 
@@ -386,26 +378,26 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                 <div className="intz-license-active-card" data-testid="onboarding-license-active">
                   <div className="intz-license-active-top">
                     <span className="intz-badge-verified">
-                      <ShieldCheck size={13} /> Ed25519 Verificada · {licenseStatus.planLabel}
+                      <ShieldCheck size={13} /> {t('wizard.license.verified', { plan: licenseStatus.planLabel })}
                     </span>
                     <button
                       type="button"
                       className="intz-btn-ghost-sm"
                       onClick={() => void onDeactivateLicense()}
                     >
-                      Desactivar licencia
+                      {t('wizard.license.deactivate')}
                     </button>
                   </div>
                   <div className="intz-license-meta">
-                    <div><span>Titular:</span> <strong>{licenseStatus.license.holder}</strong></div>
-                    <div><span>ID:</span> <code>{licenseStatus.license.id}</code></div>
-                    <div><span>Vigencia:</span> <strong>{licenseStatus.license.expiresAt ? licenseStatus.license.expiresAt.slice(0, 10) : 'Perpetua'}</strong></div>
+                    <div><span>{t('license.holder')}</span> <strong>{licenseStatus.license.holder}</strong></div>
+                    <div><span>{t('license.id')}</span> <code>{licenseStatus.license.id}</code></div>
+                    <div><span>{t('license.validity')}</span> <strong>{licenseStatus.license.expiresAt ? licenseStatus.license.expiresAt.slice(0, 10) : t('license.perpetual')}</strong></div>
                   </div>
                 </div>
               ) : (
                 <div className="intz-field-group">
                   <label className="intz-field-label" htmlFor="intz-wizard-license-input">
-                    Código de licencia (opcional)
+                    {t('wizard.license.optional')}
                   </label>
                   <div className="intz-license-input-row">
                     <input
@@ -425,7 +417,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                       disabled={activating || !codeInput.trim()}
                       data-testid="onboarding-license-activate-btn"
                     >
-                      {activating ? 'Verificando…' : 'Activar código'}
+                      {activating ? t('wizard.license.verifying') : t('wizard.license.activate')}
                     </button>
                   </div>
                   {licenseFeedback && (
@@ -437,10 +429,10 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
               )}
 
               <div className="intz-plan-grid">
-                {PLAN_CARDS.map((p) => (
-                  <div key={p.id} className="intz-plan-mini">
-                    <strong>{p.label}</strong>
-                    <span>{p.desc}</span>
+                {PLAN_IDS.map((id) => (
+                  <div key={id} className="intz-plan-mini">
+                    <strong>{k(`license.plan.${id}.label`)}</strong>
+                    <span>{k(`license.plan.${id}.desc`)}</span>
                   </div>
                 ))}
               </div>
@@ -455,7 +447,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
             onClick={handleSkipNow}
             data-testid="onboarding-skip-btn"
           >
-            Omitir por ahora
+            {t('wizard.footer.skip')}
           </button>
 
           <div className="intz-wizard-nav">
@@ -465,7 +457,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                 className="intz-btn-secondary"
                 onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
               >
-                <ChevronLeft size={14} /> Anterior
+                <ChevronLeft size={14} /> {t('wizard.footer.prev')}
               </button>
             )}
             {step < 3 ? (
@@ -475,7 +467,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                 onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
                 data-testid="onboarding-next-btn"
               >
-                Siguiente <ChevronRight size={14} />
+                {t('wizard.footer.next')} <ChevronRight size={14} />
               </button>
             ) : (
               <button
@@ -484,7 +476,7 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                 onClick={handleFinish}
                 data-testid="onboarding-finish-btn"
               >
-                {licenseStatus?.active ? 'Guardar y comenzar' : 'Continuar en Acceso Abierto'}
+                {licenseStatus?.active ? t('wizard.footer.save') : t('wizard.footer.continueOpen')}
               </button>
             )}
           </div>

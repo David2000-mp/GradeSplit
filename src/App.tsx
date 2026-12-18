@@ -94,6 +94,7 @@ import {
   isSplashDisabled,
   setSplashDisabled,
 } from './components/IntenzaBrandOverlays';
+import { useI18n } from './i18n';
 import { OnboardingWizardModal } from './components/OnboardingWizardModal';
 import { LicenseModal } from './components/LicenseModal';
 import {
@@ -188,6 +189,7 @@ interface ToastState {
 }
 
 export default function App() {
+  const { lang, t, setLang } = useI18n();
   const [refStill, setRefStill] = useState<LoadedStill | null>(null);
   const [finalStill, setFinalStill] = useState<LoadedStill | null>(null);
   const [gallery, setGallery] = useState<LoadedStill[]>([]);
@@ -2772,30 +2774,34 @@ export default function App() {
       },
       {
         id: 'help',
-        label: 'Ayuda',
+        label: t('help.menu'),
         items: [
           {
             id: 'h-onboarding',
-            label: 'Asistente de configuración inicial…',
+            label: t('help.setupWizard'),
             onSelect: () => setShowOnboardingModal(true),
           },
           {
             id: 'h-license',
-            label: 'Licencia y activación…',
-            badge: licenseStatus?.active ? licenseStatus.planLabel : 'Abierto',
+            label: t('help.license'),
+            badge: licenseStatus?.active ? licenseStatus.planLabel : t('help.licenseOpenBadge'),
             onSelect: () => setShowLicenseModal(true),
           },
           { type: 'separator', id: 'sep-h0' },
-          { id: 'h-shortcuts', label: 'Atajos de teclado…', shortcut: '?', onSelect: () => setShowShortcutsModal(true) },
-          { id: 'h-demo', label: 'Cargar imágenes de demostración', onSelect: () => handleLoadDemo() },
-          { id: 'h-splash', label: 'Reproducir intro animada INTENZA', onSelect: () => setShowSplash(true) },
-          { id: 'h-diag', label: 'Exportar Diagnóstico de Soporte (.json)', onSelect: () => void handleExportSupportDiagnostics() },
+          { id: 'h-shortcuts', label: t('help.shortcuts'), shortcut: '?', onSelect: () => setShowShortcutsModal(true) },
+          { id: 'h-demo', label: t('help.demo'), onSelect: () => handleLoadDemo() },
+          { id: 'h-splash', label: t('help.splash'), onSelect: () => setShowSplash(true) },
+          { id: 'h-diag', label: t('help.diag'), onSelect: () => void handleExportSupportDiagnostics() },
           { type: 'separator', id: 'sep-h1' },
-          { id: 'h-update', label: `Buscar actualizaciones (v${appVersion})…`, onSelect: () => void handleCheckUpdatesClick() },
+          { id: 'h-lang', label: t('help.language'), onSelect: () => setLang(lang === 'es' ? 'en' : 'es') },
+          { id: 'h-update', label: t('help.update', { version: appVersion }), onSelect: () => void handleCheckUpdatesClick() },
         ],
       },
     ],
     [
+      lang,
+      t,
+      setLang,
       appVersion,
       batchCanRedo,
       batchCanUndo,
