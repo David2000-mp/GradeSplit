@@ -389,6 +389,33 @@ async function main() {
     assert.equal(empty.pctBelowJnd2After, null);
   });
 
+  await test('Batch Closed-Loop: the "Antes" is frozen at apply time and survives changes to the reference set', async () => {
+    const { buildBatchClosedLoopReport, snapshotBatchBefore } = await import('../src/engine/batchClosedLoop');
+    const items = clips.map((c) => matchBatchClip(refs, c));
+    const snap = snapshotBatchBefore(items);
+    // the reference set grows AFTER the apply: the live pairing may change, the frozen "Antes" must not
+    const moreRefs = [...refs, fakeStill('r4', 51, 0.7, 60), fakeStill('r5', 63, 1.3, 20)];
+    const livePairing = clips.map((c) => matchBatchClip(moreRefs, c));
+    const after = new Map<string, LoadedStill>(livePairing.map((it, i) => [it.clip.id, items[i].bestRef]));
+    const frozen = buildBatchClosedLoopReport({ items: livePairing, afterByClipId: after, beforeSnapshot: snap, refs: moreRefs });
+    items.forEach((it, i) => {
+      assert.equal(frozen.rows[i].beforeDeltaE2000, snap[it.clip.id].beforeDeltaE2000, 'Antes must equal the snapshot');
+      assert.equal(frozen.rows[i].refName, it.bestRef.name, 'measured against the reference paired at apply time');
+      assert.equal(frozen.rows[i].afterDeltaE2000, 0, 'after = the frozen reference itself → ΔE 0 (not re-paired)');
+      assert.equal(frozen.rows[i].frozen, true);
+    });
+    assert.equal(frozen.frozenCount, items.length);
+    // reference removed after the apply → unmeasured, never silently re-paired
+    const gone = buildBatchClosedLoopReport({ items: livePairing, afterByClipId: after, beforeSnapshot: snap, refs: [] });
+    assert.ok(gone.rows.every((r) => r.status === 'unmeasured' && r.frozen));
+    // no snapshot → live values, flagged as not frozen
+    const live = buildBatchClosedLoopReport({ items, afterByClipId: after });
+    assert.ok(live.rows.every((r) => !r.frozen) && live.frozenCount === 0);
+    // wiring: snapshot taken when a NEW run starts, cleared on a new timeline read
+    const hook = read('src', 'hooks', 'useTimelineIntelligence.ts');
+    assert.ok(hook.includes('setBeforeSnapshot(snapshotBatchBefore(batchSummary.items))') && hook.includes('setBeforeSnapshot(null)'));
+  });
+
   await test('Batch Closed-Loop: HTML + TXT reports carry the Antes→Después column; wiring is read-only on Resolve', async () => {
     const { buildTimelineClientReportHtml } = await import('../src/engine/reportExporter');
     const { buildBatchReportText, summarizeBatch } = await import('../src/engine/batchMatcher');
