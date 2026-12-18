@@ -408,6 +408,10 @@ async function main() {
     // reference removed after the apply → unmeasured, never silently re-paired
     const gone = buildBatchClosedLoopReport({ items: livePairing, afterByClipId: after, beforeSnapshot: snap, refs: [] });
     assert.ok(gone.rows.every((r) => r.status === 'unmeasured' && r.frozen));
+    // the SAME file re-added gets a new id: it is still the frozen reference (matched by name + size)
+    const readded = refs.map((r) => ({ ...r, id: `${r.id}-again` }));
+    const again = buildBatchClosedLoopReport({ items: livePairing, afterByClipId: after, beforeSnapshot: snap, refs: readded });
+    assert.ok(again.rows.every((r) => r.status !== 'unmeasured' && r.afterDeltaE2000 === 0), 're-added reference must still be found');
     // no snapshot → live values, flagged as not frozen
     const live = buildBatchClosedLoopReport({ items, afterByClipId: after });
     assert.ok(live.rows.every((r) => !r.frozen) && live.frozenCount === 0);

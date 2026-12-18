@@ -18,9 +18,13 @@ export type BatchClosedLoopStatus = 'improved' | 'regressed' | 'unchanged' | 'un
 export interface BatchBeforeSnapshotEntry {
   refId: string;
   refName: string;
+  /** same key the app uses to dedupe references (name + size): re-adding the same file gives it a new id */
+  refKey: string;
   beforeDeltaE2000: number;
 }
 export type BatchBeforeSnapshot = Record<string, BatchBeforeSnapshotEntry>;
+
+const refKeyOf = (s: LoadedStill) => `${s.name}:${s.width}x${s.height}`;
 
 /** Freeze today's pairing + ΔE2000 for every clip (call right before applying the grade). */
 export function snapshotBatchBefore(items: BatchClipMatch[]): BatchBeforeSnapshot {
@@ -30,6 +34,7 @@ export function snapshotBatchBefore(items: BatchClipMatch[]): BatchBeforeSnapsho
     out[it.clip.id] = {
       refId: it.bestRef.id,
       refName: it.bestRef.name,
+      refKey: refKeyOf(it.bestRef),
       beforeDeltaE2000: round2(sci ? sci.chromaticDifference.meanDeltaE2000 : it.bestReport.meanDeltaE),
     };
   }
@@ -84,7 +89,7 @@ export function buildBatchClosedLoopReport(params: {
     const sci = it.bestReport.scientificMetrics;
     const before = snap ? snap.beforeDeltaE2000 : round2(sci ? sci.chromaticDifference.meanDeltaE2000 : it.bestReport.meanDeltaE);
     // frozen: measure against the SAME reference as the "Antes"; if it was removed since, the clip is unmeasured, never re-paired
-    const ref = snap ? refs.find((r) => r.id === snap.refId) : it.bestRef;
+    const ref = snap ? (refs.find((r) => r.id === snap.refId) ?? refs.find((r) => refKeyOf(r) === snap.refKey)) : it.bestRef;
     const base = { clipId: it.clip.id, clipName: it.clip.name, refName: snap ? snap.refName : it.bestRef.name, beforeDeltaE2000: before, frozen: Boolean(snap) };
     const afterStill = excludedClipIds[it.clip.id] ? undefined : afterByClipId.get(it.clip.id);
     if (!afterStill || !ref) return { ...base, afterDeltaE2000: null, improvement: null, status: 'unmeasured' };
