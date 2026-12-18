@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { rankReferencesForClip } from './engine/referenceMatcher';
+import { extractStillSceneProfiles, rankReferencesForClip } from './engine/referenceMatcher';
+import { runBatchMatchAsync, terminateBatchMatchWorker } from './engine/workers/batchMatchAsync';
 import { useSceneProfilesReady } from './components/useSceneProfilesReady';
 import { usePrintFilmLut } from './components/usePrintFilmLut';
 import { VisorLightMatchBox } from './components/VisorLightMatchBox';
@@ -136,7 +137,6 @@ import {
   BatchClipMatch,
   buildBatchReportText,
   generateProjectMasterCubeLut,
-  matchBatchClip,
   summarizeBatch,
   BatchMatchSummary,
 } from './engine/batchMatcher';
@@ -465,36 +465,43 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    const items: BatchClipMatch[] = [];
-    // phase 1: colour stats of every still in ~12 ms slices (the first clip used to pay for all refs: 1.3 s)
+    // phase 1 (main thread, DOM-bound): colour stats + scene profiles of every still in ~12 ms slices
     const toWarm = [...effectiveBatchRefs, ...batchClips];
     let w = 0;
-    let i = 0;
     let t = 0;
     setBatchProgress(0);
     const step = () => {
       if (cancelled) return;
       if (w < toWarm.length) {
         const t0 = performance.now();
-        while (w < toWarm.length && performance.now() - t0 < 12) warmImageStats(toWarm[w++]);
-        setBatchProgress((0.5 * w) / toWarm.length);
+        while (w < toWarm.length && performance.now() - t0 < 12) {
+          warmImageStats(toWarm[w]);
+          extractStillSceneProfiles(toWarm[w]);
+          w++;
+        }
+        setBatchProgress((0.4 * w) / toWarm.length);
         t = window.setTimeout(step, 0);
         return;
       }
-      items.push(matchBatchClip(effectiveBatchRefs, batchClips[i++]));
-      setBatchProgress(0.5 + (0.5 * i) / batchClips.length);
-      if (i < batchClips.length) {
-        t = window.setTimeout(step, 0);
-      } else {
-        setBatchSummary(summarizeBatch(items));
-        setBatchProgress(null);
-        batchKeyRef.current = key;
-      }
+      // phase 2: pairing maths in the dedicated Web Worker (UI thread stays free)
+      runBatchMatchAsync(effectiveBatchRefs, batchClips, (f) => {
+        if (!cancelled) setBatchProgress(0.4 + 0.6 * f);
+      })
+        .then((items) => {
+          if (cancelled) return;
+          setBatchSummary(summarizeBatch(items));
+          setBatchProgress(null);
+          batchKeyRef.current = key;
+        })
+        .catch(() => {
+          if (!cancelled) setBatchProgress(null);
+        });
     };
     t = window.setTimeout(step, 0);
     return () => {
       cancelled = true;
       clearTimeout(t);
+      terminateBatchMatchWorker();
       setBatchProgress(null);
     };
   }, [workspaceView, effectiveBatchRefs, batchClips]);

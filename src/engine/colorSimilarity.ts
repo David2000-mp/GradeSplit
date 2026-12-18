@@ -115,7 +115,7 @@ interface HueBucketStats {
   sumL: number;
 }
 
-interface ImageStats {
+export interface ImageStats {
   meanL: number;
   stdL: number;
   p2L: number;
@@ -596,13 +596,21 @@ export function warmImageStats(still: LoadedStill): void {
   extractImageStats(still);
 }
 
+/** Cached colour stats of a whole still (DOM canvas readback: main thread only). */
+export function getImageStats(still: LoadedStill): ImageStats {
+  return extractImageStats(still);
+}
+
 export function computeColorSimilarity(
   refStill: LoadedStill,
   finalStill: LoadedStill,
   roi?: NormalizedROI | null
 ): ColorSimilarityReport {
-  const refStats = extractImageStats(refStill, roi);
-  const finStats = extractImageStats(finalStill, roi);
+  return computeColorSimilarityFromStats(extractImageStats(refStill, roi), extractImageStats(finalStill, roi));
+}
+
+/** Pure maths over pre-extracted stats (no DOM): safe to run inside a Web Worker. */
+export function computeColorSimilarityFromStats(refStats: ImageStats, finStats: ImageStats): ColorSimilarityReport {
 
   // 0. Automatic scene-context detection: Same Shot vs Different Shots
   const corr = computeGridCorrelation(refStats.lumaGrid, finStats.lumaGrid);

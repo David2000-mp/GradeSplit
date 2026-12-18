@@ -70,6 +70,7 @@ jobs:
       - run: npm run test:v43
       - run: npm run test:v44
       - run: npm run test:v45
+      - run: npm run test:v46
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build

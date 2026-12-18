@@ -1,6 +1,11 @@
 import { LoadedStill } from '../types';
-import { ColorSimilarityReport, computeColorSimilarity } from './colorSimilarity';
-import { rankReferencesForClip } from './referenceMatcher';
+import {
+  ColorSimilarityReport,
+  ImageStats,
+  computeColorSimilarityFromStats,
+  getImageStats,
+} from './colorSimilarity';
+import { SceneProfiles, computeReferenceAffinityFromProfiles, extractStillSceneProfiles } from './referenceMatcher';
 import { compileMatchLut3D, LutMatchSettings, serializeLut3DToCube } from './lutGenerator';
 
 export interface BatchClipMatch {
@@ -26,21 +31,66 @@ export interface BatchMatchSummary {
  * Automatically evaluates every clip against every client reference
  * and pairs each clip with its closest matching client reference.
  */
-/** Pairs one clip with its closest client reference (one unit of work, so callers can chunk). */
-export function matchBatchClip(clientRefs: LoadedStill[], clip: LoadedStill): BatchClipMatch {
-  // Pair by light and scene (same criterion as the Visor selector), not by whichever look the clip already
-  // resembles: a flat or wrongly graded clip must still get the reference shot in the same conditions.
-  const top = rankReferencesForClip(clip, clientRefs, 1).matches[0];
-  const bestRef = top?.still ?? clientRefs[0];
+/** Everything the pairing maths needs from one still, with no DOM handles (structured-cloneable). */
+export interface BatchStillStats {
+  id: string;
+  name: string;
+  stats: ImageStats;
+  profiles: SceneProfiles;
+}
+
+export interface BatchMatchCore {
+  bestRefId: string;
+  bestReport: ColorSimilarityReport;
+  avgAllRefs: number;
+  allRefScores: Array<{ refId: string; refName: string; score: number }>;
+  affinityPct: number;
+}
+
+/** Main-thread step: read pixels once (cached per still). */
+export function toBatchStillStats(still: LoadedStill): BatchStillStats {
+  return { id: still.id, name: still.name, stats: getImageStats(still), profiles: extractStillSceneProfiles(still) };
+}
+
+/**
+ * Pure pairing core, shared by the main-thread path and `batchMatch.worker.ts` (single source of truth).
+ * Pairs by light and scene (same criterion as the Visor selector), not by whichever look the clip already
+ * resembles: a flat or wrongly graded clip must still get the reference shot in the same conditions.
+ */
+export function matchBatchClipFromStats(refs: BatchStillStats[], clip: BatchStillStats): BatchMatchCore {
+  let top: { ref: BatchStillStats; affinityPct: number } | undefined;
+  for (const ref of refs) {
+    if (ref.id === clip.id) continue;
+    const affinityPct = computeReferenceAffinityFromProfiles(clip.profiles, ref.profiles).affinityPct;
+    if (!top || affinityPct > top.affinityPct) top = { ref, affinityPct }; // strict > keeps stable-sort tie order
+  }
+  const bestRef = top?.ref ?? refs[0];
   let bestReport: ColorSimilarityReport | null = null;
   const allRefScores: Array<{ refId: string; refName: string; score: number }> = [];
-  for (const ref of clientRefs) {
-    const rep = computeColorSimilarity(ref, clip);
+  for (const ref of refs) {
+    const rep = computeColorSimilarityFromStats(ref.stats, clip.stats);
     allRefScores.push({ refId: ref.id, refName: ref.name, score: rep.overall });
     if (ref.id === bestRef.id) bestReport = rep;
   }
-  const avgAllRefs = Math.round(allRefScores.reduce((acc, s) => acc + s.score, 0) / allRefScores.length);
-  return { clip, bestRef, bestReport: bestReport ?? computeColorSimilarity(bestRef, clip), avgAllRefs, allRefScores, affinityPct: top?.affinityPct ?? 0 };
+  const avgAllRefs = Math.round(allRefScores.reduce((acc, x) => acc + x.score, 0) / allRefScores.length);
+  return {
+    bestRefId: bestRef.id,
+    bestReport: bestReport ?? computeColorSimilarityFromStats(bestRef.stats, clip.stats),
+    avgAllRefs,
+    allRefScores,
+    affinityPct: top?.affinityPct ?? 0,
+  };
+}
+
+/** Pairs one clip with its closest client reference (one unit of work, so callers can chunk). */
+export function matchBatchClip(clientRefs: LoadedStill[], clip: LoadedStill): BatchClipMatch {
+  return attachBatchMatch(clientRefs, clip, matchBatchClipFromStats(clientRefs.map(toBatchStillStats), toBatchStillStats(clip)));
+}
+
+/** Re-attaches the DOM-bound stills to a (possibly worker-produced) core result. */
+export function attachBatchMatch(clientRefs: LoadedStill[], clip: LoadedStill, core: BatchMatchCore): BatchClipMatch {
+  const bestRef = clientRefs.find((r) => r.id === core.bestRefId) ?? clientRefs[0];
+  return { clip, bestRef, bestReport: core.bestReport, avgAllRefs: core.avgAllRefs, allRefScores: core.allRefScores, affinityPct: core.affinityPct };
 }
 
 const CAMERA_BRANDS: Array<[string, RegExp]> = [
