@@ -51,6 +51,7 @@
     "test:v43": "esbuild scripts/testCommercialV43.ts --bundle --platform=node --outfile=scripts/testCommercialV43.cjs && node scripts/testCommercialV43.cjs",
     "test:v44": "esbuild scripts/testCommercialV44.ts --bundle --platform=node --outfile=scripts/testCommercialV44.cjs && node scripts/testCommercialV44.cjs",
     "test:v45": "esbuild scripts/testCommercialV45.ts --bundle --platform=node --outfile=scripts/testCommercialV45.cjs && node scripts/testCommercialV45.cjs",
+    "test:v46": "esbuild scripts/testCommercialV46.ts --bundle --platform=node --outfile=scripts/testCommercialV46.cjs && node scripts/testCommercialV46.cjs",
     "test:e2e": "node scripts/e2eElectronSmoke.js",
     "license:keygen": "node scripts/generateLicense.mjs keygen",
     "license:sign": "node scripts/generateLicense.mjs sign",

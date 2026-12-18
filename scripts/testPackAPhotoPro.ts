@@ -556,7 +556,7 @@ test('Fase A5: WebGL2 RGBA16F separable blur FBOs & PowerGrade LUT CSS clipping 
   assert.ok(webglSrc.includes('mapOutputUvToSource'), 'Missing GPU non-destructive crop/straighten/rotate mapping');
   assert.ok(webglSrc.includes('supportsGpu16BitExport'), 'Missing GPU 16-bit export capability evaluator');
 
-  const cssSrc = fs.readFileSync(path.join(rootDir, 'src', 'styles.css'), 'utf-8');
+  const cssSrc = ['powergrade', 'photostudio', 'layout', 'batch', 'video'].map((n) => fs.readFileSync(path.join(rootDir, 'src', 'styles', n + '.css'), 'utf-8')).join('\n');
   assert.ok(
     cssSrc.includes('grid-template-columns: repeat(2, minmax(0, 1fr))'),
     'PowerGrade .pg-lut-grid minmax(0, 1fr) clipping fix missing'

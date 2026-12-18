@@ -157,8 +157,10 @@ function runTests() {
         kpA.privateKey
       );
 
-      // Tamper 1 character in signature
-      const badSig = validCode.slice(0, -1) + (validCode.endsWith('A') ? 'B' : 'A');
+      // Tamper 1 character in the middle of the signature (the final base64url char of a 64-byte signature
+      // carries unused padding bits, so flipping it decodes to identical bytes and made this test flaky)
+      const at = validCode.length - 10;
+      const badSig = validCode.slice(0, at) + (validCode[at] === 'A' ? 'B' : 'A') + validCode.slice(at + 1);
       assert.equal(verifyLicenseCode(badSig, { publicKeyPem: kpA.publicKey }).valid, false, 'Tampered sig must fail');
 
       // Tamper payload (swap plan code in payload while reusing original sig)

@@ -107,7 +107,7 @@ console.log('\n=== INTENZA Color v4.0.0 — Pro Grading, Multi-Clip, Premiere v2
 // 4. Static integration checks across video, Premiere CEP v2, and Photo Studio
 {
   const root = path.resolve(__dirname, '..');
-  const mainTs = fs.readFileSync(path.join(root, 'electron', 'main.ts'), 'utf-8');
+  const mainTs = ['main.ts', 'ipc/premiereCepIpc.ts', 'ipc/videoFfmpegIpc.ts', 'ipc/lutScannerIpc.ts'].map((n) => fs.readFileSync(path.join(root, 'electron', n), 'utf-8')).join('\n'); // main + extracted IPC modules
   const hostJsx = fs.readFileSync(path.join(root, 'premiere-cep', 'com.intenza.color.bridge', 'jsx', 'host.jsx'), 'utf-8');
   const pgTs = fs.readFileSync(path.join(root, 'src', 'components', 'PowerGradeStudio.tsx'), 'utf-8');
   const appTs = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf-8');
