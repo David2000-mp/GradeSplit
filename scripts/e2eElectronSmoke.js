@@ -60,6 +60,22 @@ ipcMain.handle('session:readAutosave', async () => ({ ok: true, json: null, save
 ipcMain.handle('session:writeAutosave', async () => ({ ok: true }));
 ipcMain.handle('session:clearAutosave', async () => ({ ok: true }));
 ipcMain.handle('app:getMigrationStatus', async () => ({ ok: true, migratedFromLegacy: false, copiedItems: [] }));
+ipcMain.handle('raw:info', async () => ({ ok: true, available: true, librawVersion: '0.21.5-E2E', supportedCameras: 1181 }));
+ipcMain.handle('davinci:bridgeHistory', async () => []);
+ipcMain.handle('lut:scanLibrary', async () => ({
+  uniqueCount: 3,
+  scannedDirs: ['E2E_LUTS'],
+  packs: [
+    { name: 'Film 16mm', category: 'film', count: 1 },
+    { name: 'Blackmagic Design', category: 'film', count: 1 },
+    { name: 'Cine Looks', category: 'creative', count: 1 },
+  ],
+  items: [
+    { id: 'e2e-lut-1', name: 'Film 16mm - 1', pack: 'Film 16mm', category: 'film', spaceTag: 'Universal', relPath: 'Film 16mm/Film 16mm - 1.cube', filePath: 'Film 16mm - 1.cube', size: 1024 },
+    { id: 'e2e-lut-2', name: 'Blackmagic Broadcast Film to Rec2020 HLG v4', pack: 'Blackmagic Design', category: 'film', spaceTag: 'Universal', relPath: 'Blackmagic/Blackmagic Broadcast Film to Rec2020 HLG v4.cube', filePath: 'Blackmagic.cube', size: 1024 },
+    { id: 'e2e-lut-3', name: 'Kodak 2383 Rec709 Warm', pack: 'Cine Looks', category: 'creative', spaceTag: 'Rec.709', relPath: 'Cine Looks/Kodak 2383 Rec709 Warm.cube', filePath: 'Kodak.cube', size: 1024 },
+  ],
+}));
 ipcMain.handle('dialog:saveBinary', async (_e, opts) => {
   if (opts && opts.bytes) {
     capturedReportHtml = Buffer.from(opts.bytes).toString('utf8');
@@ -166,7 +182,47 @@ app.whenReady().then(async () => {
     app.exit(1);
   }
 
-  // Step 4: 50-clip switch / canvas stress benchmark + RAM stability check
+  // Step 4: Navigate Lote, PowerGrade Studio (verify compatible LUT filter) & Photo Studio with 0 errors
+  const workspaceChecks = await win.webContents.executeJavaScript(\`
+    (async () => {
+      const clickTab = async (re) => {
+        const btn = Array.from(document.querySelectorAll('header button, nav button')).find((b) => re.test((b.textContent || '').trim()));
+        if (!btn) return false;
+        btn.click();
+        await new Promise((r) => setTimeout(r, 450));
+        return true;
+      };
+      const openedBatch = await clickTab(/^Lote$/i);
+      const batchText = document.body.innerText || '';
+      const batchOk = openedBatch && /Referencias del Cliente/i.test(batchText);
+
+      const openedPg = await clickTab(/^PowerGrade|Color Studio|PowerGrade Studio/i);
+      // Click "LUTs PC" source mode inside PowerGrade Studio to inspect sidebar filtering
+      const lutsPcBtn = Array.from(document.querySelectorAll('button')).find((b) => /^LUTs PC$/i.test((b.textContent || '').trim()));
+      if (lutsPcBtn) {
+        lutsPcBtn.click();
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      const pgText = document.body.innerText || '';
+      const hasCompatibleLut = pgText.includes('Film 16mm - 1') || pgText.includes('LUTs compatibles');
+      const leakedIncompatibleLut = pgText.includes('Blackmagic Broadcast Film to Rec2020 HLG v4');
+
+      const openedPhoto = await clickTab(/^Foto|Photo/i);
+      await new Promise((r) => setTimeout(r, 350));
+      const photoOk = openedPhoto && (document.body.innerText || '').length > 20;
+
+      // Return to Visor for RAM benchmark
+      await clickTab(/^Visor$/i);
+      return { batchOk, openedPg, hasCompatibleLut, leakedIncompatibleLut, photoOk };
+    })()
+  \`);
+
+  if (!workspaceChecks.batchOk || !workspaceChecks.openedPg || workspaceChecks.leakedIncompatibleLut || !workspaceChecks.photoOk) {
+    console.error('E2E_FAIL: Multi-workspace navigation or LUT filter check failed:', JSON.stringify(workspaceChecks));
+    app.exit(1);
+  }
+
+  // Step 5: 50-clip switch / canvas stress benchmark + RAM stability check
   const memBefore = process.memoryUsage().rss;
   const bench = await win.webContents.executeJavaScript(\`
     (async () => {
@@ -217,6 +273,7 @@ app.whenReady().then(async () => {
     consoleErrors: consoleErrors.length,
     demoLoaded,
     heatmapResult,
+    workspaceChecks,
     reportBytes: capturedReportHtml.length,
     bench,
     rssDeltaMb,
@@ -257,9 +314,12 @@ child.on('exit', (code) => {
     console.log(`  [PASS] Switched QC view to Mapa ΔE2000 heatmap — ok=${data.heatmapResult.ok}`);
     console.log(`  [PASS] Client Report HTML generated — ${data.reportBytes} bytes`);
     console.log(
+      `  [PASS] Multi-workspace E2E (Lote + PowerGrade LUT filter + Photo) — leakedIncompatibleLut=${data.workspaceChecks.leakedIncompatibleLut}`
+    );
+    console.log(
       `  [PASS] 50-clip switch benchmark — ${data.bench.cycles} cycles in ${data.bench.elapsedMs}ms (${data.bench.avgCycleMs} ms/switch), JS heap Δ=${data.bench.heapDeltaMb} MB (end=${data.bench.endHeapMb} MB), RSS Δ=${data.rssDeltaMb} MB`
     );
-    console.log('\nALL ELECTRON E2E & RAM BENCHMARK CHECKS PASSED: 5/5');
+    console.log('\nALL ELECTRON E2E & RAM BENCHMARK CHECKS PASSED: 6/6');
     process.exit(0);
   } else {
     console.error('[E2E] Failed with code:', code);

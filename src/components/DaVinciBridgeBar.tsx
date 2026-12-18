@@ -35,6 +35,15 @@ interface DaVinciBridgeBarProps {
   onRestorePrevious: () => void;
   onSwitchVersion?: (versionName: string) => void;
   onCaptureTemplate: () => void;
+  isVerifyingClosedLoop?: boolean;
+  closedLoopSummary?: {
+    beforeDe: number;
+    afterDe: number;
+    improved: boolean;
+    verdict: string;
+    resolveVersion?: string | null;
+  } | null;
+  onVerifyClosedLoop?: () => void;
 }
 
 export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
@@ -52,6 +61,9 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
   onRestorePrevious,
   onSwitchVersion,
   onCaptureTemplate,
+  isVerifyingClosedLoop = false,
+  closedLoopSummary = null,
+  onVerifyClosedLoop,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -233,6 +245,18 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
             </button>
           )}
 
+          {connected && onVerifyClosedLoop && (
+            <button
+              className="btn btn-sm dvr-sec-btn"
+              onClick={onVerifyClosedLoop}
+              disabled={isSending || isVerifyingClosedLoop}
+              title="Re-captura el fotograma real renderizado en DaVinci Resolve y mide ΔE2000 Antes vs. Después (Closed-Loop Verify)"
+            >
+              <Sparkles size={11} style={{ color: '#FFC400' }} />
+              {isVerifyingClosedLoop ? 'Verificando…' : 'Verificar ΔE₀₀'}
+            </button>
+          )}
+
           <div className="dvr-split-btn">
             <button
               className="btn btn-primary btn-sm dvr-send-main"
@@ -257,6 +281,22 @@ export const DaVinciBridgeBar: React.FC<DaVinciBridgeBarProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Closed-Loop Resolve Verify Inline Result Strip */}
+      {closedLoopSummary && (
+        <div
+          className={`dvr-feedback ${closedLoopSummary.improved ? 'ok' : 'err'}`}
+          title={closedLoopSummary.verdict}
+        >
+          <Sparkles size={11} style={{ flexShrink: 0, color: '#FFC400' }} />
+          <span style={{ flex: 1 }}>
+            <strong>Closed-Loop Resolve:</strong> ΔE₂₀₀₀ {closedLoopSummary.beforeDe.toFixed(2)} →{' '}
+            <strong>{closedLoopSummary.afterDe.toFixed(2)}</strong>
+            {closedLoopSummary.resolveVersion ? ` (${closedLoopSummary.resolveVersion})` : ''} ·{' '}
+            {closedLoopSummary.verdict}
+          </span>
+        </div>
+      )}
 
       {/* Inline confirmation / template assistant strip */}
       {lastResult && (

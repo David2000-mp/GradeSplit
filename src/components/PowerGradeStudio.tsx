@@ -124,6 +124,12 @@ import {
 } from '../engine/scientificValidation';
 import { isLutMetadataCompatibleWithSlot, validateLutForSlot } from '../engine/lutInspector';
 import {
+  extractIncompatibleLutIdsFromCache,
+  loadLutCompatCache,
+  recordLutCompatResult,
+} from '../engine/lutCompatCache';
+import { buildClosedLoopVerifyReport } from '../engine/closedLoopVerify';
+import {
   runStageByStageDiagnostics,
   StageDiagnosticOutput,
 } from '../engine/pipelineDiagnostics';
@@ -1134,6 +1140,24 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(16);
   const [runtimeIncompatibleLutIds, setRuntimeIncompatibleLutIds] = useState<Record<string, boolean>>({});
+  const [isVerifyingStudioResolve, setIsVerifyingStudioResolve] = useState(false);
+  const [studioClosedLoop, setStudioClosedLoop] = useState<{
+    beforeDe: number;
+    afterDe: number;
+    improved: boolean;
+    verdict: string;
+    resolveVersion?: string | null;
+  } | null>(null);
+
+  // Pre-hydrate mathematically verified incompatible LUTs from persistent localStorage cache
+  useEffect(() => {
+    if (!library?.items?.length) return;
+    const cached = loadLutCompatCache();
+    const cachedIncompat = extractIncompatibleLutIdsFromCache(library.items, cached);
+    if (Object.keys(cachedIncompat).length > 0) {
+      setRuntimeIncompatibleLutIds((prev) => ({ ...cachedIncompat, ...prev }));
+    }
+  }, [library]);
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
   const [topMatches, setTopMatches] = useState<RecommendedLutResult[]>([]);
   const [recProgress, setRecProgress] = useState<{ done: number; total: number } | null>(null);
@@ -1592,6 +1616,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         pack: item.pack,
         spaceTag: item.spaceTag,
       });
+      recordLutCompatResult(item.filePath, item.size, compat);
       if (!compat.compatible) {
         setRuntimeIncompatibleLutIds((prev) => ({ ...prev, [item.id]: true }));
         setLutCompatNotice({ kind: 'error', text: compat.reason });
@@ -1622,6 +1647,45 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     [loadAndParseLut, sourceMode]
   );
 
+  const handleVerifyClosedLoopInStudio = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.exportDaVinciCurrentFrame || !clipStill) return;
+    setIsVerifyingStudioResolve(true);
+    try {
+      const cap = await api.exportDaVinciCurrentFrame();
+      if (!cap.ok || !cap.bytes) {
+        setLutCompatNotice({
+          kind: 'error',
+          text: cap.error || 'No se pudo capturar el fotograma actual de DaVinci Resolve.',
+        });
+        return;
+      }
+      const afterResolveStill = await loadStillFromBytes({
+        bytes: cap.bytes,
+        name: `${cap.clipName || clipStill.name}_ResolveVerified.png`,
+      });
+      const targetRef = refStill ?? clipStill;
+      const beforeReport = computeColorSimilarity(targetRef, clipStill);
+      const rep = buildClosedLoopVerifyReport({
+        refStill: targetRef,
+        beforeReport,
+        afterResolveStill,
+        resolveVersion: cap.currentVersion ?? bridgeStatus?.currentVersion ?? null,
+        clipName: cap.clipName ?? bridgeStatus?.clipName ?? clipStill.name,
+        timecode: cap.timecode ?? bridgeStatus?.timecode ?? null,
+      });
+      setStudioClosedLoop({
+        beforeDe: rep.beforeDeltaE2000,
+        afterDe: rep.afterDeltaE2000,
+        improved: rep.improved,
+        verdict: rep.verdict,
+        resolveVersion: rep.resolveVersion,
+      });
+    } finally {
+      setIsVerifyingStudioResolve(false);
+    }
+  }, [clipStill, refStill, bridgeStatus]);
+
   const handleSelectCustomCstLut = useCallback(
     async (item: LocalLutItem) => {
       const lut = await loadAndParseLut(item);
@@ -1647,7 +1711,7 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
         pack: 'Archivo externo',
       });
       if (!compat.compatible) {
-        setRuntimeIncompatibleLutIds((prev) => ({ ...prev, [item.id]: true }));
+        setRuntimeIncompatibleLutIds((prev) => ({ ...prev, [res.filePath]: true }));
         setLutCompatNotice({ kind: 'error', text: compat.reason });
         return;
       }
@@ -4047,6 +4111,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
           onRestorePrevious={handleRestorePreviousInDaVinci}
           onSwitchVersion={handleSwitchDaVinciVersion}
           onCaptureTemplate={handleCapture10NodeTemplate}
+          isVerifyingClosedLoop={isVerifyingStudioResolve}
+          closedLoopSummary={studioClosedLoop}
+          onVerifyClosedLoop={window.electronAPI?.exportDaVinciCurrentFrame ? handleVerifyClosedLoopInStudio : undefined}
         />
 
         {/* DaVinci Serial Node Graph */}

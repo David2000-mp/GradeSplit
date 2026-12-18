@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(GSF_ENABLE_CUDA "Build native NVIDIA CUDA GPU kernels (Blackwell sm_120 + Ada/Ampere)" ON)
+option(GSF_ENABLE_METAL "Build native Apple Metal GPU kernels on macOS (Apple Silicon + Intel)" ON)
 
 # Locate DaVinci Resolve's OpenFX 1.4 Developer SDK per OS
 if(APPLE)
@@ -28,9 +29,9 @@ if(NOT EXISTS "${OFX_INCLUDE_DIR}/ofxImageEffect.h")
   message(FATAL_ERROR "OpenFX-1.4 headers not found at ${OFX_INCLUDE_DIR}")
 endif()
 
-# Optional CUDA support (auto-verified for Blackwell sm_120)
+# Optional CUDA support (auto-verified for Blackwell sm_120; skipped on macOS where Metal is used)
 set(GSF_CUDA_ENABLED FALSE)
-if(GSF_ENABLE_CUDA)
+if(GSF_ENABLE_CUDA AND NOT APPLE)
   # MUST be set before enable_language(CUDA) so CMake does not default to legacy sm_52!
   set(CMAKE_CUDA_ARCHITECTURES "75;86;89;120-real;120-virtual" CACHE STRING "CUDA SM targets" FORCE)
   include(CheckLanguage)
@@ -123,6 +124,37 @@ set_target_properties(GradeSplitFilm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_DEBUG "${BUNDLE_BIN_DIR}"
     LIBRARY_OUTPUT_DIRECTORY "${BUNDLE_BIN_DIR}"
 )
+
+if(APPLE AND GSF_ENABLE_METAL)
+  find_program(XCRUN_EXECUTABLE xcrun)
+  if(XCRUN_EXECUTABLE)
+    set(METAL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/MetalKernels.metal")
+    set(METAL_AIR "${CMAKE_BINARY_DIR}/MetalKernels.air")
+    set(METAL_LIB "${BUNDLE_BIN_DIR}/GradeSplitFilm.metallib")
+    add_custom_command(
+        OUTPUT "${METAL_AIR}"
+        COMMAND "${XCRUN_EXECUTABLE}" -sdk macosx metal -c "${METAL_SRC}" -o "${METAL_AIR}"
+        DEPENDS "${METAL_SRC}"
+        COMMENT "[GradeSplitFilm] Compiling Apple Metal kernels (MetalKernels.metal)"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT "${METAL_LIB}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${BUNDLE_BIN_DIR}"
+        COMMAND "${XCRUN_EXECUTABLE}" -sdk macosx metallib "${METAL_AIR}" -o "${METAL_LIB}"
+        DEPENDS "${METAL_AIR}"
+        COMMENT "[GradeSplitFilm] Linking Apple Metal library (GradeSplitFilm.metallib)"
+        VERBATIM
+    )
+    add_custom_target(GradeSplitFilmMetalLib ALL DEPENDS "${METAL_LIB}")
+    add_dependencies(GradeSplitFilm GradeSplitFilmMetalLib)
+    target_compile_definitions(GradeSplitFilm PRIVATE GSF_ENABLE_METAL=1)
+    target_link_libraries(GradeSplitFilm PRIVATE "-framework Metal" "-framework Foundation")
+    message(STATUS "[GradeSplitFilm] Apple Metal shaders enabled: ${METAL_LIB}")
+  else()
+    message(WARNING "[GradeSplitFilm] xcrun not found — building macOS OpenFX without Metal metallib")
+  endif()
+endif()
 
 # ============================================================================
 # NATIVE C++17 + CUDA UNIT, PARITY & 1080p/4K/6K BENCHMARK TEST RUNNER

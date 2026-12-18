@@ -1011,7 +1011,7 @@ export function detectCameraFromFilename(nameOrPath: string): {
       cameraLutHint: 'alexa',
     };
   }
-  if (/canon|clog|c-log|c70|c300|r5c/i.test(s)) {
+  if (/canon|clog|c-log|\bc70\b|\bc300\b|\br5c\b/i.test(s)) {
     return {
       detectedCamera: 'Canon (C-Log3)',
       detectedInputSpace: 'clog3',

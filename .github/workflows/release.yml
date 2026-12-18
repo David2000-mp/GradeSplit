@@ -12,8 +12,8 @@ jobs:
   release-win:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -31,6 +31,7 @@ jobs:
       - run: npm run test:commercial
       - run: npm run test:v42
       - run: npm run test:v43
+      - run: npm run test:v44
       - run: npm run build
       - run: npx electron-builder --win --publish never
       - name: Upload Windows Release Assets (idempotent)
@@ -61,8 +62,8 @@ jobs:
   release-mac:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -76,6 +77,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx tsc -p tsconfig.electron.json --noEmit
       - run: npm run test:v43
+      - run: npm run test:v44
       - name: Build macOS installers (auto-signs when CSC_LINK secret is configured)
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -112,8 +114,8 @@ jobs:
   release-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -128,6 +130,7 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx tsc -p tsconfig.electron.json --noEmit
       - run: npm run test:v43
+      - run: npm run test:v44
       - run: npm run dist:linux
       - name: Upload Linux Release Assets (idempotent)
         env:

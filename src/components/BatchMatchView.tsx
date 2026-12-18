@@ -31,6 +31,7 @@ import {
   TimelineOperationRun,
   summarizeTimelineRun,
 } from '../engine/timelineOperationLog';
+import { isConvertibleWideGamut } from '../engine/gamutConversion';
 
 interface BatchMatchViewProps {
   clientRefs: LoadedStill[];
@@ -84,6 +85,8 @@ interface BatchMatchViewProps {
   onApplyTimelineSafe?: (resumeOnly?: boolean) => void;
   onCancelTimelineApply?: () => void;
   onClearTimelineRun?: () => void;
+  convertBatchWideGamut?: boolean;
+  onToggleConvertBatchWideGamut?: (enabled: boolean) => void;
 }
 
 type SortMode = 'worst-first' | 'best-first' | 'original';
@@ -144,6 +147,8 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   onApplyTimelineSafe,
   onCancelTimelineApply,
   onClearTimelineRun,
+  convertBatchWideGamut = false,
+  onToggleConvertBatchWideGamut,
 }) => {
   const [sortMode, setSortMode] = useState<SortMode>('worst-first');
   const [dragRefOver, setDragRefOver] = useState(false);
@@ -164,6 +169,14 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
   const activeRunSummary = useMemo(
     () => (timelineRun ? summarizeTimelineRun(timelineRun) : null),
     [timelineRun]
+  );
+
+  const wideGamutRefCount = useMemo(
+    () =>
+      clientRefs.filter(
+        (r) => isConvertibleWideGamut(r.iccGamut) || Boolean(r.iccGamutConvertedFrom)
+      ).length,
+    [clientRefs]
   );
 
   const sortedItems = useMemo(() => {
@@ -235,6 +248,23 @@ export const BatchMatchView: React.FC<BatchMatchViewProps> = ({
                 <FolderPlus size={12} />
                 Cargar refs
               </button>
+              {wideGamutRefCount > 0 && onToggleConvertBatchWideGamut && (
+                <button
+                  className={`btn btn-sm ${convertBatchWideGamut ? 'btn-active' : ''}`}
+                  style={{
+                    fontSize: 10.5,
+                    borderColor: convertBatchWideGamut
+                      ? 'rgba(125, 187, 145, 0.55)'
+                      : 'rgba(255, 196, 0, 0.45)',
+                  }}
+                  onClick={() => onToggleConvertBatchWideGamut(!convertBatchWideGamut)}
+                  title="Convierte referencias Wide-Gamut (Display P3 / Adobe RGB / Rec.2020) a sRGB / Rec.709 D65 antes de emparejar el lote"
+                >
+                  {convertBatchWideGamut
+                    ? `Gamut → 709 (${wideGamutRefCount})`
+                    : `Normalizar P3/Wide (${wideGamutRefCount})`}
+                </button>
+              )}
               {onReadPowerGrades && (
                 <button
                   className="btn btn-sm"

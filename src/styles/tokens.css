@@ -1,0 +1,34 @@
+/* INTENZA Color — Design System Tokens (Graphite #171717, Yellow #FFC400, Orange #F04424) */
+:root {
+  /* INTENZA brand (guidelines §07) */
+  --intenza-yellow: #FFC400;
+  --intenza-orange: #F04424;
+  --intenza-graphite: #171717;
+  --intenza-warm-white: #F0EEE8;
+  --gradient-intensity: linear-gradient(180deg, #FFC400 0%, #FF6A00 45%, #F04424 70%, #6A0500 100%);
+
+  /* Minimal system: one flat surface, 1px lines, text in 3 steps */
+  --bg-root: #0F0F10;
+  --bg-panel: #0F0F10;
+  --bg-elevated: #17171A;
+  --bg-input: #131315;
+  --bg-hover: #17171A;
+  --bg-active: #1D1D20;
+  --border-subtle: #222224;
+  --border-strong: #333335;
+  --text-primary: #E4E0D9;
+  --text-secondary: #7A7774;
+  --text-muted: #5F5C58;
+  --accent: #FDC500;
+  --accent-hover: #FFD21F;
+  --accent-text: #111111;
+  --danger: #F04424;
+  --warning: #FF6A00;
+  --success: #7DBB91;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --font-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+}

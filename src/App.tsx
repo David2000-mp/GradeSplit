@@ -119,6 +119,7 @@ import {
   summarizeTimelineRun,
 } from './engine/timelineOperationLog';
 import { useTimelineIntelligence } from './hooks/useTimelineIntelligence';
+import { useAppShortcuts } from './hooks/useAppShortcuts';
 import {
   BatchClipMatch,
   buildBatchReportText,
@@ -140,6 +141,7 @@ import {
   LutMatchSettings,
   parseCubeLutText,
 } from './engine/lutGenerator';
+import { generateMatchCubeLutAsync } from './engine/workers/batchLutAsync';
 import { renderProjectContactSheetBytes } from './engine/contactSheet';
 import { exportAnimatedWipeWebm } from './engine/videoExporter';
 import {
@@ -397,10 +399,36 @@ export default function App() {
     }
   }, [refStill, finalStill, previewLutActive, externalLut]);
 
+  const [convertBatchWideGamut, setConvertBatchWideGamut] = useState(false);
+
+  const effectiveBatchRefs = useMemo(() => {
+    if (!convertBatchWideGamut) return batchRefs;
+    return batchRefs.map((ref) => {
+      if (!isConvertibleWideGamut(ref.iccGamut)) return ref;
+      try {
+        return convertWideGamutStillToSrgb(ref, ref.iccGamut).still;
+      } catch {
+        return ref;
+      }
+    });
+  }, [batchRefs, convertBatchWideGamut]);
+
+  useEffect(() => {
+    return () => {
+      if (!convertBatchWideGamut) return;
+      for (const r of effectiveBatchRefs) {
+        if (r.iccGamutConvertedFrom && r.source instanceof HTMLCanvasElement) {
+          r.source.width = 0;
+          r.source.height = 0;
+        }
+      }
+    };
+  }, [effectiveBatchRefs, convertBatchWideGamut]);
+
   const galleryRefs = useMemo(() => {
-    if (batchRefs.length > 0) return batchRefs;
+    if (effectiveBatchRefs.length > 0) return effectiveBatchRefs;
     return gallery.filter((s) => /^REF_/i.test(s.name));
-  }, [batchRefs, gallery]);
+  }, [effectiveBatchRefs, gallery]);
 
   // Batch pairing (clips × refs colour comparisons) is heavy: it ran synchronously at startup and froze the UI
   // ~3 s with 15 × 42 stills. Now it runs only when the Lote view is open, one clip per tick, with progress.
@@ -409,9 +437,9 @@ export default function App() {
   const batchKeyRef = useRef('');
   useEffect(() => {
     if (workspaceView !== 'batch') return;
-    const key = `${batchRefs.map((r) => r.id).join(',')}|${batchClips.map((c) => c.id).join(',')}`;
+    const key = `${effectiveBatchRefs.map((r) => r.id).join(',')}|${batchClips.map((c) => c.id).join(',')}`;
     if (key === batchKeyRef.current) return;
-    if (batchRefs.length === 0 || batchClips.length === 0) {
+    if (effectiveBatchRefs.length === 0 || batchClips.length === 0) {
       setBatchSummary(summarizeBatch([]));
       batchKeyRef.current = key;
       return;
@@ -419,7 +447,7 @@ export default function App() {
     let cancelled = false;
     const items: BatchClipMatch[] = [];
     // phase 1: colour stats of every still in ~12 ms slices (the first clip used to pay for all refs: 1.3 s)
-    const toWarm = [...batchRefs, ...batchClips];
+    const toWarm = [...effectiveBatchRefs, ...batchClips];
     let w = 0;
     let i = 0;
     let t = 0;
@@ -433,7 +461,7 @@ export default function App() {
         t = window.setTimeout(step, 0);
         return;
       }
-      items.push(matchBatchClip(batchRefs, batchClips[i++]));
+      items.push(matchBatchClip(effectiveBatchRefs, batchClips[i++]));
       setBatchProgress(0.5 + (0.5 * i) / batchClips.length);
       if (i < batchClips.length) {
         t = window.setTimeout(step, 0);
@@ -449,7 +477,7 @@ export default function App() {
       clearTimeout(t);
       setBatchProgress(null);
     };
-  }, [workspaceView, batchRefs, batchClips]);
+  }, [workspaceView, effectiveBatchRefs, batchClips]);
 
   // Visor: real print LUT (Resolve Film Looks) + references ranked by light for the Final image
   const visorPrintLutStatus = usePrintFilmLut(lutSettings.printFilm?.profileId ?? null, null, () =>
@@ -1103,153 +1131,34 @@ export default function App() {
   );
 
   // Context-aware global keyboard shortcuts (Visor · PowerGrade · Lote)
-  useEffect(() => {
-    const isTyping = (target: EventTarget | null) => {
-      if (!(target instanceof HTMLElement)) return false;
-      const tag = target.tagName;
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isTyping(e.target)) return;
-      const key = e.key.toLowerCase();
-      const mod = e.ctrlKey || e.metaKey;
-
-      // Undo: Ctrl+Z
-      if (mod && !e.shiftKey && key === 'z') {
-        e.preventDefault();
-        if (workspaceView === 'powergrade') studioEditBridgeRef.current?.undo();
-        else if (workspaceView === 'photo') photoEditBridgeRef.current?.undo();
-        else if (workspaceView === 'batch') handleBatchUndo();
-        else handleViewerUndo();
-        return;
-      }
-
-      // Redo: Ctrl+Y or Ctrl+Shift+Z
-      if ((mod && key === 'y') || (mod && e.shiftKey && key === 'z')) {
-        e.preventDefault();
-        if (workspaceView === 'powergrade') studioEditBridgeRef.current?.redo();
-        else if (workspaceView === 'photo') photoEditBridgeRef.current?.redo();
-        else if (workspaceView === 'batch') handleBatchRedo();
-        else handleViewerRedo();
-        return;
-      }
-
-      // Copy (contextual):
-      // - Visor: Ctrl+C copies comparative PNG; Ctrl+Shift+C copies color adjustments
-      // - PowerGrade, Foto & Lote: Ctrl+C (and Ctrl+Shift+C) copies adjustments
-      if (mod && key === 'c') {
-        e.preventDefault();
-        if (workspaceView === 'powergrade') {
-          studioEditBridgeRef.current?.copyGrade();
-        } else if (workspaceView === 'photo') {
-          photoEditBridgeRef.current?.copyAdjustments();
-        } else if (workspaceView === 'batch') {
-          handleBatchCopyGrade();
-        } else if (e.shiftKey) {
-          handleViewerCopyAdjustments();
-        } else {
-          handleCopyClipboard();
-        }
-        return;
-      }
-
-      // Paste (contextual): Ctrl+V smart paste, Ctrl+Shift+V selective paste modal
-      if (mod && key === 'v') {
-        e.preventDefault();
-        if (workspaceView === 'powergrade') {
-          if (e.shiftKey) studioEditBridgeRef.current?.openSelectivePaste();
-          else studioEditBridgeRef.current?.pasteGrade();
-        } else if (workspaceView === 'photo') {
-          if (e.shiftKey) photoEditBridgeRef.current?.openSelectivePaste();
-          else photoEditBridgeRef.current?.pasteAdjustments();
-        } else if (workspaceView === 'batch') {
-          if (e.shiftKey) {
-            if (!sharedClipboard && !readGradeClipboardPacket()) {
-              showToast({ message: 'No hay ajustes copiados en el portapapeles.', type: 'info' }, 2600);
-            } else {
-              setShowBatchSelectivePaste(true);
-            }
-          } else {
-            const ids = selectedBatchClipId
-              ? [selectedBatchClipId]
-              : batchClips.map((c) => c.id);
-            handleBatchPasteToTargets(ids);
-          }
-        } else {
-          handleViewerPasteAdjustments();
-        }
-        return;
-      }
-
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        setZenMode((prev) => !prev);
-        return;
-      }
-
-      // Single-key Visor comparison & QC shortcuts only apply when Visor is active
-      if (workspaceView !== 'viewer' || mod || e.altKey) return;
-
-      if (key === 'a') {
-        setQuickPeek('ref');
-      } else if (key === 'b') {
-        setQuickPeek('final');
-      } else if (key === 's') {
-        setShowScopes((prev) => !prev);
-      } else if (key === 'f') {
-        setQcViewMode((prev) => (prev === 'false-color' ? 'normal' : 'false-color'));
-      } else if (key === 'm') {
-        setQcViewMode((prev) => (prev === 'mono' ? 'normal' : 'mono'));
-      } else if (key === 'i') {
-        setProbeEnabled((prev) => !prev);
-      } else if (key === 'r') {
-        updateConfig({ splitPosition: 0.5 });
-      } else if (key === '0') {
-        setZoom(1);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        setConfig((prev) => ({
-          ...prev,
-          splitPosition: Math.max(0, +(prev.splitPosition - (e.shiftKey ? 0.05 : 0.01)).toFixed(3)),
-        }));
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-        e.preventDefault();
-        setConfig((prev) => ({
-          ...prev,
-          splitPosition: Math.min(1, +(prev.splitPosition + (e.shiftKey ? 0.05 : 0.01)).toFixed(3)),
-        }));
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      if (key === 'a' || key === 'b') setQuickPeek('none');
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [
+  // Modular global & workspace-aware keyboard shortcuts
+  useAppShortcuts({
+    workspaceView,
+    studioEditBridgeRef,
+    photoEditBridgeRef,
     batchClips,
-    handleBatchCopyGrade,
-    handleBatchPasteToTargets,
-    handleBatchRedo,
-    handleBatchUndo,
-    handleCopyClipboard,
-    handleViewerCopyAdjustments,
-    handleViewerPasteAdjustments,
-    handleViewerRedo,
-    handleViewerUndo,
     selectedBatchClipId,
     sharedClipboard,
-    showToast,
+    handleBatchUndo,
+    handleBatchRedo,
+    handleViewerUndo,
+    handleViewerRedo,
+    handleBatchCopyGrade,
+    handleViewerCopyAdjustments,
+    handleCopyClipboard,
+    handleBatchPasteToTargets,
+    handleViewerPasteAdjustments,
+    setShowBatchSelectivePaste,
+    setZenMode,
+    setQuickPeek,
+    setShowScopes,
+    setQcViewMode,
+    setProbeEnabled,
+    setZoom,
+    setConfig,
     updateConfig,
-    workspaceView,
-  ]);
+    showToast,
+  });
 
   // DaVinci LUT folder picker & smart saver
   const handlePickDaVinciLutDir = useCallback(async () => {
@@ -1783,13 +1692,14 @@ export default function App() {
       if (!window.electronAPI?.batchWriteFiles) return;
       setIsBatchExporting(true);
       try {
-        const files = targets.map((item) => {
+        const files: Array<{ fileName: string; text: string }> = [];
+        for (const item of targets) {
           const name =
             `${item.clip.name.replace(/\.[^.]+$/, '')}_Match_${lutSettings.cubeSize}cube`
               .replace(/[^a-zA-Z0-9_\-]+/g, '_');
-          const content = generateMatchCubeLut(item.clip, [item.bestRef], name, lutSettings);
-          return { fileName: `${name}.cube`, text: content };
-        });
+          const content = await generateMatchCubeLutAsync(item.clip, [item.bestRef], name, lutSettings);
+          files.push({ fileName: `${name}.cube`, text: content });
+        }
         const res = await window.electronAPI.batchWriteFiles({
           folderPath: davinciLutDir || undefined,
           dialogTitle: 'Elegir carpeta LUTs de DaVinci Resolve',
@@ -3266,8 +3176,10 @@ export default function App() {
             {workspaceView === 'batch' ? (
               <Suspense fallback={<div className="workspace-lazy-fallback">Cargando vista de lote…</div>}>
                 <BatchMatchView
-                  clientRefs={batchRefs}
+                  clientRefs={effectiveBatchRefs}
                   clips={batchClips}
+                  convertBatchWideGamut={convertBatchWideGamut}
+                  onToggleConvertBatchWideGamut={setConvertBatchWideGamut}
                   summary={batchSummary}
                   progress={batchProgress}
                   activeRefId={refStill?.id}

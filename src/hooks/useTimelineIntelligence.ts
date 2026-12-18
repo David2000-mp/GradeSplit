@@ -4,9 +4,17 @@ import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
 import { computeColorSimilarity } from '../engine/colorSimilarity';
 import { loadStillFromBytes } from '../engine/imageLoader';
 import {
-  generateMatchCubeLut,
   LutMatchSettings,
 } from '../engine/lutGenerator';
+import {
+  generateMatchCubeLutAsync,
+  yieldToUiFrame,
+} from '../engine/workers/batchLutAsync';
+import {
+  detectCameraFromFilename,
+  InputColorSpaceId,
+  WorkingColorSpaceId,
+} from '../engine/colorSpaceEngine';
 import {
   buildDaVinciLiveBridgeRequest,
   buildPowerGradeBlueprint,
@@ -51,6 +59,28 @@ interface UseTimelineIntelligenceParams {
   timelineReadingRef: React.MutableRefObject<boolean>;
   setBatchClips: React.Dispatch<React.SetStateAction<LoadedStill[]>>;
   showToast: (toast: ToastPayload, durationMs?: number) => void;
+}
+
+export function resolveTimelineClipInputSpace(
+  clipName: string,
+  filePath?: string | null,
+  hasExistingGrade = false
+): { inputSpace: InputColorSpaceId; workingSpace: WorkingColorSpaceId; detectedCamera: string | null; detected: boolean } {
+  // If the clip is already graded in Resolve, treat timeline frame as Rec.709 display to avoid double-CST!
+  if (hasExistingGrade) {
+    return { inputSpace: 'rec709', workingSpace: 'rec709', detectedCamera: null, detected: false };
+  }
+  const probe = `${filePath ?? ''} ${clipName}`.trim();
+  const det = detectCameraFromFilename(probe);
+  if (det && det.detectedInputSpace !== 'rec709') {
+    return {
+      inputSpace: det.detectedInputSpace,
+      workingSpace: 'dwg',
+      detectedCamera: det.detectedCamera,
+      detected: true,
+    };
+  }
+  return { inputSpace: 'rec709', workingSpace: 'rec709', detectedCamera: null, detected: false };
 }
 
 function cameraBrandOf(text: string): string | null {
@@ -344,6 +374,13 @@ export function useTimelineIntelligence({
           let targetVersion = 'INTENZA_Match';
 
           if (mode === 'modular13' && matchItem && api.applyModularGradeToTimelineItem) {
+            await yieldToUiFrame();
+            const tlMeta = timelineInfo[entry.clipId];
+            const clipSpace = resolveTimelineClipInputSpace(
+              tlMeta?.name || entry.clipName,
+              tlMeta?.filePath,
+              Boolean(tlMeta?.hasGrade)
+            );
             const safeClip = entry.clipName
               .replace(/\.[^.]+$/, '')
               .replace(/[^a-zA-Z0-9_\-]+/g, '_')
@@ -354,8 +391,8 @@ export function useTimelineIntelligence({
               name: gradeName,
               sourceMode: 'reference',
               direction: 'match-final-to-ref',
-              inputSpace: 'rec709',
-              workingSpace: 'rec709',
+              inputSpace: clipSpace.inputSpace,
+              workingSpace: clipSpace.workingSpace,
               exportCubeSize: lutSettings.cubeSize === 65 ? 65 : 33,
               customCstLutItem: null,
               customCstLut: null,
@@ -406,7 +443,12 @@ export function useTimelineIntelligence({
               .slice(0, 24);
             const lutName = `INTENZA_${safeClip}_${lutSettings.cubeSize}c`;
             targetVersion = `INTENZA_LUT_${safeClip.slice(0, 12)}`;
-            const cubeText = generateMatchCubeLut(matchItem.clip, [matchItem.bestRef], lutName, lutSettings);
+            const cubeText = await generateMatchCubeLutAsync(
+              matchItem.clip,
+              [matchItem.bestRef],
+              lutName,
+              lutSettings
+            );
             res = await api.applyLutToTimelineItem({
               itemId: entry.resolveItemId,
               lutName,

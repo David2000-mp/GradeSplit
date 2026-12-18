@@ -14,8 +14,8 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
@@ -27,6 +27,16 @@ jobs:
           cmake -S raw -B raw/build -DCMAKE_BUILD_TYPE=Release
           cmake --build raw/build --config Release
           ./raw/build/intenza_raw_decoder version
+      - name: Verify Apple Metal OFX shaders (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if xcrun -sdk macosx -f metal >/dev/null 2>&1; then
+            xcrun -sdk macosx metal -c ofx/src/MetalKernels.metal -o /tmp/MetalKernels.air
+            xcrun -sdk macosx metallib /tmp/MetalKernels.air -o /tmp/GradeSplitFilm.metallib
+            ls -lh /tmp/GradeSplitFilm.metallib
+          else
+            echo "Metal compiler toolchain not installed on this runner; skipping .metallib compile."
+          fi
       - name: Build native LibRaw decoder (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -58,6 +68,7 @@ jobs:
       - run: npm run test:commercial
       - run: npm run test:v42
       - run: npm run test:v43
+      - run: npm run test:v44
       - run: npm run test:color
       - run: npm run test:resolve
       - run: npm run build
