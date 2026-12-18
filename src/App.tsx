@@ -1907,7 +1907,11 @@ export default function App() {
           refThumbUrl: it.bestRef.thumbUrl,
           overallScore: it.bestReport.overall,
           tonalScore: it.bestReport.scientificMetrics?.tonalSimilarity.score ?? it.bestReport.toneCurveScore,
-          meanDeltaE2000: it.bestReport.scientificMetrics?.chromaticDifference.meanDeltaE2000 ?? it.bestReport.meanDeltaE,
+          // with a verification the "Antes" is the frozen one, so the column reads Antes → Después from the same reference
+          meanDeltaE2000:
+            batchVerify?.rows.find((r) => r.clipId === it.clip.id)?.beforeDeltaE2000 ??
+            it.bestReport.scientificMetrics?.chromaticDifference.meanDeltaE2000 ??
+            it.bestReport.meanDeltaE,
           verdict: it.bestReport.verdict,
           excluded: Boolean(excludedClipIds[it.clip.id]),
           createdVersion: entry?.createdVersion ?? null,

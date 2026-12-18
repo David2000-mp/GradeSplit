@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoadedStill, TimelineFrameItem } from '../types';
 import { BatchClipMatch, BatchMatchSummary } from '../engine/batchMatcher';
 import { computeColorSimilarity } from '../engine/colorSimilarity';
-import { BatchClosedLoopReport, buildBatchClosedLoopReport } from '../engine/batchClosedLoop';
+import {
+  BatchBeforeSnapshot,
+  BatchClosedLoopReport,
+  buildBatchClosedLoopReport,
+  snapshotBatchBefore,
+} from '../engine/batchClosedLoop';
 import { loadStillFromBytes } from '../engine/imageLoader';
 import {
   LutMatchSettings,
@@ -118,6 +123,8 @@ export function useTimelineIntelligence({
   const cancelTimelineApplyRef = useRef(false);
   const [batchVerify, setBatchVerify] = useState<BatchClosedLoopReport | null>(null);
   const [isVerifyingBatch, setIsVerifyingBatch] = useState(false);
+  // the "Antes" frozen when the grade is applied, so later changes to the reference set cannot move it
+  const [beforeSnapshot, setBeforeSnapshot] = useState<BatchBeforeSnapshot | null>(null);
 
   const [powerGrades, setPowerGrades] = useState<
     Array<{ still: LoadedStill; label: string; album: string; drxPath: string | null }>
@@ -177,6 +184,7 @@ export function useTimelineIntelligence({
       if (loaded.length) {
         setTimelineInfo(info);
         setBatchVerify(null);
+        setBeforeSnapshot(null); // clip ids are new after a read
         setBatchClips(loaded);
         showToast(
           {
@@ -325,6 +333,8 @@ export function useTimelineIntelligence({
       if (resumeOnly && timelineRun) {
         run = timelineRun;
       } else {
+        setBeforeSnapshot(snapshotBatchBefore(batchSummary.items));
+        setBatchVerify(null);
         run = createTimelineOperationRun({
           timelineName: timelineNameFallback,
           clips: batchSummary.items.map((item) => ({
@@ -545,12 +555,18 @@ export function useTimelineIntelligence({
           afterByClipId.set(clipId, await loadStillFromBytes({ bytes: it.bytes, name: `${it.name ?? 'Clip'}_after.png` }));
         }
       }
-      const report = buildBatchClosedLoopReport({ items: batchSummary.items, afterByClipId, excludedClipIds });
+      const report = buildBatchClosedLoopReport({
+        items: batchSummary.items,
+        afterByClipId,
+        excludedClipIds,
+        beforeSnapshot,
+        refs: batchRefs,
+      });
       setBatchVerify(report);
       showToast(
         {
           message: report.measured
-            ? `Lote verificado: ΔE₂₀₀₀ ${report.avgBeforeDeltaE2000} → ${report.avgAfterDeltaE2000} (${report.improved} mejoran, ${report.regressed} empeoran, ${report.unmeasured} sin medir)`
+            ? `Lote verificado: ΔE₂₀₀₀ ${report.avgBeforeDeltaE2000} → ${report.avgAfterDeltaE2000} (${report.improved} mejoran, ${report.regressed} empeoran, ${report.unmeasured} sin medir)${report.frozenCount < report.rows.length ? ' · sin foto del Antes al aplicar: se usó el valor actual' : ''}`
             : 'Resolve no devolvió ningún cuadro de los clips leídos: nada que medir.',
           type: report.measured && report.regressed === 0 ? 'success' : 'info',
         },
@@ -562,11 +578,12 @@ export function useTimelineIntelligence({
       timelineReadingRef.current = false;
       setIsVerifyingBatch(false);
     }
-  }, [isVerifyingBatch, timelineProgress, batchSummary.items, timelineInfo, excludedClipIds, timelineReadingRef, showToast]);
+  }, [isVerifyingBatch, timelineProgress, batchSummary.items, batchRefs, beforeSnapshot, timelineInfo, excludedClipIds, timelineReadingRef, showToast]);
 
   const resetTimelineInfo = useCallback(() => {
     setTimelineInfo({});
     setBatchVerify(null); // a new timeline read invalidates the old Before→After numbers
+    setBeforeSnapshot(null);
   }, []);
 
   return {
