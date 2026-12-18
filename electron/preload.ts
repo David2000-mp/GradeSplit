@@ -176,4 +176,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   exportPremierePreset: (options: { defaultName: string; xmlContent: string }) =>
     ipcRenderer.invoke('premiere:exportPreset', options),
   openPremierePluginInstaller: () => ipcRenderer.invoke('premiere:openPluginInstaller'),
+  getLicenseStatus: () => ipcRenderer.invoke('license:getStatus'),
+  activateLicense: (code: string) => ipcRenderer.invoke('license:activate', code),
+  deactivateLicense: () => ipcRenderer.invoke('license:deactivate'),
+  getOnboardingPreferences: () => ipcRenderer.invoke('onboarding:getPreferences'),
+  saveOnboardingPreferences: (prefs: unknown) => ipcRenderer.invoke('onboarding:savePreferences', prefs),
+  probeOnboardingEnvironment: () => ipcRenderer.invoke('onboarding:probeEnvironment'),
 });

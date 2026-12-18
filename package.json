@@ -50,7 +50,11 @@
     "test:v42": "esbuild scripts/testCommercialV42.ts --bundle --platform=node --outfile=scripts/testCommercialV42.cjs && node scripts/testCommercialV42.cjs",
     "test:v43": "esbuild scripts/testCommercialV43.ts --bundle --platform=node --outfile=scripts/testCommercialV43.cjs && node scripts/testCommercialV43.cjs",
     "test:v44": "esbuild scripts/testCommercialV44.ts --bundle --platform=node --outfile=scripts/testCommercialV44.cjs && node scripts/testCommercialV44.cjs",
-    "test:e2e": "node scripts/e2eElectronSmoke.js"
+    "test:v45": "esbuild scripts/testCommercialV45.ts --bundle --platform=node --outfile=scripts/testCommercialV45.cjs && node scripts/testCommercialV45.cjs",
+    "test:e2e": "node scripts/e2eElectronSmoke.js",
+    "license:keygen": "node scripts/generateLicense.mjs keygen",
+    "license:sign": "node scripts/generateLicense.mjs sign",
+    "license:verify": "node scripts/generateLicense.mjs verify"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

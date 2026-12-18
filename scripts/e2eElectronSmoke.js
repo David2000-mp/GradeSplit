@@ -27,6 +27,7 @@ const electronExe = path.join(
 );
 const distIndex = path.join(root, 'dist', 'index.html');
 const distPreload = path.join(root, 'dist-electron', 'preload.js');
+const distLicenseManager = path.join(root, 'dist-electron', 'licensing', 'licenseManager.js');
 
 if (!fs.existsSync(electronExe)) {
   console.error('[E2E] Electron binary not found at:', electronExe);
@@ -42,12 +43,60 @@ const harnessPath = path.join(tmpDir, 'e2e_harness.cjs');
 
 const harnessCode = `
 const { app, BrowserWindow, ipcMain } = require('electron');
+const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
+const licenseMgr = require(${JSON.stringify(distLicenseManager)});
 
-app.setPath('userData', ${JSON.stringify(path.join(tmpDir, 'userData'))});
+const e2eUserData = ${JSON.stringify(path.join(tmpDir, 'userData'))};
+app.setPath('userData', e2eUserData);
 app.disableHardwareAcceleration();
 
+// Ephemeral real Ed25519 keypair for E2E license activation/deactivation test
+const e2eKeys = crypto.generateKeyPairSync('ed25519', {
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const e2eFounderCode = licenseMgr.signLicensePayload({
+  v: 1,
+  kid: 'k1',
+  id: 'INTZ-FND-E2E-0001',
+  plan: 'founder',
+  holder: 'E2E Founder Studio',
+  seats: 1,
+  issuedAt: new Date().toISOString(),
+  expiresAt: null,
+}, e2eKeys.privateKey);
+const e2eLicOpts = { publicKeyPem: e2eKeys.publicKey, expectedKeyId: 'k1' };
+
 let capturedReportHtml = null;
+let savedOnboardingPrefs = null;
+
+// Real Ed25519 licensing & onboarding persistence IPC handlers in E2E
+ipcMain.handle('license:getStatus', async () => licenseMgr.getStoredLicenseStatus(e2eUserData, e2eLicOpts));
+ipcMain.handle('license:activate', async (_e, code) => licenseMgr.activateLicenseCode(e2eUserData, String(code || ''), e2eLicOpts));
+ipcMain.handle('license:deactivate', async () => licenseMgr.deactivateStoredLicense(e2eUserData, e2eLicOpts));
+ipcMain.handle('onboarding:getPreferences', async () => {
+  const fp = path.join(e2eUserData, 'onboarding_prefs.json');
+  if (!fs.existsSync(fp)) return { ok: true, exists: false, preferences: null };
+  return { ok: true, exists: true, preferences: JSON.parse(fs.readFileSync(fp, 'utf8')) };
+});
+ipcMain.handle('onboarding:savePreferences', async (_e, prefs) => {
+  savedOnboardingPrefs = prefs;
+  const fp = path.join(e2eUserData, 'onboarding_prefs.json');
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  fs.writeFileSync(fp, JSON.stringify(prefs, null, 2), 'utf8');
+  return { ok: true, filePath: fp };
+});
+ipcMain.handle('onboarding:probeEnvironment', async () => ({
+  platform: process.platform,
+  arch: process.arch,
+  checkedAt: new Date().toISOString(),
+  items: [
+    { id: 'resolve', label: 'DaVinci Resolve Studio Bridge', status: 'needs_setup', detail: 'Resolve no abierto en E2E.' },
+    { id: 'libraw', label: 'Decodificador RAW 16-bit (LibRaw)', status: 'ready', detail: 'Disponible en E2E.' },
+  ],
+}));
 
 // Stub IPC handlers needed by renderer during headless E2E
 ipcMain.handle('session:getPreloadedStills', async () => []);
@@ -260,13 +309,120 @@ app.whenReady().then(async () => {
   const memAfter = process.memoryUsage().rss;
   const rssDeltaMb = +((memAfter - memBefore) / (1024 * 1024)).toFixed(2);
 
+  // Step 6: Verify existing-user did NOT get ambushed, reopen Onboarding from Ayuda, configure + activate real Ed25519 license
+  const onboardingResult = await win.webContents.executeJavaScript(\`
+    (async () => {
+      const wasHiddenForExisting = !document.querySelector('[data-testid="onboarding-wizard"]');
+      const helpBtn = Array.from(document.querySelectorAll('button')).find((b) => /^Ayuda$/i.test((b.textContent || '').trim()));
+      if (!helpBtn) return { ok: false, reason: 'Ayuda menu button not found' };
+      helpBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const wizMenuItem = Array.from(document.querySelectorAll('button')).find((b) => /Asistente de configuración inicial/i.test(b.textContent || ''));
+      if (!wizMenuItem) return { ok: false, reason: 'Onboarding menu item not found' };
+      wizMenuItem.click();
+      await new Promise((r) => setTimeout(r, 350));
+
+      const wizardOpen = Boolean(document.querySelector('[data-testid="onboarding-wizard"]'));
+      const envProbeText = document.querySelector('[data-testid="onboarding-env-probe"]')?.textContent || '';
+      const envProbeOk = envProbeText.includes('DaVinci Resolve Studio Bridge') && envProbeText.includes('LibRaw');
+
+      // Select Resolve Colorist profile -> Step 2 -> pick slog3 & 65^3 -> Step 3 -> activate real Ed25519 Founder license
+      document.querySelector('[data-testid="onboarding-profile-resolve_colorist"]')?.click();
+      document.querySelector('[data-testid="onboarding-next-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const camSel = document.querySelector('[data-testid="onboarding-camera-select"]');
+      if (camSel) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+        setter.call(camSel, 'slog3');
+        camSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      document.querySelector('[data-testid="onboarding-lut-65"]')?.click();
+      document.querySelector('[data-testid="onboarding-next-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 200));
+
+      const openAccessVisible = (document.body.innerText || '').includes('Modalidad Acceso Abierto');
+      const licInput = document.querySelector('[data-testid="onboarding-license-input"]');
+      if (licInput) {
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(licInput, \${JSON.stringify(e2eFounderCode)});
+        licInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      await new Promise((r) => setTimeout(r, 100));
+      document.querySelector('[data-testid="onboarding-license-activate-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 350));
+
+      const verifiedRendered = Boolean(document.querySelector('[data-testid="onboarding-license-active"]'));
+      document.querySelector('[data-testid="onboarding-finish-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 350));
+
+      const closedAfterFinish = !document.querySelector('[data-testid="onboarding-wizard"]');
+
+      // Re-open License Modal from Ayuda & deactivate cleanly back to Open Access
+      helpBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const licMenuItem = Array.from(document.querySelectorAll('button')).find((b) => /Licencia y activación/i.test(b.textContent || ''));
+      licMenuItem?.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const modalShowsFounder = (document.querySelector('[data-testid="license-modal-active-details"]')?.textContent || '').includes('E2E Founder Studio');
+      document.querySelector('[data-testid="license-modal-deactivate-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const revertedOpenAccess = !document.querySelector('[data-testid="license-modal-active-details"]');
+
+      return {
+        ok: wasHiddenForExisting && wizardOpen && envProbeOk && openAccessVisible && verifiedRendered && closedAfterFinish && modalShowsFounder && revertedOpenAccess,
+        wasHiddenForExisting,
+        wizardOpen,
+        envProbeOk,
+        openAccessVisible,
+        verifiedRendered,
+        closedAfterFinish,
+        modalShowsFounder,
+        revertedOpenAccess,
+      };
+    })()
+  \`);
+
+  if (!onboardingResult.ok || !savedOnboardingPrefs || savedOnboardingPrefs.profile !== 'resolve_colorist' || savedOnboardingPrefs.defaultCameraSpace !== 'slog3') {
+    console.error('E2E_FAIL: Onboarding / Ed25519 license flow failed:', JSON.stringify({ onboardingResult, savedOnboardingPrefs }));
+    return app.exit(1);
+  }
+
+  // Step 7: Brand-new user flow (clean localStorage + no disk prefs -> wizard auto-opens & skips cleanly)
+  fs.rmSync(path.join(e2eUserData, 'onboarding_prefs.json'), { force: true });
+  await win.webContents.executeJavaScript('localStorage.clear();');
+  const reloadedFresh = new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
+  win.reload();
+  await reloadedFresh;
+  await waitMs(700);
+
+  const freshUserResult = await win.webContents.executeJavaScript(\`
+    (async () => {
+      // Dismiss splash overlay ("Saltar (Esc)") if visible
+      const skipSplashBtn = Array.from(document.querySelectorAll('button')).find((b) => /Saltar/i.test(b.textContent || ''));
+      if (skipSplashBtn) {
+        skipSplashBtn.click();
+        await new Promise((r) => setTimeout(r, 450));
+      }
+      const autoOpened = Boolean(document.querySelector('[data-testid="onboarding-wizard"]'));
+      document.querySelector('[data-testid="onboarding-skip-btn"]')?.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const skippedCleanly = !document.querySelector('[data-testid="onboarding-wizard"]');
+      return { ok: autoOpened && skippedCleanly, autoOpened, skippedCleanly };
+    })()
+  \`);
+
+  if (!freshUserResult.ok || !freshUserResult.autoOpened || !freshUserResult.skippedCleanly) {
+    console.error('E2E_FAIL: Fresh new-user onboarding auto-open/skip failed:', JSON.stringify(freshUserResult));
+    return app.exit(1);
+  }
+
   if (consoleErrors.length > 0) {
     console.error('E2E_FAIL: Console errors detected:', consoleErrors);
-    app.exit(1);
+    return app.exit(1);
   }
   if (bench.heapDeltaMb > 150) {
     console.error('E2E_FAIL: Excessive JS heap growth:', bench);
-    app.exit(1);
+    return app.exit(1);
   }
 
   console.log('E2E_PASS_JSON:' + JSON.stringify({
@@ -274,6 +430,8 @@ app.whenReady().then(async () => {
     demoLoaded,
     heatmapResult,
     workspaceChecks,
+    onboardingResult,
+    freshUserResult,
     reportBytes: capturedReportHtml.length,
     bench,
     rssDeltaMb,
@@ -319,7 +477,13 @@ child.on('exit', (code) => {
     console.log(
       `  [PASS] 50-clip switch benchmark — ${data.bench.cycles} cycles in ${data.bench.elapsedMs}ms (${data.bench.avgCycleMs} ms/switch), JS heap Δ=${data.bench.heapDeltaMb} MB (end=${data.bench.endHeapMb} MB), RSS Δ=${data.rssDeltaMb} MB`
     );
-    console.log('\nALL ELECTRON E2E & RAM BENCHMARK CHECKS PASSED: 6/6');
+    console.log(
+      `  [PASS] Onboarding Wizard + Ed25519 License Modal (existing user) — verified=${data.onboardingResult.verifiedRendered}, reverted=${data.onboardingResult.revertedOpenAccess}`
+    );
+    console.log(
+      `  [PASS] First-run New User Onboarding auto-open & skip — autoOpened=${data.freshUserResult.autoOpened}, skipped=${data.freshUserResult.skippedCleanly}`
+    );
+    console.log('\nALL ELECTRON E2E & RAM BENCHMARK CHECKS PASSED: 8/8');
     process.exit(0);
   } else {
     console.error('[E2E] Failed with code:', code);

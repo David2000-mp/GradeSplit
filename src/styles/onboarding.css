@@ -1,0 +1,572 @@
+/* INTENZA Color — Onboarding Wizard & Offline Ed25519 License Modal */
+
+.intz-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(8, 8, 10, 0.78);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.intz-wizard-card,
+.intz-license-card {
+  width: min(820px, 100%);
+  max-height: 90vh;
+  background: #141416;
+  border: 1px solid #2a2a2f;
+  border-radius: 14px;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f0eee8;
+}
+
+.intz-license-card {
+  width: min(600px, 100%);
+}
+
+.intz-wizard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid #242429;
+  background: linear-gradient(180deg, #1b1b1e 0%, #141416 100%);
+}
+
+.intz-wizard-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.intz-brand-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ffc400 0%, #f04424 100%);
+  box-shadow: 0 0 12px rgba(255, 196, 0, 0.45);
+  flex-shrink: 0;
+}
+
+.intz-wizard-kicker {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ffc400;
+  font-weight: 700;
+}
+
+.intz-wizard-title {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #f5f3ed;
+}
+
+.intz-icon-close {
+  background: transparent;
+  border: 1px solid #2c2c32;
+  color: #a6a29a;
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.intz-icon-close:hover {
+  color: #fff;
+  border-color: #46464f;
+  background: #1e1e23;
+}
+
+.intz-wizard-stepper {
+  display: flex;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid #202025;
+  background: #111113;
+}
+
+.intz-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid #26262c;
+  background: #17171a;
+  color: #9e9a92;
+  cursor: pointer;
+}
+
+.intz-step-pill.active {
+  border-color: #ffc400;
+  color: #ffc400;
+  background: rgba(255, 196, 0, 0.08);
+  font-weight: 600;
+}
+
+.intz-step-pill.done {
+  border-color: #2f4b38;
+  color: #8ee0a7;
+}
+
+.intz-wizard-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.intz-step-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.intz-step-lead {
+  margin: 0;
+  font-size: 12.5px;
+  color: #b5b0a6;
+  line-height: 1.45;
+}
+
+.intz-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.intz-profile-card {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #27272e;
+  background: #19191d;
+  color: #ece9e1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.intz-profile-card:hover {
+  border-color: #41414b;
+  background: #1e1e23;
+}
+
+.intz-profile-card.selected {
+  border-color: #ffc400;
+  background: rgba(255, 196, 0, 0.07);
+}
+
+.intz-profile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.intz-badge-gold {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffc400;
+  color: #151517;
+}
+
+.intz-profile-sub {
+  margin: 5px 0 8px;
+  font-size: 11.5px;
+  color: #a9a49b;
+  line-height: 1.35;
+}
+
+.intz-profile-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11px;
+  color: #cac6bd;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.intz-env-box {
+  border: 1px solid #24242a;
+  border-radius: 10px;
+  background: #111114;
+  padding: 10px 12px;
+}
+
+.intz-env-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #d6d2c8;
+  margin-bottom: 8px;
+}
+
+.intz-env-loading {
+  font-size: 11.5px;
+  color: #8f8b82;
+  padding: 6px 0;
+}
+
+.intz-env-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.intz-env-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: #17171b;
+  border: 1px solid #222228;
+}
+
+.intz-env-ico {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.intz-env-ico.ready { color: #3fd27c; }
+.intz-env-ico.setup { color: #ffc400; }
+.intz-env-ico.unavail { color: #7a7770; }
+
+.intz-env-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.intz-env-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.intz-env-tag {
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.intz-env-tag.ready { background: rgba(63, 210, 124, 0.14); color: #67e499; }
+.intz-env-tag.setup { background: rgba(255, 196, 0, 0.14); color: #ffd34d; }
+.intz-env-tag.unavail { background: rgba(130, 130, 138, 0.16); color: #9c9991; }
+
+.intz-env-detail {
+  font-size: 10.5px;
+  color: #9e9a92;
+  margin-top: 2px;
+  line-height: 1.3;
+}
+
+.intz-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.intz-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #dfdcd3;
+}
+
+.intz-select,
+.intz-text-input {
+  width: 100%;
+  background: #111114;
+  border: 1px solid #2d2d35;
+  border-radius: 8px;
+  padding: 9px 11px;
+  color: #f3f0e8;
+  font-size: 12.5px;
+}
+
+.intz-select:focus,
+.intz-text-input:focus {
+  outline: none;
+  border-color: #ffc400;
+}
+
+.intz-seg-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.intz-seg-btn {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #282830;
+  background: #18181c;
+  color: #ece9e1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.intz-seg-btn span {
+  font-size: 11px;
+  color: #9f9b93;
+}
+
+.intz-seg-btn.active {
+  border-color: #ffc400;
+  background: rgba(255, 196, 0, 0.08);
+}
+
+.intz-toggle-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.intz-check-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #25252c;
+  background: #17171b;
+  cursor: pointer;
+}
+
+.intz-check-card input {
+  margin-top: 3px;
+  accent-color: #ffc400;
+}
+
+.intz-check-card strong {
+  font-size: 12px;
+  display: block;
+}
+
+.intz-check-card p {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: #9e9a92;
+}
+
+.intz-open-access-banner {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 196, 0, 0.35);
+  background: linear-gradient(135deg, rgba(255, 196, 0, 0.09) 0%, rgba(240, 68, 36, 0.06) 100%);
+}
+
+.intz-open-access-banner strong {
+  font-size: 12.5px;
+  display: block;
+  color: #ffe075;
+}
+
+.intz-open-access-banner p {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: #d3cfc4;
+  line-height: 1.4;
+}
+
+.intz-gold-ico {
+  color: #ffc400;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.intz-license-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.intz-license-active-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #2b593c;
+  background: rgba(63, 210, 124, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.intz-license-active-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.intz-badge-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #7ee9a8;
+}
+
+.intz-license-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  font-size: 12px;
+}
+
+.intz-license-meta span {
+  color: #9e9a92;
+}
+
+.intz-license-meta code {
+  font-size: 11px;
+  color: #ffc400;
+}
+
+.intz-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.intz-plan-mini {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #24242b;
+  background: #17171b;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.intz-plan-mini strong {
+  font-size: 11.5px;
+  color: #f0eee8;
+}
+
+.intz-plan-mini span {
+  font-size: 10.5px;
+  color: #9a968e;
+  line-height: 1.3;
+}
+
+.intz-feedback {
+  font-size: 11.5px;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.intz-feedback.ok {
+  background: rgba(63, 210, 124, 0.12);
+  border: 1px solid rgba(63, 210, 124, 0.35);
+  color: #82eba9;
+}
+
+.intz-feedback.err {
+  background: rgba(240, 68, 36, 0.12);
+  border: 1px solid rgba(240, 68, 36, 0.4);
+  color: #ff9885;
+}
+
+.intz-wizard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 20px;
+  border-top: 1px solid #242429;
+  background: #111114;
+}
+
+.intz-wizard-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.intz-btn-primary,
+.intz-btn-secondary,
+.intz-btn-ghost,
+.intz-btn-ghost-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.intz-btn-primary {
+  padding: 8px 14px;
+  border: 1px solid #ffc400;
+  background: linear-gradient(135deg, #ffc400 0%, #f04424 100%);
+  color: #121214;
+}
+
+.intz-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.intz-btn-secondary {
+  padding: 8px 13px;
+  border: 1px solid #32323b;
+  background: #1d1d22;
+  color: #ece9e1;
+}
+
+.intz-btn-secondary:hover:not(:disabled) {
+  border-color: #4b4b58;
+  background: #25252c;
+}
+
+.intz-btn-ghost {
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #9e9a92;
+}
+
+.intz-btn-ghost:hover {
+  color: #fff;
+}
+
+.intz-btn-ghost-sm {
+  padding: 4px 8px;
+  font-size: 11px;
+  border: 1px solid #2d2d35;
+  background: #1a1a1f;
+  color: #c8c4bc;
+}
+
+.intz-btn-ghost-sm:hover {
+  border-color: #464652;
+  color: #fff;
+}

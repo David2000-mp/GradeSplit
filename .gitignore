@@ -25,3 +25,8 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+
+# Private Ed25519 license signing keys & local secrets (NEVER commit!)
+.intenza-secrets/
+*.intenza-priv.pem
+license-private.pem

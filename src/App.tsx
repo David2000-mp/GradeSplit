@@ -91,7 +91,19 @@ import {
   IntenzaBrandLoader,
   IntenzaSplashOverlay,
   isSplashDisabled,
+  setSplashDisabled,
 } from './components/IntenzaBrandOverlays';
+import { OnboardingWizardModal } from './components/OnboardingWizardModal';
+import { LicenseModal } from './components/LicenseModal';
+import {
+  detectExistingUserSignals,
+  loadOnboardingPrefsLocal,
+  ONBOARDING_SKIP_AUTOMATED_KEY,
+  OnboardingPreferences,
+  sanitizeOnboardingPreferences,
+  saveOnboardingPrefsLocal,
+  shouldAutoOpenOnboarding,
+} from './engine/onboardingPrefs';
 import {
   analyzeReferenceStill,
   compareReferenceProfiles,
@@ -233,8 +245,15 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('4.3.1');
+  const [appVersion, setAppVersion] = useState<string>('4.4.0');
   const [showSplash, setShowSplash] = useState<boolean>(() => !isSplashDisabled());
+  const [onboardingPrefs, setOnboardingPrefs] = useState<OnboardingPreferences | null>(() =>
+    loadOnboardingPrefsLocal()
+  );
+  const [showOnboardingModal, setShowOnboardingModal] = useState<boolean>(false);
+  const [showLicenseModal, setShowLicenseModal] = useState<boolean>(false);
+  const [licenseStatus, setLicenseStatus] = useState<import('./types').LicenseStatusSnapshot | null>(null);
+  const onboardingInitializedRef = useRef<boolean>(false);
   const [videoBrandIntro, setVideoBrandIntro] = useState<BrandIntroPreset>('none');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);
   const [followPremiere, setFollowPremiere] = useState<boolean>(true);
@@ -246,6 +265,7 @@ export default function App() {
     playheadSec?: number;
     nonce: number;
   } | null>(null);
+  // Poll Premiere Pro status
   useEffect(() => {
     if (!window.electronAPI?.getPremiereStatus) return;
     let cancelled = false;
@@ -551,6 +571,131 @@ export default function App() {
   useEffect(() => {
     setClosedLoopReport(null);
   }, [refStill?.id, finalStill?.id]);
+
+  const applyOnboardingPrefsToState = useCallback(
+    (prefs: OnboardingPreferences, switchWorkspace: boolean) => {
+      setLutSettings((prev) => ({ ...prev, size: prefs.defaultLutSize }));
+      setConvertWideGamutRef(prefs.autoNormalizeWideGamut);
+      setConvertBatchWideGamut(prefs.autoNormalizeWideGamut);
+      setSplashDisabled(prefs.skipSplash);
+      if (switchWorkspace) {
+        setWorkspaceView(prefs.defaultWorkspaceView);
+      }
+    },
+    []
+  );
+
+  // Sync Ed25519 offline license status + userData onboarding preferences once on boot
+  useEffect(() => {
+    let cancelled = false;
+    const api = window.electronAPI;
+    void api?.getLicenseStatus?.().then((st) => {
+      if (!cancelled && st) setLicenseStatus(st);
+    });
+
+    if (onboardingInitializedRef.current) return;
+    onboardingInitializedRef.current = true;
+
+    const isAutomated = (() => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.webdriver) return true;
+        if (localStorage.getItem(ONBOARDING_SKIP_AUTOMATED_KEY) === '1') return true;
+      } catch {
+        // ignore
+      }
+      return false;
+    })();
+    const isExistingUser = detectExistingUserSignals();
+
+    const finishInit = (resolved: OnboardingPreferences | null) => {
+      if (cancelled) return;
+      if (resolved) {
+        setOnboardingPrefs(resolved);
+        saveOnboardingPrefsLocal(resolved);
+        if (resolved.completed) {
+          applyOnboardingPrefsToState(resolved, true);
+        }
+      }
+      if (shouldAutoOpenOnboarding({ prefs: resolved, isExistingUser, isAutomated })) {
+        setShowOnboardingModal(true);
+      }
+    };
+
+    const localPrefs = loadOnboardingPrefsLocal();
+    if (api?.getOnboardingPreferences) {
+      void api
+        .getOnboardingPreferences()
+        .then((res) => {
+          const fromDisk = res?.ok && res.exists ? sanitizeOnboardingPreferences(res.preferences) : null;
+          finishInit(fromDisk ?? localPrefs);
+        })
+        .catch(() => finishInit(localPrefs));
+    } else {
+      finishInit(localPrefs);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [applyOnboardingPrefsToState]);
+
+  const handleActivateLicenseCode = useCallback(async (code: string) => {
+    const api = window.electronAPI;
+    if (!api?.activateLicense) {
+      return {
+        ok: false,
+        status: licenseStatus ?? {
+          mode: 'open_access' as const,
+          enforcementEnabled: false,
+          allFeaturesUnlocked: true,
+          active: false,
+          expired: false,
+          keyId: 'k1',
+          plan: null,
+          planLabel: 'Acceso Abierto',
+          license: null,
+          codePreview: null,
+          activatedAt: null,
+        },
+        error: 'La activación de licencia requiere la app de escritorio Electron.',
+      };
+    }
+    const res = await api.activateLicense(code);
+    if (res?.status) setLicenseStatus(res.status);
+    return res;
+  }, [licenseStatus]);
+
+  const handleDeactivateLicenseCode = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.deactivateLicense) return;
+    const res = await api.deactivateLicense();
+    if (res?.status) setLicenseStatus(res.status);
+  }, []);
+
+  const handleCompleteOnboarding = useCallback(
+    (prefs: OnboardingPreferences) => {
+      setOnboardingPrefs(prefs);
+      saveOnboardingPrefsLocal(prefs);
+      void window.electronAPI?.saveOnboardingPreferences?.(prefs);
+      applyOnboardingPrefsToState(prefs, true);
+      setShowOnboardingModal(false);
+      showToast(
+        {
+          message: 'Preferencias iniciales guardadas. Puedes cambiarlas cuando quieras desde Ayuda.',
+          type: 'success',
+        },
+        3200
+      );
+    },
+    [applyOnboardingPrefsToState, showToast]
+  );
+
+  const handleSkipOnboarding = useCallback((prefs: OnboardingPreferences) => {
+    setOnboardingPrefs(prefs);
+    saveOnboardingPrefsLocal(prefs);
+    void window.electronAPI?.saveOnboardingPreferences?.(prefs);
+    setShowOnboardingModal(false);
+  }, []);
 
   const lutTargetStills = useMemo(() => {
     if (lutSettings.useAllGalleryRefs && galleryRefs.length > 0) return galleryRefs;
@@ -2622,6 +2767,18 @@ export default function App() {
         id: 'help',
         label: 'Ayuda',
         items: [
+          {
+            id: 'h-onboarding',
+            label: 'Asistente de configuración inicial…',
+            onSelect: () => setShowOnboardingModal(true),
+          },
+          {
+            id: 'h-license',
+            label: 'Licencia y activación…',
+            badge: licenseStatus?.active ? licenseStatus.planLabel : 'Abierto',
+            onSelect: () => setShowLicenseModal(true),
+          },
+          { type: 'separator', id: 'sep-h0' },
           { id: 'h-shortcuts', label: 'Atajos de teclado…', shortcut: '?', onSelect: () => setShowShortcutsModal(true) },
           { id: 'h-demo', label: 'Cargar imágenes de demostración', onSelect: () => handleLoadDemo() },
           { id: 'h-splash', label: 'Reproducir intro animada INTENZA', onSelect: () => setShowSplash(true) },
@@ -2685,6 +2842,7 @@ export default function App() {
       viewerCanUndo,
       workspaceView,
       zenMode,
+      licenseStatus,
     ]
   );
 
@@ -3108,6 +3266,8 @@ export default function App() {
               initialRefStill={refStill}
               roi={roi}
               baseLutSettings={lutSettings}
+              defaultInputSpace={onboardingPrefs?.defaultCameraSpace}
+              defaultExportCubeSize={onboardingPrefs?.defaultLutSize}
               onLutSettingsChange={(patch) => setLutSettings((prev) => ({ ...prev, ...patch }))}
               davinciLutDir={davinciLutDir}
               isExporting={isPowerGradeExporting}
@@ -3346,6 +3506,29 @@ export default function App() {
 
       {/* INTENZA Brand Startup Splash (98 KB DarkFire reveal, skippable) */}
       {showSplash && <IntenzaSplashOverlay onFinish={() => setShowSplash(false)} />}
+
+      {/* First-run / Re-openable Onboarding Configuration Wizard */}
+      {!showSplash && showOnboardingModal && (
+        <OnboardingWizardModal
+          initialPrefs={onboardingPrefs}
+          licenseStatus={licenseStatus}
+          onActivateLicense={handleActivateLicenseCode}
+          onDeactivateLicense={handleDeactivateLicenseCode}
+          onComplete={handleCompleteOnboarding}
+          onSkip={handleSkipOnboarding}
+        />
+      )}
+
+      {/* Offline Ed25519 License & Activation Modal */}
+      {showLicenseModal && (
+        <LicenseModal
+          licenseStatus={licenseStatus}
+          onActivateLicense={handleActivateLicenseCode}
+          onDeactivateLicense={handleDeactivateLicenseCode}
+          onReopenOnboarding={() => setShowOnboardingModal(true)}
+          onClose={() => setShowLicenseModal(false)}
+        />
+      )}
 
       {/* INTENZA Branded Progress Loader (49 KB Isotipo loop) for heavy async tasks */}
       {(timelineProgress || isApplyingTimeline || isBatchExporting || videoProgress !== null) && (

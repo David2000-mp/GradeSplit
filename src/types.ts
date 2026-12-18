@@ -679,8 +679,62 @@ export interface ElectronAPI {
     xmlContent: string;
   }) => Promise<{ ok: boolean; canceled?: boolean; filePath?: string; error?: string }>;
   openPremierePluginInstaller?: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  /** Offline Ed25519 licensing IPC (Open Access mode: all features unlocked) */
+  getLicenseStatus?: () => Promise<LicenseStatusSnapshot>;
+  activateLicense?: (code: string) => Promise<{ ok: boolean; status: LicenseStatusSnapshot; error?: string }>;
+  deactivateLicense?: () => Promise<{ ok: boolean; status: LicenseStatusSnapshot }>;
+  /** First-run onboarding preferences & real local environment probe */
+  getOnboardingPreferences?: () => Promise<{ ok: boolean; exists: boolean; preferences: unknown; error?: string }>;
+  saveOnboardingPreferences?: (prefs: unknown) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  probeOnboardingEnvironment?: () => Promise<OnboardingEnvironmentProbe>;
   /** Electron 32+ official helper to resolve native disk path from a dropped File object */
   getPathForFile?: (file: File) => string;
+}
+
+export type LicensePlanId = 'personal' | 'studio' | 'perpetual' | 'founder';
+
+export interface LicensePayload {
+  v: 1;
+  kid: string;
+  id: string;
+  plan: LicensePlanId;
+  holder: string;
+  email?: string;
+  seats: number;
+  issuedAt: string;
+  expiresAt: string | null;
+}
+
+export interface LicenseStatusSnapshot {
+  mode: 'open_access' | 'licensed';
+  enforcementEnabled: boolean;
+  allFeaturesUnlocked: boolean;
+  active: boolean;
+  expired: boolean;
+  keyId: string;
+  plan: LicensePlanId | null;
+  planLabel: string;
+  license: LicensePayload | null;
+  codePreview: string | null;
+  activatedAt: string | null;
+  error?: string;
+}
+
+export type EnvComponentStatus = 'ready' | 'needs_setup' | 'unavailable';
+
+export interface EnvironmentCheckItem {
+  id: 'resolve' | 'resolve_luts' | 'resolve_template' | 'libraw' | 'ffmpeg' | 'ofx' | 'premiere_cep';
+  label: string;
+  status: EnvComponentStatus;
+  detail: string;
+  path?: string | null;
+}
+
+export interface OnboardingEnvironmentProbe {
+  platform: string;
+  arch: string;
+  checkedAt: string;
+  items: EnvironmentCheckItem[];
 }
 
 /** One clip of the Resolve timeline, as read by the bridge (frame = graded, as Resolve renders it). */

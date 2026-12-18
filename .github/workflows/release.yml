@@ -32,6 +32,7 @@ jobs:
       - run: npm run test:v42
       - run: npm run test:v43
       - run: npm run test:v44
+      - run: npm run test:v45
       - run: npm run build
       - run: npx electron-builder --win --publish never
       - name: Upload Windows Release Assets (idempotent)
@@ -78,6 +79,7 @@ jobs:
       - run: npx tsc -p tsconfig.electron.json --noEmit
       - run: npm run test:v43
       - run: npm run test:v44
+      - run: npm run test:v45
       - name: Build macOS installers (auto-signs when CSC_LINK secret is configured)
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -131,6 +133,7 @@ jobs:
       - run: npx tsc -p tsconfig.electron.json --noEmit
       - run: npm run test:v43
       - run: npm run test:v44
+      - run: npm run test:v45
       - run: npm run dist:linux
       - name: Upload Linux Release Assets (idempotent)
         env:

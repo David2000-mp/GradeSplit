@@ -29,6 +29,7 @@ import {
   getPlatformResolveConfig,
 } from './platformPaths';
 import { registerRawAndSidecarIpc } from './ipc/rawDecoderIpc';
+import { registerOnboardingAndLicenseIpc } from './ipc/onboardingLicenseIpc';
 
 // Register streaming-capable local media protocol for direct MP4/MOV video preview & frame scrubbing
 protocol.registerSchemesAsPrivileged([
@@ -3072,4 +3073,43 @@ ipcMain.handle('davinci:bridgeHistory', async () => {
 registerRawAndSidecarIpc({
   isSafeLocalPath,
   stripDangerousJsonKeys,
+});
+
+// ============================================================================
+// ONBOARDING, REAL ENVIRONMENT PROBE & ED25519 OFFLINE LICENSING IPC
+// ============================================================================
+registerOnboardingAndLicenseIpc({
+  stripDangerousJsonKeys,
+  getDaVinciBridgeStatus: async () => {
+    const st = await getDaVinciBridgeStatus();
+    return {
+      connected: Boolean(st.connected),
+      bridgeState: st.processRunning ? 'RUNNING' : 'NOT_RUNNING',
+      resolveVersion: st.version ?? null,
+      hasTemplate: Boolean(st.hasTemplateDrx),
+      templatePath: st.hasTemplateDrx ? path.join(app.getPath('userData'), 'davinci_bridge') : null,
+      error: st.error || st.diagnostic,
+    };
+  },
+  detectDaVinciLutDir,
+  resolveFfmpegBinary,
+  getInstalledOfxPluginInfo: () => {
+    const info = getInstalledOfxPluginInfo();
+    return {
+      installed: info.installed,
+      installedVersion: info.installedVersion,
+      bundledVersion: info.bundledVersion,
+      needsUpdate: info.needsUpdate,
+      installPath: OFX_BUNDLE_DIR,
+    };
+  },
+  getPremierePaths: () => {
+    const p = getPremierePaths();
+    return {
+      supportedOnOs: p.supportedOnOs,
+      installed: Boolean(p.adobeRootDir && fs.existsSync(p.adobeRootDir)),
+      cepExtensionDir: p.cepInstallDir,
+      cepInstalled: Boolean(p.cepInstallDir && fs.existsSync(p.cepInstallDir)),
+    };
+  },
 });

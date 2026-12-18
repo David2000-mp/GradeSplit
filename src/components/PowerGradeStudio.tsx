@@ -245,6 +245,8 @@ interface PowerGradeStudioProps {
   pendingPremiereClip?: { filePath: string; playheadSec?: number; nonce: number } | null;
   onEditBridgeChange?: (bridge: StudioEditBridge | null) => void;
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
+  defaultInputSpace?: InputColorSpaceId;
+  defaultExportCubeSize?: 33 | 65;
 }
 
 export type PowerGradeToolCategory = 'match' | 'color' | 'curves' | 'film' | 'optics' | 'history';
@@ -439,6 +441,8 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
   pendingPremiereClip,
   onEditBridgeChange,
   onNotify,
+  defaultInputSpace,
+  defaultExportCubeSize,
 }) => {
   const [clipId, setClipId] = useState<string>(initialClipStill?.id ?? gallery[0]?.id ?? '');
   const [refId, setRefId] = useState<string>(initialRefStill?.id ?? '');
@@ -595,9 +599,9 @@ export const PowerGradeStudio: React.FC<PowerGradeStudioProps> = ({
     initialRefStill ? 'reference' : 'lut-pack'
   );
   const [direction] = useState<'match-final-to-ref' | 'clone-ref-to-final'>('match-final-to-ref');
-  const [inputSpace, setInputSpace] = useState<InputColorSpaceId>('rec709');
+  const [inputSpace, setInputSpace] = useState<InputColorSpaceId>(defaultInputSpace ?? 'rec709');
   const [workingSpace, setWorkingSpace] = useState<WorkingColorSpaceId>('dwg');
-  const [exportCubeSize, setExportCubeSize] = useState<33 | 65>(33);
+  const [exportCubeSize, setExportCubeSize] = useState<33 | 65>(defaultExportCubeSize ?? 33);
   const [refDragOver, setRefDragOver] = useState(false);
   const [stageDragOver, setStageDragOver] = useState(false);
   const [customCstLutItem, setCustomCstLutItem] = useState<LocalLutItem | null>(null);

@@ -20,6 +20,8 @@ export const DEFAULT_MIGRATABLE_ENTRIES = [
   'autosave',
   'Local Storage',
   'Preferences',
+  'license.intenza',
+  'onboarding_prefs.json',
 ] as const;
 
 export interface UserDataMigrationResult {

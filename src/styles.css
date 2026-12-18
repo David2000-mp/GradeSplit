@@ -1,4 +1,5 @@
 @import './styles/tokens.css';
+@import './styles/onboarding.css';
 
 * {
   box-sizing: border-box;
