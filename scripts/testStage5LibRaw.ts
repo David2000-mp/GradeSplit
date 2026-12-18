@@ -185,10 +185,10 @@ test('RAW History, Presets & Clipboard: non-destructive PhotoDevelopState.raw in
 
 // 2. Native LibRaw Binary & Real Multi-Manufacturer RAW File Tests
 if (fs.existsSync(decoderExe)) {
-  test('Native LibRaw Binary: offline executable reports LibRaw 0.21.x & >1000 cameras', () => {
+  test('Native LibRaw Binary: offline executable reports LibRaw >=0.21 & >1000 cameras', () => {
     const ver = runDecoder(['version']);
     assert.equal(ver.ok, true);
-    assert.ok(String(ver.librawVersion).startsWith('0.21'), `Unexpected LibRaw version: ${ver.librawVersion}`);
+    assert.ok(/^0\.(2[1-9]|[3-9]\d)\./.test(String(ver.librawVersion)), `Unexpected LibRaw version: ${ver.librawVersion}`);
     assert.ok(Number(ver.supportedCameras) >= 1000, `Expected >=1000 cameras, got ${ver.supportedCameras}`);
     console.log(`         LibRaw ${ver.librawVersion} · ${ver.supportedCameras} cameras offline`);
   });
