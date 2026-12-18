@@ -231,7 +231,7 @@ export default function App() {
   const [showPowerGradeModal, setShowPowerGradeModal] = useState(false);
   const [isPowerGradeExporting, setIsPowerGradeExporting] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
-  const [appVersion, setAppVersion] = useState<string>('4.3.0');
+  const [appVersion, setAppVersion] = useState<string>('4.3.1');
   const [showSplash, setShowSplash] = useState<boolean>(() => !isSplashDisabled());
   const [videoBrandIntro, setVideoBrandIntro] = useState<BrandIntroPreset>('none');
   const [premiereStatus, setPremiereStatus] = useState<PremiereEnvironmentStatus | null>(null);

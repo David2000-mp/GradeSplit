@@ -46,12 +46,17 @@ jobs:
             "release/INTENZA-Color-Setup-$ver.exe.blockmap",
             "release/INTENZA-Color-Portable-$ver.exe"
           ) | Where-Object { Test-Path $_ }
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag @assets --clobber
-          } else {
-            gh release create $tag @assets --title "INTENZA Color $tag" --generate-notes --latest
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            gh release view $tag 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $tag @assets --clobber
+            } else {
+              gh release create $tag @assets --title "INTENZA Color $tag" --generate-notes --latest
+            }
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds (5 * $attempt)
           }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   release-mac:
     runs-on: macos-latest
@@ -71,7 +76,20 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx tsc -p tsconfig.electron.json --noEmit
       - run: npm run test:v43
-      - run: npm run dist:mac
+      - name: Build macOS installers (auto-signs when CSC_LINK secret is configured)
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npm run build
+          if [ -n "${CSC_LINK:-}" ]; then
+            npx electron-builder --mac --publish never
+          else
+            npx electron-builder --mac --publish never -c.mac.identity=null
+          fi
       - name: Upload macOS Release Assets (idempotent)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,11 +100,14 @@ jobs:
           for f in "release/latest-mac.yml" "release/INTENZA-Color-${VER}-mac-arm64.dmg" "release/INTENZA-Color-${VER}-mac-arm64.zip" "release/INTENZA-Color-${VER}-mac-x64.dmg" "release/INTENZA-Color-${VER}-mac-x64.zip"; do
             [ -f "$f" ] && ASSETS+=("$f")
           done
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-          else
-            gh release create "$TAG" "${ASSETS[@]}" --title "INTENZA Color $TAG" --generate-notes --latest
-          fi
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber && break
+            else
+              gh release create "$TAG" "${ASSETS[@]}" --title "INTENZA Color $TAG" --generate-notes --latest && break
+            fi
+            sleep $((attempt * 5))
+          done
 
   release-linux:
     runs-on: ubuntu-latest
@@ -118,8 +139,11 @@ jobs:
           for f in "release/latest-linux.yml" "release/INTENZA-Color-${VER}-linux-x64.AppImage" "release/INTENZA-Color-${VER}-linux-x64.deb"; do
             [ -f "$f" ] && ASSETS+=("$f")
           done
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-          else
-            gh release create "$TAG" "${ASSETS[@]}" --title "INTENZA Color $TAG" --generate-notes --latest
-          fi
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber && break
+            else
+              gh release create "$TAG" "${ASSETS[@]}" --title "INTENZA Color $TAG" --generate-notes --latest && break
+            fi
+            sleep $((attempt * 5))
+          done
